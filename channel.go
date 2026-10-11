@@ -59,7 +59,21 @@ func chanValues(id string) string { return chanvalPrefix + streamPart(id) }
 // pushGroup names the mirror that pushes a channel's value stream to one worker.
 // A moved receiver's pre-push and its live push share it, so the live push
 // resumes where the pre-push stopped rather than copying the stream twice.
-func pushGroup(workerID, id string) string { return "wings.push." + workerID + "." + streamPart(id) }
+func pushGroup(workerID, id string) string { return pushPrefix + workerID + "." + streamPart(id) }
+
+// pushPrefix starts every push group, which is also the transactional id the
+// push commits under on the worker: the pull declines it by this prefix, since
+// what it carries is already the coordinator's.
+const pushPrefix = "wings.push."
+
+// pushedTo reports whether a worker holds a channel's value stream only as the
+// copy pushed to it as a reader. Its offsets count the push's own commit
+// markers, so they say nothing about the canonical stream's.
+func (c *Cluster) pushedTo(w *workerConn, idMangled string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return w.pushes[idMangled] != nil
+}
 
 // --- relay, on the coordinator ---
 

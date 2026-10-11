@@ -154,13 +154,14 @@ func TestThePullerDeclinesWhatNoAttemptWants(t *testing.T) {
 		workload string
 		want     bool
 	}{
-		{"wings.job.ep-1.2", true},          // the attempt the job is on
-		{"wings.job.ep-1.3", true},          // one the coordinator has yet to hear of
-		{"wings.job.ep-1.1", false},         // an attempt the job moved on from
-		{"wings.job.ep-1.0", false},         // ditto
-		{"wings.job.ep-2.0", true},          // a settled job: its output may still be arriving home
-		{"wings.lineage.some.stream", true}, // not an attempt's at all
-		{"wings.job.odd", true},             // not the shape expected; the engine's to judge
+		{"wings.job.ep-1.2", true},                // the attempt the job is on
+		{"wings.job.ep-1.3", true},                // one the coordinator has yet to hear of
+		{"wings.job.ep-1.1", false},               // an attempt the job moved on from
+		{"wings.job.ep-1.0", false},               // ditto
+		{"wings.job.ep-2.0", true},                // a settled job: its output may still be arriving home
+		{"wings.lineage.some.stream", true},       // not an attempt's at all
+		{"wings.job.odd", true},                   // not the shape expected; the engine's to judge
+		{pushGroup("w-1", "run/main.ch5"), false}, // the coordinator's own stream, pushed to a reader
 	} {
 		if got := c.pullWanted(tc.workload); got != tc.want {
 			t.Errorf("pullWanted(%q) = %v, want %v", tc.workload, got, tc.want)

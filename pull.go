@@ -179,6 +179,11 @@ func (pw *pullWatch) observe(behind bool, applied int64, now time.Time) (reconne
 // not yet known or already settled, is wanted, since a job's last transaction is
 // pulled after it finishes.
 func (c *Cluster) pullWanted(workload string) bool {
+	// A push is the coordinator's own canonical stream copied out to a reader;
+	// pulled home it would land on that stream again and be pushed again.
+	if strings.HasPrefix(workload, pushPrefix) {
+		return false
+	}
 	rest, ok := strings.CutPrefix(workload, attemptWorkloadPrefix)
 	if !ok {
 		return true
@@ -279,7 +284,7 @@ func (c *Cluster) pullStatus(ctx context.Context, w *workerConn, job string) (ap
 	}
 	for _, name := range names {
 		o, ok := parseOutput(name)
-		if !ok || o.Prefix == priorPrefix || (job != "" && o.Job != streamPart(job)) {
+		if !ok || o.Prefix == priorPrefix || (job != "" && o.Job != streamPart(job)) || c.neverPulled(w, name, o) {
 			continue
 		}
 		theirs, err := committedThrough(ctx, w.client, name)
@@ -318,7 +323,7 @@ func (c *Cluster) logStuckPull(w *workerConn) {
 		return
 	}
 	for _, name := range names {
-		if o, ok := parseOutput(name); !ok || o.Prefix == priorPrefix {
+		if o, ok := parseOutput(name); !ok || o.Prefix == priorPrefix || c.neverPulled(w, name, o) {
 			continue
 		}
 		theirs, terr := committedThrough(w.ctx, w.client, name)
@@ -330,6 +335,14 @@ func (c *Cluster) logStuckPull(w *workerConn) {
 			"worker", w.id, "stream", name, "worker_committed", theirs,
 			"coordinator_committed", ours, "wings_dropped", c.wasDropped(name))
 	}
+}
+
+// neverPulled reports a worker stream the pull will never bring level, so its
+// offsets are no measure of the pull's progress: a retired channel's (the pull
+// declines a dropped name), or a channel's value stream pushed to the worker as
+// a reader (the pull declines the push).
+func (c *Cluster) neverPulled(w *workerConn, name string, o outputName) bool {
+	return c.wasDropped(name) || (o.Prefix == chanvalPrefix && c.pushedTo(w, o.Name))
 }
 
 // committedThrough is the offset of a stream's last committed record, or -1 when
