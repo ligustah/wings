@@ -2,6 +2,7 @@ package flow_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ligustah/wings/flow"
@@ -105,5 +106,33 @@ func TestDistributeSpreadsEachValueOnce(t *testing.T) {
 		if c == 0 {
 			t.Errorf("reader %d got nothing of %d values (counts %v)", i, n, counts)
 		}
+	}
+}
+
+// THE POINT: a second thread on a channel's receive side is refused with an
+// error naming the fix, rather than silently splitting the values.
+func TestSecondReaderIsRefused(t *testing.T) {
+	var second error
+	err := flow.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+		r, w := ctx.NewChannel[int](flow.WithCapacity(4))
+		for i := range 2 {
+			if err := w.Send(ctx, i); err != nil {
+				return err
+			}
+		}
+		if _, _, err := r.Recv(ctx); err != nil {
+			return err
+		}
+		_, second = ctx.Spawn(func(ctx flow.Context) (int, error) {
+			v, _, err := r.Recv(ctx)
+			return v, err
+		}).Await(ctx)
+		return nil
+	}, flow.WithStore(flow.NewMemStore()))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if second == nil || !strings.Contains(second.Error(), "single reader") || !strings.Contains(second.Error(), "Merge") {
+		t.Fatalf("second reader got %v, want a refusal pointing at flow.Merge", second)
 	}
 }

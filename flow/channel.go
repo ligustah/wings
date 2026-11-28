@@ -512,8 +512,10 @@ func (cs *chanState) claimSide(name, qualified string, read bool) error {
 		owner, side = &cs.readOwner, "received from"
 	}
 	if *owner != "" && *owner != qualified {
-		return fmt.Errorf("flow: channel %s is already %s by thread %q and cannot be used from thread %q; "+
-			"a channel has a single reader and a single writer, so fan in by selecting over several channels into one", name, side, *owner, qualified)
+		// Permanent: the same code makes the same second claim on every attempt.
+		return Permanent(fmt.Errorf("flow: channel %s is already %s by thread %q and cannot be used from thread %q; "+
+			"a channel has a single reader and a single writer: give each producer its own channel and join them "+
+			"with flow.Merge, or spread one across readers with flow.Distribute", name, side, *owner, qualified))
 	}
 	*owner = qualified
 	return nil
