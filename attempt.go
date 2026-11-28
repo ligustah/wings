@@ -16,8 +16,8 @@ import (
 	"github.com/ligustah/wings/flow/protos"
 )
 
-// attemptWorkloadPrefix begins an attempt's transactional id; job stream part
-// and attempt number follow.
+// attemptWorkloadPrefix begins an attempt's transactional id; the job's stream
+// part, the thread's, and the attempt number follow.
 const attemptWorkloadPrefix = "wings.job."
 
 // Each thread of one attempt writes its run history, recordings, and
@@ -85,8 +85,7 @@ func (a *attemptOutputs) fail(err error) error {
 
 // producerID is per attempt and thread, so a job moved while its old attempt
 // still lives does not fence the new one (the old transaction is abandoned and
-// reaped), and each thread commits independently. pullWanted recovers the job
-// and attempt from it (pull.go).
+// reaped), and each thread commits independently.
 func (a *attemptOutputs) producerID() string {
 	return attemptWorkloadPrefix + streamPart(a.job) + "." + streamPart(a.thread) + "." + strconv.Itoa(a.attempt)
 }

@@ -3,7 +3,6 @@ package wings
 import (
 	"context"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 
@@ -179,42 +178,13 @@ func (pw *pullWatch) observe(behind bool, applied int64, now time.Time) (reconne
 	return false, false
 }
 
-// pullWanted declines only an attempt the job has already moved past — those
-// streams are discarded on the worker, so their transactions arrive with records
-// gone, which the engine cannot copy whole. The current attempt, and anything
-// not yet known or already settled, is wanted, since a job's last transaction is
-// pulled after it finishes.
+// pullWanted declines only a push: the coordinator's own canonical stream copied
+// out to a reader, which pulled home would land on that stream again and be
+// pushed again. Every attempt is wanted, a moved-away one too: it may still
+// finish first and be kept (deliver), and what it wrote counts toward whether
+// the coordinator is level with its worker (pullStatus).
 func (c *Cluster) pullWanted(workload string) bool {
-	// A push is the coordinator's own canonical stream copied out to a reader;
-	// pulled home it would land on that stream again and be pushed again.
-	if strings.HasPrefix(workload, pushPrefix) {
-		return false
-	}
-	rest, ok := strings.CutPrefix(workload, attemptWorkloadPrefix)
-	if !ok {
-		return true
-	}
-	// The id is streamPart(job).streamPart(thread).attempt (a thread per producer);
-	// both parts are dot-free, so the job is the first segment and the attempt the
-	// last. A legacy two-part id (job.attempt) still parses: the job is first, the
-	// attempt last.
-	parts := strings.Split(rest, ".")
-	if len(parts) < 2 {
-		return true
-	}
-	attempt, err := strconv.Atoi(parts[len(parts)-1])
-	if err != nil {
-		return true
-	}
-	part := parts[0]
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for id, p := range c.pending {
-		if streamPart(id) == part {
-			return attempt >= p.job.Attempt
-		}
-	}
-	return true
+	return !strings.HasPrefix(workload, pushPrefix)
 }
 
 // pulledStream says where a pulled record goes on the coordinator: the same name
