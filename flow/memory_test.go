@@ -379,3 +379,27 @@ func TestRunDoesNotRetainRecordedValues(t *testing.T) {
 			"recorded values are being kept in memory", grew, n, size, 100*float64(grew)/float64(n*size))
 	}
 }
+
+// THE POINT: a value the stream carries twice is received once, even when its
+// first copy was taken and pruned before the second arrived.
+func TestChanStateDropsARepeatAfterPrune(t *testing.T) {
+	cs := newChanState(unbounded)
+	ctx := context.Background()
+
+	first := cs.put(ctx, "run/main.1", 0, []byte("a"), true)
+	first.taken = true
+	cs.consume(first)
+	cs.mu.Lock()
+	cs.prune()
+	cs.mu.Unlock()
+
+	if again := cs.put(ctx, "run/main.1", 0, []byte("a"), true); again != nil {
+		t.Fatal("a repeat of a pruned value was queued again")
+	}
+	if next := cs.put(ctx, "run/main.1", 1, []byte("b"), true); next == nil {
+		t.Fatal("the sender's next value was dropped")
+	}
+	if other := cs.put(ctx, "run/main.2", 0, []byte("c"), true); other == nil {
+		t.Fatal("another sender's first value was dropped")
+	}
+}

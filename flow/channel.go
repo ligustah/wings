@@ -571,6 +571,11 @@ type chanState struct {
 	// claimed names items a replayed receive took before they were queued, so
 	// they are taken on arrival.
 	claimed map[string]bool
+	// next is, per sender, one past the highest seq ever queued. A sender's seqs
+	// rise, so a pumped copy below it whose item is gone is a repeat of a value
+	// already taken and pruned: a stream can carry a value twice when the
+	// coordinator's copy is pushed back onto the worker that wrote it.
+	next map[string]uint64
 	// started is set once the pumps that follow this channel's streams are running;
 	// store and id are how they and the channel's writes reach the streams. Every
 	// channel is stream-backed: the single reader drains the value stream the way it
@@ -639,6 +644,13 @@ func (cs *chanState) put(ctx context.Context, from string, seq uint64, data []by
 		cs.fillLocked(it, data, viaPump)
 		return it
 	}
+	if viaPump && seq < cs.next[from] {
+		return nil
+	}
+	if cs.next == nil {
+		cs.next = map[string]uint64{}
+	}
+	cs.next[from] = max(cs.next[from], seq+1)
 	// Room is what this run has been told, true a moment ago: two senders on two
 	// machines can each take the last place, and the channel is briefly one over.
 	// Bounded and rare, and the alternative is a round trip per send.
