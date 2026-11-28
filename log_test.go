@@ -1,7 +1,10 @@
 package wings
 
 import (
+	"bytes"
+	stdlog "log"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -260,5 +263,25 @@ func TestRunLogsReadsBackARunsLog(t *testing.T) {
 	}
 	if got["from main"] != slog.LevelInfo || got["from child"] != slog.LevelWarn {
 		t.Fatalf("RunLogs returned %+v, want an Info \"from main\" and a Warn \"from child\"", lines)
+	}
+}
+
+func TestDemoteStdLog(t *testing.T) {
+	prevOut, prevFlags := stdlog.Writer(), stdlog.Flags()
+	t.Cleanup(func() { stdlog.SetOutput(prevOut); stdlog.SetFlags(prevFlags) })
+
+	var passed, logged bytes.Buffer
+	stdlog.SetOutput(&passed)
+	stdlog.SetFlags(0)
+	demoteStdLog(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug})), "tshttpproxy: ")
+
+	stdlog.Printf("tshttpproxy: winhttp: lookup failed")
+	stdlog.Printf("something else")
+
+	if strings.Contains(passed.String(), "tshttpproxy") || !strings.Contains(passed.String(), "something else") {
+		t.Errorf("passed through %q, want only the unmarked line", passed.String())
+	}
+	if !strings.Contains(logged.String(), "level=DEBUG") || !strings.Contains(logged.String(), "lookup failed") {
+		t.Errorf("logged %q, want the marked line at debug", logged.String())
 	}
 }

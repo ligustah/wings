@@ -102,6 +102,7 @@ func CoordinatorMain(opts CoordinatorOptions) {
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(log)
+	demoteStdLog(log, "tshttpproxy: ")
 
 	// -inspect serves the UI over a stopped run's data directory and runs no
 	// workflow, so it short-circuits the rest.

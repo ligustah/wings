@@ -2,13 +2,41 @@ package wings
 
 import (
 	"context"
+	"io"
+	stdlog "log"
 	"log/slog"
+	"strings"
 )
 
 // streamLogger filters the durable-streams substrate to warnings and above; its
 // INFO is a line per transaction, which buries wings' own logging.
 func streamLogger(base *slog.Logger) *slog.Logger {
 	return slog.New(&levelFilter{inner: base.Handler(), min: slog.LevelWarn})
+}
+
+// demoteStdLog sends the standard log package's lines that mention one of marks
+// to log at debug, and the rest on to where they went before. Install it after
+// [slog.SetDefault]. Tailscale's Windows proxy probe logs this way, and would
+// otherwise print a harmless lookup failure at INFO on every node.
+func demoteStdLog(log *slog.Logger, marks ...string) {
+	stdlog.SetOutput(&demoter{next: stdlog.Writer(), log: log, marks: marks})
+}
+
+type demoter struct {
+	next  io.Writer
+	log   *slog.Logger
+	marks []string
+}
+
+func (d *demoter) Write(p []byte) (int, error) {
+	line := strings.TrimRight(string(p), "\n")
+	for _, m := range d.marks {
+		if strings.Contains(line, m) {
+			d.log.Debug(line)
+			return len(p), nil
+		}
+	}
+	return d.next.Write(p)
 }
 
 type levelFilter struct {
