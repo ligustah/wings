@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -273,5 +274,97 @@ func TestP2PWorkerJoinsOverOverlay(t *testing.T) {
 			t.Fatalf("worker did not read the coordinator's write over the overlay: recs=%v err=%v", recs, rerr)
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// TestP2PCoordinatorOverlayRestartKeepsAddress restarts a coordinator's overlay
+// node and p2p node over the same data directory: it must come back at the same
+// tailnet address, so its raft state names a member that still exists, and
+// resume the cluster with its data rather than dialing a vanished address.
+func TestP2PCoordinatorOverlayRestartKeepsAddress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+
+	url, key := liveOverlay(t)
+	dir := t.TempDir()
+	engineDir := filepath.Join(dir, "engine")
+
+	start := func() (*tsnet.Server, *p2pNode) {
+		t.Helper()
+		ts, err := startOverlayNode(ctx, filepath.Join(dir, "overlay"), url, key, "coordinator-restart", false)
+		if err != nil {
+			t.Fatalf("overlay up: %v", err)
+		}
+		w, err := overlayHooks(ts)
+		if err != nil {
+			ts.Close()
+			t.Fatalf("overlay hooks: %v", err)
+		}
+		n, err := startP2PNode(ctx, p2pNodeConfig{
+			id:                coordinatorID,
+			dir:               engineDir,
+			peerAddr:          w.peerAddr,
+			bootstrap:         !clusterStateExists(engineDir),
+			replicationFactor: 1,
+			reconcile:         150 * time.Millisecond,
+			log:               quietP2PLogger(),
+			listen:            w.listen,
+			peerDialOptions:   w.peerDial,
+			clientDialOptions: w.clientDial,
+			raftListen:        w.raftListen,
+			raftDial:          w.raftDial,
+			raftAddr:          w.raftAddr,
+		})
+		if err != nil {
+			ts.Close()
+			t.Fatalf("start p2p node: %v", err)
+		}
+		if err := n.awaitReady(ctx); err != nil {
+			n.close()
+			ts.Close()
+			t.Fatalf("await ready: %v", err)
+		}
+		return ts, n
+	}
+
+	ts1, n1 := start()
+	ip1, _ := ts1.TailscaleIPs()
+	peer1, raft1 := n1.peerAddr, n1.raftAddr
+	const stream = "p2p.overlay.restart"
+	if err := n1.client.CreateStream(ctx, stream, &dsclient.StreamConfig{Partitions: 1}); err != nil {
+		t.Fatalf("create stream: %v", err)
+	}
+	s1, err := n1.client.OpenStream[string](stream)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := s1.Append(ctx, []string{"before restart"}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	n1.close()
+	ts1.Close()
+
+	ts2, n2 := start()
+	t.Cleanup(func() {
+		n2.close()
+		// The node is not ephemeral, so drop it from the control server by hand.
+		if lc, err := ts2.LocalClient(); err == nil {
+			_ = lc.Logout(context.Background())
+		}
+		ts2.Close()
+	})
+	if ip2, _ := ts2.TailscaleIPs(); ip2 != ip1 {
+		t.Fatalf("restarted overlay node came back at %s, was %s", ip2, ip1)
+	}
+	if n2.peerAddr != peer1 || n2.raftAddr != raft1 {
+		t.Fatalf("restarted node serves at peer %s raft %s, was peer %s raft %s", n2.peerAddr, n2.raftAddr, peer1, raft1)
+	}
+	s2, err := n2.client.OpenStream[string](stream)
+	if err != nil {
+		t.Fatalf("reopen after restart: %v", err)
+	}
+	recs, err := s2.Read(ctx, 0, 1)
+	if err != nil || len(recs) != 1 || recs[0].Record != "before restart" {
+		t.Fatalf("read after restart: recs=%v err=%v", recs, err)
 	}
 }

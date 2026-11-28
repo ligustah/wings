@@ -384,7 +384,7 @@ func (n *p2pNode) close() {
 // how to tear it down.
 func (c *Cluster) joinOverlay(dir string, cfg *p2pNodeConfig) error {
 	overlay, err := startOverlayNode(c.ctx, filepath.Join(dir, "overlay"),
-		c.cfg.P2P.OverlayControl, c.cfg.P2P.OverlayAuthKey, coordinatorID)
+		c.cfg.P2P.OverlayControl, c.cfg.P2P.OverlayAuthKey, coordinatorID, false)
 	if err != nil {
 		return err
 	}
@@ -429,7 +429,7 @@ func startWorkerP2PNode(ctx context.Context, id string, log *slog.Logger) (*p2pN
 	var overlay *tsnet.Server
 	if control := os.Getenv(envP2POverlayControl); control != "" {
 		var err error
-		if overlay, err = startOverlayNode(ctx, filepath.Join(dir, "overlay"), control, os.Getenv(envP2POverlayAuthKey), id); err != nil {
+		if overlay, err = startOverlayNode(ctx, filepath.Join(dir, "overlay"), control, os.Getenv(envP2POverlayAuthKey), id, true); err != nil {
 			return nil, err
 		}
 		w, err := overlayHooks(overlay)
