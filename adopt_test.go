@@ -64,3 +64,40 @@ func TestAMovedAttemptThatFinishesFirstIsKept(t *testing.T) {
 		})
 	}
 }
+
+var reapedThenDone = flow.Define(func(ctx flow.Context, _ int) (string, error) {
+	if ctx.Attempt() > 0 {
+		return "retry", nil
+	}
+	// The event opens the thread's transaction and the long interval holds it open
+	// past its budget, so the backend reaps it and the heartbeat's commit fails.
+	if _, err := ctx.Effect(func() (int, error) { return 1, nil }); err != nil {
+		return "", err
+	}
+	time.Sleep(8 * time.Second)
+	_ = ctx.Heartbeat(0)
+	time.Sleep(30 * time.Second)
+	return "first", nil
+}, flow.WithName("test.reapedThenDone"), flow.WithHeartbeatTimeout(time.Minute))
+
+// THE POINT: an attempt that can no longer commit is moved as soon as it finds
+// out, even when its work ignores the error and runs on, instead of going quiet
+// until its heartbeat bound; and its late answer is not taken, since what it
+// wrote was lost.
+func TestAnAttemptThatCannotCommitIsMovedAtOnce(t *testing.T) {
+	defer func(b time.Duration) { attemptTxBudget = b }(attemptTxBudget)
+	attemptTxBudget = 500 * time.Millisecond
+
+	c := start(t, Config{Target: InProcess(), Workers: 2, CommitInterval: time.Hour})
+	began := time.Now()
+	got, err := reapedThenDone(c.Bind(t.Context()), 0)
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if got != "retry" {
+		t.Fatalf("got %q, want the retry's answer", got)
+	}
+	if took := time.Since(began); took > 30*time.Second {
+		t.Fatalf("took %s; the job waited instead of moving", took)
+	}
+}

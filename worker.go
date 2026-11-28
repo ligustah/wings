@@ -349,6 +349,16 @@ func (n *workerNode) startAttempt(ctx context.Context, job jobEnvelope) (context
 	}
 }
 
+// cancelAttempt ends a running attempt with cause.
+func (n *workerNode) cancelAttempt(job string, attempt int, cause error) {
+	n.runMu.Lock()
+	cancel := n.running[attemptKey(job, attempt)]
+	n.runMu.Unlock()
+	if cancel != nil {
+		cancel(cause)
+	}
+}
+
 // stopAttempt ends an attempt the coordinator no longer wants, or marks it so it
 // is refused if it reaches the queue later.
 func (n *workerNode) stopAttempt(c controlEnvelope) {
@@ -470,6 +480,9 @@ func (n *workerNode) runJob(ctx context.Context, job jobEnvelope) {
 				continue
 			}
 		}
+		if res.lost {
+			return
+		}
 		if _, err := n.out.Append(context.WithoutCancel(ctx), []resultEnvelope{res}); err != nil && ctx.Err() == nil {
 			n.log.Error("wings: could not deliver a result", "job", job.ID, "err", err)
 		}
@@ -524,6 +537,22 @@ func (n *workerNode) runOne(ctx context.Context, job jobEnvelope, slot *jobSlot)
 	// Progress and the last attempt's checkpoint, installed for every job since
 	// Heartbeat is always allowed and the checkpoint is what makes a redispatch cheap.
 	txns := newAttemptTxns(n, job)
+	var (
+		returned, lost atomic.Bool
+		lostOnce       sync.Once
+	)
+	txns.lost = func(err error) {
+		if returned.Load() || ctx.Err() != nil {
+			return
+		}
+		lostOnce.Do(func() {
+			lost.Store(true)
+			n.log.Warn("wings: a job can no longer commit what it writes; stopping it so it is moved now",
+				"job", job.ID, "attempt", job.Attempt, "err", err)
+			n.cancelAttempt(job.ID, job.Attempt, fmt.Errorf("wings: this attempt can no longer commit what it writes: %w", err))
+			go n.beat(ctx, beatEnvelope{Job: job.ID, Attempt: job.Attempt, Lost: err.Error()})
+		})
+	}
 	ctx = flow.WithProgress(ctx, progressOf{n, job.ID, job.Attempt, txns, slot}, flow.Resume{
 		Attempt: job.Attempt, Checkpoint: job.Checkpoint,
 	})
@@ -573,10 +602,15 @@ func (n *workerNode) runOne(ctx context.Context, job jobEnvelope, slot *jobSlot)
 	} else {
 		payload, err = flow.RunThread(ctx, runOf(job), threadOf(job), job.Func, job.Payload, runOpts...)
 	}
+	returned.Store(true)
 	// Commit what the attempt wrote before its answer leaves; a failed commit is
 	// the attempt failing.
 	if cerr := txns.finishAll(ctx); cerr != nil && err == nil {
 		err = cerr
+	}
+	if lost.Load() {
+		res.lost = true
+		return res, nil
 	}
 	if err != nil {
 		// Reloaded in place by the worker, not handed to the coordinator: a channel

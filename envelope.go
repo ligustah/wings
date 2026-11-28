@@ -98,6 +98,9 @@ type beatEnvelope struct {
 	Channel string `json:"channel,omitempty"`
 	// Stats is the worker's own resource use, on a beat about no job.
 	Stats *workerStats `json:"stats,omitempty"`
+	// Lost says the attempt can no longer commit what it writes, and why. The
+	// worker has stopped it and will send no result; the coordinator moves it.
+	Lost string `json:"lost,omitempty"`
 }
 
 // resultEnvelope is one outcome; exactly one of Payload and Error is set. A
@@ -112,6 +115,8 @@ type resultEnvelope struct {
 	Error   string `json:"error,omitempty"`
 	// Yield says the attempt ended without an answer, to be run again. See yield.go.
 	Yield *yieldEnvelope `json:"yield,omitempty"`
+	// lost marks an attempt reported Lost; its result is not sent.
+	lost bool
 }
 
 // yieldEnvelope is why an attempt gave up its place and what brings it back: a

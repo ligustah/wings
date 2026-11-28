@@ -61,6 +61,8 @@ type attemptOutputs struct {
 	// err is sticky: after a failed commit the attempt fails rather than write a
 	// record with a hole, and its retry resumes from the last commit that took.
 	err error
+	// lost hears of err when it is first set; see attemptTxns.lost.
+	lost func(error)
 
 	// flushers hold records in memory (a Recorder's batch) that a commit must
 	// push out first.
@@ -68,8 +70,17 @@ type attemptOutputs struct {
 	nextFl   int
 }
 
-func newAttemptOutputs(n *workerNode, job string, attempt int, thread string, budget time.Duration) *attemptOutputs {
-	return &attemptOutputs{node: n, job: job, attempt: attempt, thread: thread, budget: budget}
+func newAttemptOutputs(n *workerNode, job string, attempt int, thread string, budget time.Duration, lost func(error)) *attemptOutputs {
+	return &attemptOutputs{node: n, job: job, attempt: attempt, thread: thread, budget: budget, lost: lost}
+}
+
+// fail makes err the thread's sticky error. Call with mu held.
+func (a *attemptOutputs) fail(err error) error {
+	a.err = err
+	if a.lost != nil {
+		a.lost(err)
+	}
+	return err
 }
 
 // producerID is per attempt and thread, so a job moved while its old attempt
@@ -94,8 +105,7 @@ func (a *attemptOutputs) begin(ctx context.Context) error {
 	p, tx, err := beginProducerTx(ctx, a.node.client, a.producerID(), a.budget, a.producer)
 	if err != nil {
 		a.producer = p
-		a.err = fmt.Errorf("wings: begin a transaction for job %s: %w", a.job, err)
-		return a.err
+		return a.fail(fmt.Errorf("wings: begin a transaction for job %s: %w", a.job, err))
 	}
 	a.producer, a.tx, a.opened = p, tx, time.Now()
 	return nil
@@ -111,8 +121,7 @@ func (a *attemptOutputs) append[T any](ctx context.Context, s *dsclient.Stream[T
 		return err
 	}
 	if _, err := dsclient.Output(a.tx, s).Append(ctx, values); err != nil {
-		a.err = fmt.Errorf("wings: write output of job %s: %w", a.job, err)
-		return a.err
+		return a.fail(fmt.Errorf("wings: write output of job %s: %w", a.job, err))
 	}
 	return nil
 }
@@ -140,8 +149,7 @@ func (a *attemptOutputs) appendLog(ctx context.Context, name string, rec *protos
 		a.logStream = st
 	}
 	if _, err := dsclient.Output(a.tx, a.logStream).Append(ctx, []*protos.LogRecord{rec}); err != nil {
-		a.err = fmt.Errorf("wings: write log of job %s: %w", a.job, err)
-		return a.err
+		return a.fail(fmt.Errorf("wings: write log of job %s: %w", a.job, err))
 	}
 	return nil
 }
@@ -157,8 +165,7 @@ func (a *attemptOutputs) appendEvents(ctx context.Context, s *dsclient.Stream[*p
 		return err
 	}
 	if _, err := dsclient.Output(a.tx, s).Append(ctx, values); err != nil {
-		a.err = fmt.Errorf("wings: write output of job %s: %w", a.job, err)
-		return a.err
+		return a.fail(fmt.Errorf("wings: write output of job %s: %w", a.job, err))
 	}
 	return nil
 }
@@ -173,8 +180,7 @@ func (a *attemptOutputs) commitLocked(ctx context.Context) error {
 	// durable and the sweep delivers them. The producer keeps its identity; the
 	// next begin finishes the predecessor inline (see beginTx).
 	if err := tx.Commit(ctx); err != nil && !decided(err) {
-		a.err = fmt.Errorf("wings: commit what job %s wrote: %w", a.job, err)
-		return a.err
+		return a.fail(fmt.Errorf("wings: commit what job %s wrote: %w", a.job, err))
 	}
 	return nil
 }
@@ -252,6 +258,9 @@ type attemptTxns struct {
 	job     string
 	attempt int
 	budget  time.Duration
+	// lost, set before any thread writes, hears of a thread's first sticky error:
+	// from then the attempt cannot make its progress durable.
+	lost func(error)
 
 	mu       sync.Mutex
 	byThread map[string]*attemptOutputs
@@ -264,8 +273,15 @@ func newAttemptTxns(n *workerNode, job jobEnvelope) *attemptTxns {
 	if bounds, ok := flow.BoundsOf(job.Func); ok && bounds.Heartbeat > 0 {
 		t.budget = 2 * bounds.Heartbeat
 	}
+	if attemptTxBudget > 0 {
+		t.budget = attemptTxBudget
+	}
 	return t
 }
+
+// attemptTxBudget forces a worker attempt's per-transaction timeout, like
+// coordTxBudget for the coordinator. Zero leaves it alone.
+var attemptTxBudget time.Duration
 
 // For returns the thread's producer, creating it on first use.
 func (t *attemptTxns) For(thread string) *attemptOutputs {
@@ -273,7 +289,7 @@ func (t *attemptTxns) For(thread string) *attemptOutputs {
 	defer t.mu.Unlock()
 	a := t.byThread[thread]
 	if a == nil {
-		a = newAttemptOutputs(t.node, t.job, t.attempt, thread, t.budget)
+		a = newAttemptOutputs(t.node, t.job, t.attempt, thread, t.budget, t.lost)
 		t.byThread[thread] = a
 	}
 	return a

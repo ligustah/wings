@@ -1517,6 +1517,10 @@ func (c *Cluster) move(p *pendingJob, why string, counted, infra bool) {
 // an unknown id, or from a superseded attempt, is ignored: crediting the latter
 // would reset the retry's clock and could roll its checkpoint back.
 func (c *Cluster) onBeat(b beatEnvelope) {
+	if b.Lost != "" {
+		c.onLost(b)
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p, ok := c.pending[b.Job]
@@ -1567,6 +1571,21 @@ func (c *Cluster) onBeat(b beatEnvelope) {
 	if len(b.Checkpoint) > 0 {
 		p.checkpoint = b.Checkpoint
 	}
+}
+
+// onLost moves a job whose current attempt can no longer commit, rather than
+// waiting out its heartbeat bound.
+func (c *Cluster) onLost(b beatEnvelope) {
+	c.mu.Lock()
+	p, ok := c.pending[b.Job]
+	if !ok || b.Attempt != p.job.Attempt {
+		c.mu.Unlock()
+		return
+	}
+	fn, on := p.job.Func, workerID(p.worker)
+	c.mu.Unlock()
+	c.log.Warn("wings: moving a job that can no longer commit", "job", b.Job, "fn", fn, "worker", on, "err", b.Lost)
+	c.move(p, "it could no longer commit what it wrote: "+b.Lost, true, false)
 }
 
 // watchdog moves jobs that have gone quiet and fails ones that have run too
