@@ -424,12 +424,34 @@ func (tx *streamTx) Flush(ctx context.Context) error  { return nil }
 type MemStore struct {
 	mu      sync.Mutex
 	streams map[string][]*protos.Event // by stream name
+	blobs   map[[32]byte][]byte
 	changed chan struct{}
 }
 
 // NewMemStore returns a Store that keeps every stream in memory only.
 func NewMemStore() *MemStore {
-	return &MemStore{streams: map[string][]*protos.Event{}, changed: make(chan struct{})}
+	return &MemStore{streams: map[string][]*protos.Event{}, blobs: map[[32]byte][]byte{}, changed: make(chan struct{})}
+}
+
+// PutBlob implements [BlobStore].
+func (m *MemStore) PutBlob(_ context.Context, b Blob, data []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.blobs[b.SHA256]; !ok {
+		m.blobs[b.SHA256] = slices.Clone(data)
+	}
+	return nil
+}
+
+// GetBlob implements [BlobStore].
+func (m *MemStore) GetBlob(_ context.Context, b Blob) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	data, ok := m.blobs[b.SHA256]
+	if !ok {
+		return nil, fmt.Errorf("flow: no blob %s here", b)
+	}
+	return data, nil
 }
 
 func (m *MemStore) appendStream(name string, ev *protos.Event) {
