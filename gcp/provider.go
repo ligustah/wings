@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"strings"
 
 	"github.com/ligustah/wings"
 )
@@ -29,8 +30,10 @@ func (p *provider) Name() string { return "gcp" }
 // Flags registers -gcp.project, -gcp.zone and the rest under a "gcp." prefix.
 func (p *provider) Flags(fs *flag.FlagSet) {
 	fs.StringVar(&p.project, "project", "", "GCP project id (default from GOOGLE_CLOUD_PROJECT or the GOOGLE_APPLICATION_CREDENTIALS key)")
-	fs.StringVar(&p.zone, "zone", "", "GCP zone, e.g. europe-west1-b (required for -provider gcp)")
-	fs.StringVar(&p.machineType, "machine-type", "", "machine type (default e2-standard-4)")
+	fs.StringVar(&p.zone, "zone", "", "GCP zone, e.g. europe-west1-b (required for -provider gcp); "+
+		"a comma-separated list falls back zone by zone when one is out of capacity")
+	fs.StringVar(&p.machineType, "machine-type", "", "machine type (default e2-standard-4); "+
+		"a comma-separated list falls back type by type, each tried in every zone before the next")
 	fs.StringVar(&p.image, "image", "", "source image (default the latest Debian 12)")
 	fs.Int64Var(&p.diskGB, "disk-gb", 0, "boot disk size in GB (default 50)")
 	fs.BoolVar(&p.preemptible, "spot", true,
@@ -55,16 +58,53 @@ func (p *provider) New() (wings.Provisioner, error) {
 		return nil, errors.New("-gcp.zone is required")
 	}
 
-	return New(Config{
+	cfg := Config{
 		Project:     p.project,
-		Zone:        p.zone,
-		MachineType: p.machineType,
 		SourceImage: p.image,
 		DiskSizeGB:  p.diskGB,
 		Preemptible: p.preemptible,
 		NamePrefix:  p.namePrefix,
 		User:        p.user,
-	}), nil
+	}
+	cfgs := fallbacks(cfg, splitList(p.zone), splitList(p.machineType))
+	if len(cfgs) == 0 {
+		return nil, errors.New("-gcp.zone is required")
+	}
+	if len(cfgs) == 1 {
+		return New(cfgs[0]), nil
+	}
+	specs := make([]wings.ProvisionerSpec, len(cfgs))
+	for i, c := range cfgs {
+		specs[i] = wings.ProvisionerSpec{Provisioner: New(c)}
+	}
+	return wings.Provisioners(specs...), nil
+}
+
+// fallbacks is base in every zone for each machine type, in the order they are
+// tried: the first type in every zone, then the next type.
+func fallbacks(base Config, zones, types []string) []Config {
+	if len(types) == 0 {
+		types = []string{""}
+	}
+	var out []Config
+	for _, t := range types {
+		for _, z := range zones {
+			c := base
+			c.Zone, c.MachineType = z, t
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func splitList(s string) []string {
+	var out []string
+	for part := range strings.SplitSeq(s, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 // inferProject finds the project the environment names when no flag does: the

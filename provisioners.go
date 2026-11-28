@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 )
 
 // ProvisionerSpec is one provisioner in a priority chain, optionally capped at
@@ -48,7 +49,9 @@ func (c *chain) Provision(ctx context.Context, leases []string) ([]Machine, erro
 		if err != nil {
 			// The offer spills to the next provisioner rather than failing the run;
 			// the cause is kept so a run that spills to the end can report why.
-			spills = append(spills, fmt.Errorf("%T: %w", spec.Provisioner, err))
+			spills = append(spills, fmt.Errorf("%s: %w", describe(spec.Provisioner), err))
+			slog.Warn("wings: a provisioner could not supply its machines; trying the next",
+				"provisioner", describe(spec.Provisioner), "machines", len(offer), "err", err)
 			continue
 		}
 		got = append(got, machines...)
@@ -99,6 +102,13 @@ func (c *chain) Reattach(ctx context.Context, leases []string) ([]Machine, error
 		return nil, errors.Join(errs...)
 	}
 	return found, nil
+}
+
+func describe(p Provisioner) string {
+	if s, ok := p.(fmt.Stringer); ok {
+		return s.String()
+	}
+	return fmt.Sprintf("%T", p)
 }
 
 func filterOut(leases []string, done map[string]bool) []string {

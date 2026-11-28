@@ -31,3 +31,22 @@ func TestInferProject(t *testing.T) {
 		}
 	}
 }
+
+func TestFallbacksTryEachTypeInEveryZone(t *testing.T) {
+	got := fallbacks(Config{Project: "p"}, splitList("europe-west1-b, europe-west1-c"), splitList("c3d-highcpu-16,c4-highcpu-16"))
+	want := []string{
+		"europe-west1-b/c3d-highcpu-16", "europe-west1-c/c3d-highcpu-16",
+		"europe-west1-b/c4-highcpu-16", "europe-west1-c/c4-highcpu-16",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d fallbacks, want %d", len(got), len(want))
+	}
+	for i, c := range got {
+		if c.Project != "p" || c.Zone+"/"+c.MachineType != want[i] {
+			t.Errorf("fallback %d = %s/%s/%s, want p/%s", i, c.Project, c.Zone, c.MachineType, want[i])
+		}
+	}
+	if one := fallbacks(Config{}, []string{"z"}, nil); len(one) != 1 || one[0].MachineType != "" {
+		t.Errorf("no machine type: %+v, want one config leaving the default type", one)
+	}
+}

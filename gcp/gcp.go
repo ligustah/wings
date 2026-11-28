@@ -120,6 +120,9 @@ type gcpProvisioner struct {
 	clientErr error
 }
 
+// String names where this provisioner creates machines, e.g. "gcp europe-west1-b/c3d-highcpu-8".
+func (p *gcpProvisioner) String() string { return "gcp " + p.cfg.Zone + "/" + p.cfg.MachineType }
+
 // instances returns the Compute API client, made once.
 func (p *gcpProvisioner) instances(ctx context.Context) (*compute.InstancesClient, error) {
 	p.once.Do(func() {
