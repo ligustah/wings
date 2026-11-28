@@ -255,7 +255,7 @@ func TestResultsAreMirroredToTheCoordinator(t *testing.T) {
 	}
 
 	w := firstWorker(t, c)
-	stream, err := c.shared.OpenStream[mirroredResult](mirrorStreamFor(w.id))
+	stream, err := c.shared.Load().OpenStream[mirroredResult](mirrorStreamFor(w.id))
 	if err != nil {
 		t.Fatalf("open mirror: %v", err)
 	}

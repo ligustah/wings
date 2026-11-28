@@ -480,7 +480,7 @@ func TestTheIntentIsWrittenBeforeTheMachineIsCreated(t *testing.T) {
 		}
 	}()
 
-	stream, err := c.shared.OpenStream[machineRecord](machineStream)
+	stream, err := c.shared.Load().OpenStream[machineRecord](machineStream)
 	if err != nil {
 		t.Fatalf("open %s: %v", machineStream, err)
 	}

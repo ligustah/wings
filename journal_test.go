@@ -16,7 +16,7 @@ import (
 func readJournal(t *testing.T, c *Cluster) []journalEntry {
 	t.Helper()
 
-	s, err := c.shared.OpenStream[journalEntry](journalStream)
+	s, err := c.shared.Load().OpenStream[journalEntry](journalStream)
 	if err != nil {
 		t.Fatalf("open %s: %v", journalStream, err)
 	}
@@ -164,7 +164,7 @@ func TestInProcessWorkersShareOneEngine(t *testing.T) {
 	c.mu.Unlock()
 
 	for _, cl := range clients {
-		if cl != c.shared {
+		if cl != c.shared.Load() {
 			t.Fatal("an in-process worker is on a client of its own, not the cluster's shared instance")
 		}
 	}
@@ -256,11 +256,11 @@ func TestRecordingAfterTheJournalClosedIsNotAPanic(t *testing.T) {
 func TestTheJournalDropsTheFloodAndKeepsTheRest(t *testing.T) {
 	c := start(t, Config{Target: InProcess()})
 
-	s, err := c.shared.OpenStream[journalEntry]("wings.test-journal")
+	s, err := c.shared.Load().OpenStream[journalEntry]("wings.test-journal")
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if err := c.shared.CreateStream(t.Context(), "wings.test-journal", nil); err != nil {
+	if err := c.shared.Load().CreateStream(t.Context(), "wings.test-journal", nil); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 

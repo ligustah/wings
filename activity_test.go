@@ -180,7 +180,7 @@ func TestAMovedWorkFunctionReplaysItsHistory(t *testing.T) {
 			// The nested call is a job of its own, and every execution of it
 			// leaves a recording under its job. One recording means it ran once:
 			// the retry was answered from the history rather than calling again.
-			names, err := c.shared.ListStreams(t.Context())
+			names, err := c.shared.Load().ListStreams(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -258,7 +258,7 @@ func TestWhatAJobWritesIsVisibleAtItsCommitPoints(t *testing.T) {
 	name := outputName{Prefix: recordingPrefix, Job: jobID, Attempt: 0, Name: "log"}.String()
 	count := func() int {
 		t.Helper()
-		st, err := eventStream[int](c.shared, name)
+		st, err := eventStream[int](c.shared.Load(), name)
 		if err != nil {
 			t.Fatalf("open %s: %v", name, err)
 		}

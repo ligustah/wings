@@ -1,6 +1,7 @@
 package wings
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -38,7 +39,7 @@ type runDetail struct {
 func (a runAPI) handleRuns(w http.ResponseWriter, r *http.Request) {
 	store, err := a.store()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		storeError(w, err)
 		return
 	}
 	names, err := flow.ListRuns(r.Context(), store)
@@ -65,7 +66,7 @@ func (a runAPI) handleRun(w http.ResponseWriter, r *http.Request) {
 	}
 	store, err := a.store()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		storeError(w, err)
 		return
 	}
 	threads, err := flow.InspectRunHeaders(r.Context(), store, run)
@@ -102,7 +103,7 @@ func (a runAPI) handleThreadEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	store, err := a.store()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		storeError(w, err)
 		return
 	}
 	page, err := flow.ReadEvents(r.Context(), store, run, thread, from, limit)
@@ -111,6 +112,14 @@ func (a runAPI) handleThreadEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, page)
+}
+
+func storeError(w http.ResponseWriter, err error) {
+	code := http.StatusInternalServerError
+	if errors.Is(err, errEngineReleased) {
+		code = http.StatusServiceUnavailable
+	}
+	http.Error(w, err.Error(), code)
 }
 
 // inspectStore returns a read-only view of the engine's recorded histories,

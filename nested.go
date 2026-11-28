@@ -107,7 +107,7 @@ func (c *Cluster) followHistory(p *pendingJob, attempt int) {
 // event, so a hydrated history (forks and joins together) dispatches nothing
 // already answered.
 func (c *Cluster) follow(p *pendingJob, attempt int) {
-	client := c.shared
+	client := c.shared.Load()
 	if client == nil {
 		return
 	}

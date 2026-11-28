@@ -153,6 +153,31 @@ func TestInspectionAPIServesRunHistory(t *testing.T) {
 	}
 }
 
+// THE POINT: the UI stays up through Stop, after the engine is released; a run
+// request then gets an error answer rather than crashing its handler.
+func TestRunAPIAnswersAfterTheEngineIsReleased(t *testing.T) {
+	c, err := Start(t.Context(), Config{Target: InProcess(), Dir: t.TempDir(), Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := c.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	srv := httptest.NewServer(c.uiHandler())
+	defer srv.Close()
+
+	for _, path := range []string{"/api/runs", "/api/runs/x", "/api/runs/x/threads/main"} {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("GET %s: status %d, want %d", path, resp.StatusCode, http.StatusServiceUnavailable)
+		}
+	}
+}
+
 // THE POINT: the paged events endpoint walks a long thread to the end over
 // several pages — each page advancing the cursor — and terminates. The UI's
 // "Load more" depends on this.

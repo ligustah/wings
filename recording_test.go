@@ -138,7 +138,7 @@ func TestDiscardRemovesARecording(t *testing.T) {
 	if err := rec.Discard(ctx); err != nil {
 		t.Fatalf("Discard: %v", err)
 	}
-	if ok, err := c.shared.StreamExists(t.Context(), rec.ID); err != nil {
+	if ok, err := c.shared.Load().StreamExists(t.Context(), rec.ID); err != nil {
 		t.Fatalf("StreamExists: %v", err)
 	} else if ok {
 		t.Fatal("the recording's storage is still there after it was discarded")
@@ -331,7 +331,7 @@ func TestARetryOnAnotherMachineIsGivenItsPredecessorsRecording(t *testing.T) {
 func abandoned(t *testing.T, c *Cluster) []string {
 	t.Helper()
 
-	clients := map[string]*dsclient.Client{"coordinator": c.shared}
+	clients := map[string]*dsclient.Client{"coordinator": c.shared.Load()}
 	for _, w := range c.fleet() {
 		clients[w.id] = w.client
 	}
@@ -361,7 +361,7 @@ func abandoned(t *testing.T, c *Cluster) []string {
 func TestTwoAttemptsOfOneJobRecordToDifferentPlaces(t *testing.T) {
 	c := start(t, Config{Target: InProcess(), Workers: 1})
 
-	n, err := newWorkerNode(t.Context(), c.shared, "attempts", 1, 0, 0, nil)
+	n, err := newWorkerNode(t.Context(), c.shared.Load(), "attempts", 1, 0, 0, nil)
 	if err != nil {
 		t.Fatalf("newWorkerNode: %v", err)
 	}

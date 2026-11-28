@@ -327,7 +327,7 @@ func TestAWorkerThatIsGoneLeavesNothingBehind(t *testing.T) {
 				t.Fatalf("Start again: %v", err)
 			}
 			defer again.Stop(context.Background())
-			names, err := again.shared.ListStreams(t.Context())
+			names, err := again.shared.Load().ListStreams(t.Context())
 			if err != nil {
 				t.Fatalf("ListStreams: %v", err)
 			}

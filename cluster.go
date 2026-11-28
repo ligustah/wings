@@ -42,7 +42,7 @@ type Cluster struct {
 	// shared is the cluster's own embedded durable-streams instance (no broker,
 	// no port), where the coordinator keeps its journal whatever the target. The
 	// in-process target runs every worker's streams on it too.
-	shared     *dsclient.Client
+	shared     atomic.Pointer[dsclient.Client]
 	sharedOnce sync.Once
 	sharedErr  error
 	sharedStop func() error
@@ -817,7 +817,7 @@ func (c *Cluster) sharedClient() (*dsclient.Client, error) {
 				return
 			}
 			c.p2p = node
-			c.shared = node.client
+			c.shared.Store(node.client)
 			c.sharedStop = func() error {
 				node.close()
 				if c.overlayStop != nil {
@@ -837,13 +837,23 @@ func (c *Cluster) sharedClient() (*dsclient.Client, error) {
 			c.sharedErr = fmt.Errorf("wings: start embedded streams in %s: %w", dir, err)
 			return
 		}
-		c.shared = dsclient.Wrap(b.Client())
+		c.shared.Store(dsclient.Wrap(b.Client()))
 		c.sharedStop = b.Close
 		c.engine = b
 		c.sharedUp.Store(true)
 	})
-	return c.shared, c.sharedErr
+	if c.sharedErr != nil {
+		return nil, c.sharedErr
+	}
+	client := c.shared.Load()
+	if client == nil {
+		return nil, errEngineReleased
+	}
+	return client, nil
 }
+
+// errEngineReleased reports that Stop has already released the engine.
+var errEngineReleased = errors.New("wings: the cluster has stopped and released its engine")
 
 // coordinatorID is the cluster id of the coordinator's own node in p2p mode.
 const coordinatorID = "coordinator"
@@ -874,7 +884,8 @@ func (c *Cluster) closeShared() error {
 	}
 	// The client wraps the engine's backend, which Close also releases; only one may.
 	stop := c.sharedStop
-	c.sharedStop, c.shared = nil, nil
+	c.sharedStop = nil
+	c.shared.Store(nil)
 	c.sharedUp.Store(false)
 	// Bound the release: a p2p node's raft or overlay Close can block indefinitely
 	// against a peer whose machine is gone, and the coordinator must still exit.
@@ -1388,7 +1399,7 @@ func (c *Cluster) redispatchFrom(dead *workerConn, infra bool) {
 		// prefer a peer still leading that data. Off the lock, best effort:
 		// without it the move falls back to plain balance.
 		if c.p2p != nil {
-			if ids, err := c.receivedChannels(c.ctx, c.shared, p.job); err == nil && len(ids) > 0 {
+			if ids, err := c.receivedChannels(c.ctx, c.shared.Load(), p.job); err == nil && len(ids) > 0 {
 				c.mu.Lock()
 				p.channels = ids
 				c.mu.Unlock()
