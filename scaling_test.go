@@ -103,6 +103,75 @@ func submitSlow(t *testing.T, c *Cluster, d time.Duration) *pendingJob {
 	return p
 }
 
+// THE POINT: a job waiting on a channel holds no slot, so it is not demand: a
+// fleet whose work is all waiting does not grow. Seen for real: three VMs up for
+// fifteen minutes that never ran a job, because blocked forks counted as backlog.
+func TestWaitingJobsDoNotGrowTheFleet(t *testing.T) {
+	c := start(t, Config{
+		Target:      InProcess(),
+		Concurrency: 1,
+		Scaling: Scaling{
+			Min:           1,
+			Max:           4,
+			JobsPerWorker: 1,
+			Interval:      time.Second,
+			IdleTimeout:   time.Hour,
+		},
+	})
+
+	const n = 4
+	ran := make(chan error, 1)
+	go func() {
+		ran <- c.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+			var outs []flow.Writer[int]
+			var waits []*flow.Future[int]
+			for range n {
+				r, w := ctx.NewChannel[int]()
+				outs = append(outs, w)
+				waits = append(waits, ctx.Go(sums, feed{Values: r}))
+			}
+			if err := ctx.Sleep(4 * time.Second); err != nil {
+				return err
+			}
+			for _, w := range outs {
+				if err := w.Close(ctx); err != nil {
+					return err
+				}
+			}
+			for _, f := range waits {
+				if _, err := f.Await(ctx); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}()
+
+	blocked := eventually(t, 10*time.Second, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		waiting := 0
+		for _, p := range c.pending {
+			if p.blocked {
+				waiting++
+			}
+		}
+		return waiting == n
+	})
+	if !blocked {
+		t.Fatal("the consumers never reported waiting on their channels")
+	}
+	for range 3 {
+		time.Sleep(time.Second)
+		if got := c.Workers(); got != 1 {
+			t.Fatalf("%d workers for %d jobs that are all waiting; want the floor of 1", got, n)
+		}
+	}
+	if err := <-ran; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
 // A move for balance is not an attempt the job used up: nothing ran on the
 // worker it left. A job moved as many times as the attempt limit must not fail.
 func TestRebalancingDoesNotSpendAttempts(t *testing.T) {

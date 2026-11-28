@@ -128,7 +128,12 @@ func (c *Cluster) scaleOnce() {
 		c.mu.Unlock()
 		return
 	}
-	outstanding := len(c.pending)
+	outstanding := 0
+	for _, p := range c.pending {
+		if p.wantsSlot() {
+			outstanding++
+		}
+	}
 	live, idle := 0, []*workerConn(nil)
 	for _, w := range c.workers {
 		if !w.available() {
@@ -236,6 +241,13 @@ func (c *Cluster) scaleDown(n int, idle []*workerConn) {
 	if c.ctx.Err() == nil {
 		c.forceRemoveP2PNodes(retire)
 	}
+}
+
+// wantsSlot reports whether p is demand for a worker slot: not waiting on a
+// channel, a call or its own yield, not settled, and with an input to run. Call
+// with mu held.
+func (p *pendingJob) wantsSlot() bool {
+	return !p.blocked && p.yield == nil && !p.incomplete && !p.finished()
 }
 
 // reapDead releases workers that died on their own, so a crashed worker's
