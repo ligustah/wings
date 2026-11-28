@@ -447,7 +447,15 @@ func (n *workerNode) runJob(ctx context.Context, job jobEnvelope) {
 				b.Wait, b.Channel = plan.wait.On, plan.wait.Channel
 			}
 			n.beat(ctx, b)
-			if !plan.watch || n.awaitChannelValue(ctx, plan.wait) == nil {
+			var werr error
+			if plan.watch {
+				werr = n.awaitChannelValue(ctx, plan.wait)
+				if werr != nil && ctx.Err() == nil {
+					n.log.Warn("wings: lost the watch on an evicted job's channel; handing its wait to the coordinator",
+						"job", job.ID, "channel", plan.wait.Channel, "err", werr)
+				}
+			}
+			if werr == nil {
 				n.clearOpen(job.ID)
 				if err := slot.take(ctx, true); err != nil {
 					return
