@@ -469,7 +469,9 @@ func (r *threadRunner) backoff(attempt uint64) time.Duration {
 // has one, or hands it to the executor and records what came back. A run that
 // died between the call event and the return replays the call, finds no return,
 // and does the work again under the same origin, so an executor can rejoin a
-// call still in flight.
+// call still in flight. A call the local executor ran on this thread recorded its
+// own steps between the two; it is entered again to replay them, and its
+// recorded return is the answer.
 func (t *threadState) call(ctx context.Context, name string, payload []byte) ([]byte, error) {
 	call, err := t.expect[*protos.CallEvent]()
 	if err != nil {
@@ -490,19 +492,14 @@ func (t *threadState) call(ctx context.Context, name string, payload []byte) ([]
 				"(%d bytes recorded, %d bytes now)", t.id, name, len(stored), len(payload))
 		}
 
-		ret, err := t.expect[*protos.ReturnEvent]()
-		if err != nil {
-			return nil, err
-		}
-		if ret != nil {
+		switch ev := t.peek(); {
+		case ev == nil && t.readonly:
+			return nil, errExhausted
+		case ev != nil && isReturn(ev):
 			// Already done; nothing runs.
-			out, err := unpackResult(ret.GetResult())
-			if err != nil {
-				return nil, &callError{name: name, err: err}
-			}
-			return out, nil
+			return t.replayReturn(name)
 		}
-		// Attempted but never finished: fall through and do it again.
+		// Attempted but never finished, or ran here: fall through and do it again.
 	} else {
 		t.record(&protos.CallEvent{
 			Name:   name,
@@ -529,6 +526,10 @@ func (t *threadState) call(ctx context.Context, name string, payload []byte) ([]
 	if callErr != nil && ctx.Err() != nil {
 		return nil, callErr
 	}
+	if t.peek() != nil {
+		defer t.retireCallChannels(ctx, startCh)
+		return t.replayReturn(name)
+	}
 
 	// Recorded either way, named for its call: a failed call is a fact the next
 	// attempt replays.
@@ -538,6 +539,25 @@ func (t *threadState) call(ctx context.Context, name string, payload []byte) ([]
 		return nil, &callError{name: name, err: callErr}
 	}
 	return out, t.err()
+}
+
+func isReturn(ev *protos.Event) bool {
+	_, ok := protos.UnpackEventPayload(ev).(*protos.ReturnEvent)
+	return ok
+}
+
+// replayReturn consumes the recorded return at the cursor and hands back its
+// result.
+func (t *threadState) replayReturn(name string) ([]byte, error) {
+	ret, err := t.expect[*protos.ReturnEvent]()
+	if err != nil {
+		return nil, err
+	}
+	out, err := unpackResult(ret.GetResult())
+	if err != nil {
+		return nil, &callError{name: name, err: err}
+	}
+	return out, nil
 }
 
 // channelCount is how many channels this thread has created so far.

@@ -575,3 +575,52 @@ func TestReplayDoesNotDuplicateForkAndJoinEvents(t *testing.T) {
 			"want 3 of each — a replayed fork must be recognised, not appended again", forks, joins)
 	}
 }
+
+var inlineEffects atomic.Int64
+
+// epoch records steps of its own. Called directly with the local executor, it
+// runs on the caller's thread, so those steps land between the call and its
+// return in the caller's history.
+var epoch = flow.Define(func(ctx flow.Context, in int) (int, error) {
+	n, err := flow.Context.Effect(ctx, func() (int, error) {
+		inlineEffects.Add(1)
+		return in + 1, nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return double(ctx, n)
+}, flow.WithName("flow.epoch"))
+
+// THE POINT: a direct call to a function that records steps of its own replays.
+// Its steps sit between the call and its return, and a replay that wanted the
+// return right after the call failed every resume with a continuity error.
+func TestADirectCallThatRecordsStepsReplays(t *testing.T) {
+	before := inlineEffects.Load()
+	var attempts atomic.Int64
+	var got, after int
+
+	err := flow.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+		out, err := epoch(ctx, 1)
+		if err != nil {
+			return err
+		}
+		if attempts.Add(1) == 1 {
+			return errors.New("fail once, after the call")
+		}
+		if after, err = double(ctx, out); err != nil {
+			return err
+		}
+		got = out
+		return nil
+	}, flow.WithStore(flow.NewMemStore()), quick)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got != 4 || after != 8 {
+		t.Fatalf("got %d then %d, want 4 then 8", got, after)
+	}
+	if n := inlineEffects.Load() - before; n != 1 {
+		t.Fatalf("the call's effect ran %d times across 2 attempts; replay should have held it to 1", n)
+	}
+}
