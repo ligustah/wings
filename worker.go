@@ -188,11 +188,24 @@ func (p progressOf) Heartbeat(ctx context.Context, checkpoint []byte) error {
 	return nil
 }
 
+// beatRetries bounds how often an undecided beat is sent again.
+const beatRetries = 5
+
 // sendBeat publishes one progress report, outside the attempt's transaction so
 // it is visible while the job runs, and off a background context so a job on its
-// dying deadline still delivers its last checkpoint.
+// dying deadline still delivers its last checkpoint. A write left undecided — the
+// partition's leader went while it replicated — is sent again: the coordinator
+// applies a beat idempotently, so a copy that did land does no harm.
 func (n *workerNode) sendBeat(ctx context.Context, b beatEnvelope) error {
-	if _, err := n.beats.Append(context.WithoutCancel(ctx), []beatEnvelope{b}); err != nil {
+	bctx := context.WithoutCancel(ctx)
+	var err error
+	for try := range beatRetries {
+		if _, err = n.beats.Append(bctx, []beatEnvelope{b}); !errors.Is(err, dswire.ErrWriteUndecided) {
+			break
+		}
+		time.Sleep(time.Duration(try+1) * 100 * time.Millisecond)
+	}
+	if err != nil {
 		return fmt.Errorf("wings: send progress for job %s: %w", b.Job, err)
 	}
 	return nil
