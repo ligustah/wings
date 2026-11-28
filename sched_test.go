@@ -1,0 +1,71 @@
+package wings
+
+import (
+	"testing"
+	"time"
+)
+
+func TestSchedSampleCountsSlotsAndMisplacedWork(t *testing.T) {
+	full, spare := &workerConn{id: "full"}, &workerConn{id: "spare"}
+	now := time.Now()
+	c := &Cluster{
+		cfg:     Config{Concurrency: 2},
+		workers: []*workerConn{full, spare},
+		pending: map[string]*pendingJob{
+			"a": {job: jobEnvelope{Func: "f"}, worker: full, placed: true, started: now},
+			"b": {job: jobEnvelope{Func: "f"}, worker: full, placed: true, started: now},
+			"c": {job: jobEnvelope{Func: "f"}, worker: full, placed: true},
+			"d": {job: jobEnvelope{}, worker: spare, placed: true, started: now, blocked: true},
+			"e": {job: jobEnvelope{Func: "f"}},
+		},
+	}
+	sm := c.schedSample(now)
+	if sm.Slots != 4 || sm.Total != (schedCounts{Running: 2, Blocked: 1, Queued: 1, Unplaced: 1}) {
+		t.Fatalf("sample slots %d totals %+v", sm.Slots, sm.Total)
+	}
+	if sm.Misplace != 1 {
+		t.Errorf("misplaced %d, want 1: one queued on the full worker while the other has slots free", sm.Misplace)
+	}
+	if got := sm.Funcs[runCode]; got.Blocked != 1 {
+		t.Errorf("run code counts %+v, want the blocked thread under %q", got, runCode)
+	}
+
+	s := newSchedStats()
+	s.add(sm)
+	s.add(c.schedSample(now.Add(schedInterval)))
+	s.started(3 * time.Second)
+	s.finished("f", 10*time.Second)
+	v := s.view()
+	if len(v.Series) != 2 || v.Waits.N != 1 || v.Waits.P50MS != 3000 {
+		t.Fatalf("view series %d waits %+v", len(v.Series), v.Waits)
+	}
+	for _, w := range v.Workers {
+		if w.ID == "full" && (w.Utilization == nil || *w.Utilization != 1 || w.Idle != 0) {
+			t.Errorf("full worker %+v, want fully used and never idle", w)
+		}
+		if w.ID == "spare" && (w.Utilization == nil || *w.Utilization != 0 || w.Idle != 1) {
+			t.Errorf("spare worker %+v, want unused and idle (its one thread is blocked)", w)
+		}
+	}
+}
+
+func TestSchedRingStaysBounded(t *testing.T) {
+	s := newSchedStats()
+	t0 := time.Now()
+	for i := range schedSamples + 10 {
+		s.add(schedSample{At: t0.Add(time.Duration(i) * time.Second)})
+	}
+	v := s.view()
+	if len(v.Series) != schedSamples {
+		t.Fatalf("%d samples kept, want %d", len(v.Series), schedSamples)
+	}
+	if !v.Series[0].At.Equal(t0.Add(10*time.Second)) || !v.Series[len(v.Series)-1].At.After(v.Series[0].At) {
+		t.Errorf("series not oldest-first after wrapping")
+	}
+	for range schedDurCap + 5 {
+		s.started(time.Second)
+	}
+	if len(s.waits.vals) != schedDurCap || s.waits.n != schedDurCap+5 {
+		t.Errorf("waits kept %d of %d", len(s.waits.vals), s.waits.n)
+	}
+}

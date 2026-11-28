@@ -251,6 +251,19 @@
   .burst.interrupted, .burst.sleep { background: var(--warn); }
   .burst:hover { box-shadow: 0 0 0 1px var(--fg); }
   .lane .label .dur { color: var(--muted); font-size: 11px; margin-left: 6px; }
+  .chart-wrap { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px 6px; }
+  .chart-title { font-size: 12.5px; margin-bottom: 6px; }
+  .chart { position: relative; padding-left: 28px; }
+  .chart svg { display: block; overflow: visible; }
+  .chart .grid { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .chart .run { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+  .chart .cap { fill: none; stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+  .chart .ylab { position: absolute; left: 0; font-size: 10px; color: var(--muted); font-family: var(--mono); }
+  .chart .xhair { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--muted); margin-left: 28px; pointer-events: none; }
+  .chart .ctip { position: absolute; top: 4px; margin-left: 28px; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 6px; padding: 5px 8px; font-size: 11.5px; pointer-events: none; width: 180px; z-index: 3; }
+  .chart .ctip .t { color: var(--muted); font-family: var(--mono); font-size: 10.5px; }
+  .xlabs { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); font-family: var(--mono); padding-left: 28px; }
   .prog { font-family: var(--mono); font-size: 11px; color: var(--good); max-width: 260px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
   .box .meta { color: var(--muted); font-size: 11px; font-family: var(--mono); margin-top: 2px; }
@@ -308,7 +321,7 @@ function statusEl(s) { return `<span class="status ${esc(s)}">${esc(s)}</span>`;
 function isTerminal(s) { return s === "completed" || s === "failed"; }
 
 let tab = "overview";      // "overview" | "run"
-let status = null, workers = [], pending = [];
+let status = null, workers = [], pending = [], sched = null;
 let pendByThread = {};    // "run|thread" -> pending job
 const openGroups = new Set();     // pending groups expanded in the overview
 
@@ -326,12 +339,14 @@ function setTab(t) {
 for (const b of $("tabs").querySelectorAll("button")) b.onclick = () => setTab(b.dataset.tab);
 
 async function refreshCluster() {
-  const [st, ws, ps] = await Promise.all([
+  const [st, ws, ps, sc] = await Promise.all([
     getJSON("api/status").catch(() => null),
     getJSON("api/workers").catch(() => null),
     getJSON("api/pending").catch(() => null),
+    getJSON("api/sched").catch(() => null),
   ]);
   if (st) status = st;
+  sched = sc;
   if (ws) workers = ws;
   if (ps) {
     pending = ps;
@@ -402,9 +417,10 @@ function renderOverview() {
       <td>${state}</td>
       <td><div class="slottxt">${run}${per ? " / " + per : ""} running${queued ? ` · <span style="color:var(--warn)">${queued} queued here</span>` : ""}${blk ? ` · ${blk} blocked` : ""}</div>
         <div class="slotbar"><span class="run" style="width:${pctRun}%"></span></div></td>
+      <td class="num">${workerWindow(w.id)}</td>
       <td><div class="tchips">${mine.map(threadChip).join("") || '<span class="hint">—</span>'}</div></td>
     </tr>`;
-  }).join("") : `<tr><td class="empty" colspan="4">no workers</td></tr>`;
+  }).join("") : `<tr><td class="empty" colspan="5">no workers</td></tr>`;
 
   const groups = {};
   for (const p of pending) {
@@ -442,10 +458,13 @@ function renderOverview() {
   }).join("") : `<tr><td class="empty" colspan="4">nothing outstanding</td></tr>`;
 
   el.innerHTML = `<div class="tiles">${tiles}</div>
+    ${efficiencyHTML()}
     <div class="ov-sec">Workers</div>
-    <table class="grid-t"><thead><tr><th>worker</th><th>state</th><th>slots</th><th>threads here</th></tr></thead><tbody>${wrows}</tbody></table>
+    <table class="grid-t"><thead><tr><th>worker</th><th>state</th><th>slots</th><th class="num">last 10 min</th><th>threads here</th></tr></thead><tbody>${wrows}</tbody></table>
     <div class="ov-sec">Outstanding by function</div>
-    <table class="grid-t"><thead><tr><th>function</th><th colspan="2">states</th><th class="num">time</th></tr></thead><tbody>${prow}</tbody></table>`;
+    <table class="grid-t"><thead><tr><th>function</th><th colspan="2">states</th><th class="num">time</th></tr></thead><tbody>${prow}</tbody></table>
+    ${funcStatsHTML()}`;
+  wireChart(el);
 
   for (const r of el.querySelectorAll(".grp-row")) r.onclick = () => {
     const k = r.dataset.group;
@@ -456,6 +475,109 @@ function renderOverview() {
     ev.stopPropagation();
     if (c.dataset.run && c.dataset.thread) openThread(c.dataset.run, c.dataset.thread);
   };
+}
+
+// --- scheduling efficiency (api/sched: a sample every couple of seconds) ---
+
+const pct = x => Math.round(100 * x) + "%";
+const num = x => x >= 10 ? Math.round(x) : x.toFixed(1);
+function mean(xs) { return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0; }
+
+function efficiencyHTML() {
+  if (!sched) return "";
+  const s = sched.series || [];
+  if (s.length < 2) return `<div class="ov-sec">Efficiency</div><p class="hint">collecting samples…</p>`;
+  const span = Date.parse(s[s.length - 1].at) - Date.parse(s[0].at);
+  const run = s.map(x => x.total.running), slots = s.map(x => x.slots);
+  const blk = s.map(x => x.total.blocked), mis = s.map(x => x.misplaced || 0);
+  const sumSlots = slots.reduce((a, b) => a + b, 0);
+  const util = sumSlots ? run.reduce((a, b) => a + b, 0) / sumSlots : null;
+  const idle = mean((sched.workers || []).map(w => w.idle));
+  const held = mean(run) + mean(blk);
+  const w = sched.waits || {};
+  const tiles = [
+    tile("Utilization", util == null ? num(mean(run)) : pct(util),
+      util == null ? "mean threads running · slots unknown" : `mean slots running · ${num(mean(run))} of ${num(mean(slots))}`,
+      util != null && util < 0.5 ? "warn" : ""),
+    tile("Idle", pct(idle), "of the time a worker had nothing running or queued", idle > 0.3 ? "warn" : ""),
+    tile("Misplaced", num(mean(mis)), "mean threads queued on a full worker while another had a slot free",
+      mean(mis) >= 0.5 ? "warn" : ""),
+    tile("Start wait", w.n ? fmtOffset(w.p50Ms) : "—", w.n ? `median · p95 ${fmtOffset(w.p95Ms)} · max ${fmtOffset(w.maxMs)} · ${w.n} starts` : "no starts yet",
+      w.p95Ms > 30000 ? "warn" : ""),
+    tile("Blocked share", held ? pct(mean(blk) / held) : "—", "of the threads on workers, the share blocked on a channel or call"),
+  ].join("");
+  return `<div class="ov-sec">Efficiency · last ${fmtOffset(span)}</div>
+    <div class="tiles">${tiles}</div>
+    ${chartHTML(s)}`;
+}
+
+const CH = 120;
+function chartHTML(s) {
+  const top = Math.max(1, ...s.map(x => Math.max(x.slots, x.total.running)));
+  const t0 = Date.parse(s[0].at), t1 = Date.parse(s[s.length - 1].at);
+  const X = t => 1000 * (t - t0) / Math.max(1, t1 - t0);
+  const Y = v => CH - 4 - (CH - 8) * v / top;
+  const line = s.map((x, i) => `${i ? "L" : "M"}${X(Date.parse(x.at)).toFixed(1)},${Y(x.total.running).toFixed(1)}`).join("");
+  const cap = s.map((x, i) => `${i ? "L" : "M"}${X(Date.parse(x.at)).toFixed(1)},${Y(x.slots).toFixed(1)}`).join("");
+  const grid = [0, 0.5, 1].map(f => `<line x1="0" x2="1000" y1="${Y(top * f)}" y2="${Y(top * f)}" class="grid"/>`).join("");
+  const hasCap = s.some(x => x.slots > 0);
+  return `<div class="chart-wrap">
+    <div class="chart-title">Threads running${hasCap ? ` <span class="hint">against slots (dashed)</span>` : ""}</div>
+    <div class="chart" data-n="${s.length}">
+      <div class="ylab" style="top:0">${top}</div><div class="ylab" style="top:${CH - 14}px">0</div>
+      <svg viewBox="0 0 1000 ${CH}" preserveAspectRatio="none" width="100%" height="${CH}">
+        ${grid}
+        ${hasCap ? `<path d="${cap}" class="cap"/>` : ""}
+        <path d="${line}" class="run"/>
+      </svg>
+      <div class="xhair" hidden></div><div class="ctip" hidden></div>
+    </div>
+    <div class="xlabs"><span>${fmtOffset(t1 - t0)} ago</span><span>now</span></div>
+  </div>`;
+}
+
+function wireChart(root) {
+  const ch = root.querySelector(".chart");
+  if (!ch || !sched) return;
+  const s = sched.series, xh = ch.querySelector(".xhair"), tip = ch.querySelector(".ctip");
+  ch.onmousemove = e => {
+    const r = ch.getBoundingClientRect();
+    const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const t0 = Date.parse(s[0].at), t1 = Date.parse(s[s.length - 1].at), t = t0 + f * (t1 - t0);
+    let i = 0;
+    for (let k = 1; k < s.length; k++) if (Math.abs(Date.parse(s[k].at) - t) < Math.abs(Date.parse(s[i].at) - t)) i = k;
+    const x = s[i], px = r.width * (Date.parse(x.at) - t0) / Math.max(1, t1 - t0);
+    xh.hidden = tip.hidden = false;
+    xh.style.left = px + "px";
+    tip.style.left = Math.min(px + 10, r.width - 190) + "px";
+    tip.innerHTML = `<div class="t">${esc(new Date(x.at).toLocaleTimeString())}</div>
+      <div>running <b>${x.total.running}</b>${x.slots ? ` / ${x.slots} slots` : ""}</div>
+      <div>blocked <b>${x.total.blocked}</b> · queued <b>${x.total.queued}</b> · unplaced <b>${x.total.unplaced || 0}</b></div>
+      ${x.misplaced ? `<div>misplaced <b>${x.misplaced}</b></div>` : ""}`;
+  };
+  ch.onmouseleave = () => { xh.hidden = tip.hidden = true; };
+}
+
+function workerWindow(id) {
+  const w = sched && (sched.workers || []).find(x => x.id === id);
+  if (!w) return '<span class="hint">—</span>';
+  const busy = w.utilization != null ? pct(w.utilization) + " busy" : num(w.busy) + " running";
+  return `${busy}<div class="slottxt">${pct(w.idle)} idle${w.queued >= 0.1 ? ` · ${num(w.queued)} queued` : ""}</div>`;
+}
+
+function funcStatsHTML() {
+  const fs = sched && sched.funcs || [];
+  if (!fs.length) return "";
+  const rows = fs.map(f => `<tr>
+      <td><b>${esc(f.fn)}</b></td>
+      <td class="num">${num(f.running)}</td>
+      <td class="num">${num(f.blocked)}</td>
+      <td class="num">${num(f.queued + f.unplaced)}</td>
+      <td class="num">${f.runs.n ? `${f.runs.n} · ${fmtOffset(f.runs.p50Ms)} / ${fmtOffset(f.runs.p95Ms)}` : "—"}</td>
+    </tr>`).join("");
+  return `<div class="ov-sec">Functions · last 10 min</div>
+    <table class="grid-t"><thead><tr><th>function</th><th class="num">mean running</th><th class="num">mean blocked</th>
+      <th class="num">mean waiting</th><th class="num">finished · p50 / p95</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 async function openThread(run, thread) {

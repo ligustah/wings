@@ -40,6 +40,7 @@ func (c *Cluster) startUI(addr string) error {
 	}()
 	c.log.Info("wings: serving the inspection UI", "addr", c.uiAddr)
 	c.wg.Go(c.logRuntimeStats)
+	c.wg.Go(c.sampleSched)
 	return nil
 }
 
@@ -69,6 +70,7 @@ func (c *Cluster) uiHandler() http.Handler {
 	mux.HandleFunc("GET /api/status", c.handleStatus)
 	mux.HandleFunc("GET /api/workers", c.handleWorkers)
 	mux.HandleFunc("GET /api/pending", c.handlePending)
+	mux.HandleFunc("GET /api/sched", c.handleSched)
 	runAPI{store: c.inspectStore}.register(mux)
 	// pprof on the same local endpoint: /debug/pprof/goroutine for a live
 	// goroutine profile by call site, /debug/pprof/trace for goroutine churn.

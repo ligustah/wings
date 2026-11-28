@@ -75,6 +75,9 @@ type Cluster struct {
 	// the address it bound, resolved from Config.UI (which may ask for port 0).
 	uiSrv  *http.Server
 	uiAddr string
+	// sched is the UI's slot-use picture (sched.go); nil without Config.UI. Set
+	// at construction and never replaced, so it is read without mu.
+	sched *schedStats
 
 	// journal is the coordinator's own durable record, on that same instance.
 	// It is the one thing the coordinator keeps for itself rather than for a
@@ -357,6 +360,9 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		byOrigin: map[string]*pendingJob{},
 		ranAs:    map[string]string{},
 		epoch:    newEpoch(),
+	}
+	if cfg.UI != "" {
+		c.sched = newSchedStats()
 	}
 
 	c.dir = cfg.Dir
@@ -1115,6 +1121,9 @@ func (c *Cluster) forget(p *pendingJob) {
 	}
 	c.unblockLocked(p)
 	delete(c.pending, p.job.ID)
+	if c.sched != nil && !p.started.IsZero() {
+		c.sched.finished(p.job.Func, time.Since(p.started))
+	}
 	// The job has settled for good — its result is recorded in the caller, and a
 	// replay never re-enters a returned call — so its history is dead, along with any
 	// abandoned earlier attempts'. Drop it, mirroring how the flow layer drops an
@@ -1468,6 +1477,9 @@ func (c *Cluster) onBeat(b beatEnvelope) {
 	// visibly progressing job must not stay exempt from its bounds.
 	if p.started.IsZero() {
 		p.started = now
+		if c.sched != nil && !p.since.IsZero() {
+			c.sched.started(now.Sub(p.since))
+		}
 	}
 	// The attempt is running, so its history is being written: follow it for
 	// the calls it makes. Once per attempt, from whichever beat comes first.
