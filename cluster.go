@@ -412,6 +412,8 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	// fail undoes everything brought up so far — goroutines, workers (released so
 	// their leases close), then the record and engine — on one path.
 	fail := func(err error, workers []*workerConn) (*Cluster, error) {
+		// Said now: releasing the machines can take minutes.
+		c.log.Error("wings: could not start; releasing what came up", "err", err)
 		cancel()
 		release := context.WithoutCancel(ctx)
 		for _, w := range workers {

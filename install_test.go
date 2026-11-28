@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 )
 
@@ -126,5 +127,27 @@ func TestInstallWorkerFallsBackToRawWithoutGunzip(t *testing.T) {
 	}
 	if !bytes.Equal(m.files[testBin], raw) {
 		t.Fatal("the raw upload differs from the image")
+	}
+}
+
+// loggingMachine is a machine whose worker left some output behind.
+type loggingMachine struct {
+	stubMachine
+	log string
+}
+
+func (m loggingMachine) WorkerLog(context.Context, int) (string, error) { return m.log, nil }
+
+// THE POINT: a worker that fails to come up is reported with what it said
+// before it went, when its machine can show that, not only with a timeout.
+func TestAFailedWorkerIsReportedWithItsOwnOutput(t *testing.T) {
+	cause := errors.New("wings: worker on vm-1 never joined the cluster: context deadline exceeded")
+	m := loggingMachine{stubMachine: stubMachine{id: "vm-1"}, log: "wings: create stream wings.jobs.w: the controller did not answer\n"}
+	err := withWorkerLog(t.Context(), m, cause)
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "the controller did not answer") {
+		t.Fatalf("got %v", err)
+	}
+	if got := withWorkerLog(t.Context(), stubMachine{}, cause); got != cause {
+		t.Fatalf("a machine that cannot show its worker's output changed the error: %v", got)
 	}
 }

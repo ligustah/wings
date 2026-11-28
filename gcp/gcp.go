@@ -470,13 +470,22 @@ func (m *gcpMachine) Start(ctx context.Context, cmd string, env map[string]strin
 		withNotice[wings.PreemptionURLEnv] = preemptionURL
 		env = withNotice
 	}
-	return m.ssh.Start(ctx, cmd, env, "/tmp/wings-worker.log")
+	return m.ssh.Start(ctx, cmd, env, workerLog)
 }
 
 // preemptionURL blocks until the instance is flagged for preemption.
 const preemptionURL = "http://metadata.google.internal/computeMetadata/v1/instance/preempted?wait_for_change=true"
 
 var _ wings.Runner = (*gcpMachine)(nil)
+
+// workerLog is where Start sends the worker's output.
+const workerLog = "/tmp/wings-worker.log"
+
+var _ wings.WorkerLogger = (*gcpMachine)(nil)
+
+func (m *gcpMachine) WorkerLog(ctx context.Context, lines int) (string, error) {
+	return m.ssh.Run(ctx, fmt.Sprintf("tail -n %d %s", lines, workerLog))
+}
 
 func (m *gcpMachine) Run(ctx context.Context, cmd string) (string, error) {
 	return m.ssh.Run(ctx, cmd)

@@ -49,6 +49,16 @@ type Machine interface {
 	Close(ctx context.Context) error
 }
 
+// WorkerLogger is a [Machine] that can show what the worker it started wrote.
+// Optional: with it, a worker that fails to come up is reported with its own
+// last words rather than only a timeout.
+type WorkerLogger interface {
+	Machine
+
+	// WorkerLog returns up to the last lines lines the worker process wrote.
+	WorkerLog(ctx context.Context, lines int) (string, error)
+}
+
 // Runner is a [Machine] that can run a shell command and return its output.
 // Optional: with it, wings skips uploading a worker the machine already has and
 // sends a missing one gzip-compressed, which needs sha256sum and gunzip there.

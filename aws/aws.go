@@ -547,10 +547,19 @@ func (m *awsMachine) Upload(ctx context.Context, src io.Reader, size int64, remo
 }
 
 func (m *awsMachine) Start(ctx context.Context, cmd string, env map[string]string) error {
-	return m.ssh.Start(ctx, cmd, env, "/tmp/wings-worker.log")
+	return m.ssh.Start(ctx, cmd, env, workerLog)
 }
 
 var _ wings.Runner = (*awsMachine)(nil)
+
+// workerLog is where Start sends the worker's output.
+const workerLog = "/tmp/wings-worker.log"
+
+var _ wings.WorkerLogger = (*awsMachine)(nil)
+
+func (m *awsMachine) WorkerLog(ctx context.Context, lines int) (string, error) {
+	return m.ssh.Run(ctx, fmt.Sprintf("tail -n %d %s", lines, workerLog))
+}
 
 func (m *awsMachine) Run(ctx context.Context, cmd string) (string, error) {
 	return m.ssh.Run(ctx, cmd)
