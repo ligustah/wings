@@ -540,3 +540,17 @@ func TestAWaitingThreadGivesUpItsSlot(t *testing.T) {
 		t.Fatalf("got %d, want 42", total)
 	}
 }
+
+// THE POINT: a worker whose slot is free only because its job is waiting on a
+// call loses a tie to one with nothing at all, whichever is listed first, so
+// that call is spread rather than stacked onto its caller's machine.
+func TestPlacementPrefersAnIdleWorkerToAWaitingOne(t *testing.T) {
+	waiting := &workerConn{id: "waiting", inflight: 1, blocked: 1}
+	idle := &workerConn{id: "idle"}
+	for _, order := range [][]*workerConn{{waiting, idle}, {idle, waiting}} {
+		c := &Cluster{workers: order}
+		if got := c.pick(); got != idle {
+			t.Fatalf("with workers %s, %s: picked %s", order[0].id, order[1].id, got.id)
+		}
+	}
+}

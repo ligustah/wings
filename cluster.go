@@ -1718,12 +1718,12 @@ func (c *Cluster) pickBut(avoid *workerConn) *workerConn {
 			continue
 		}
 		if w == avoid {
-			if fallback == nil || w.load() < fallback.load() {
+			if fallback == nil || lessBusy(w, fallback) {
 				fallback = w
 			}
 			continue
 		}
-		if best == nil || w.load() < best.load() {
+		if best == nil || lessBusy(w, best) {
 			best = w
 		}
 	}
@@ -1731,6 +1731,15 @@ func (c *Cluster) pickBut(avoid *workerConn) *workerConn {
 		return best
 	}
 	return fallback
+}
+
+// lessBusy orders workers by load, then by everything they hold, so a worker
+// whose slot is free only because its job is waiting loses a tie to an idle one.
+func lessBusy(a, b *workerConn) bool {
+	if a.load() != b.load() {
+		return a.load() < b.load()
+	}
+	return a.inflight < b.inflight
 }
 
 // pickPreferring is pickBut with a locality preference: if prefer is available,
