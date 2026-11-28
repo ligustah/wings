@@ -11,7 +11,7 @@ import (
 const workerStatsInterval = 5 * time.Second
 
 // workerStats is a worker process's own resource use, for the UI. CPU counts
-// only the Go process: a subprocess a job starts is not in it.
+// only the worker process: a subprocess a job starts is not in it.
 type workerStats struct {
 	At time.Time `json:"at"`
 	// Slots is how many threads the worker runs at once; Held how many hold a
@@ -19,8 +19,8 @@ type workerStats struct {
 	Slots   int `json:"slots"`
 	Held    int `json:"held"`
 	Waiting int `json:"waiting"`
-	// CPUs is what the process may use (GOMAXPROCS); CPU how many of them it
-	// kept busy, on average, since the last report.
+	// CPUs is what the process may use (GOMAXPROCS); CPU how many cores it kept
+	// busy, on average, since the last report.
 	CPUs       int     `json:"cpus"`
 	CPU        float64 `json:"cpu"`
 	HeapMB     float64 `json:"heapMB"`
@@ -29,8 +29,6 @@ type workerStats struct {
 }
 
 var workerStatMetrics = []string{
-	"/cpu/classes/total:cpu-seconds",
-	"/cpu/classes/idle:cpu-seconds",
 	"/memory/classes/heap/objects:bytes",
 	"/memory/classes/total:bytes",
 	"/sched/goroutines:goroutines",
@@ -43,11 +41,7 @@ func (n *workerNode) reportStats(ctx context.Context) {
 	for i, name := range workerStatMetrics {
 		samples[i].Name = name
 	}
-	cpu := func() (total, idle float64) {
-		metrics.Read(samples)
-		return float64Of(samples[0]), float64Of(samples[1])
-	}
-	prevTotal, prevIdle := cpu()
+	prevCPU, _ := processCPU()
 	prevAt := time.Now()
 
 	t := time.NewTicker(workerStatsInterval)
@@ -57,32 +51,28 @@ func (n *workerNode) reportStats(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			total, idle := cpu()
+			metrics.Read(samples)
 			st := workerStats{
 				At:         now,
 				Slots:      n.concurrency,
 				CPUs:       runtime.GOMAXPROCS(0),
-				HeapMB:     float64(uint64Of(samples[2])) / (1 << 20),
-				MappedMB:   float64(uint64Of(samples[3])) / (1 << 20),
-				Goroutines: int(uint64Of(samples[4])),
+				HeapMB:     float64(uint64Of(samples[0])) / (1 << 20),
+				MappedMB:   float64(uint64Of(samples[1])) / (1 << 20),
+				Goroutines: int(uint64Of(samples[2])),
 			}
 			st.Held, st.Waiting = n.slots.usage(n.concurrency)
-			if wall := now.Sub(prevAt).Seconds(); wall > 0 {
-				st.CPU = max(0, (total-prevTotal)-(idle-prevIdle)) / wall
+			if cpu, ok := processCPU(); ok {
+				if wall := now.Sub(prevAt); wall > 0 {
+					st.CPU = max(0, float64(cpu-prevCPU)/float64(wall))
+				}
+				prevCPU = cpu
 			}
-			prevTotal, prevIdle, prevAt = total, idle, now
+			prevAt = now
 			if err := n.sendBeat(ctx, beatEnvelope{Stats: &st}); err != nil {
 				n.log.Debug("wings: could not report resource use", "err", err)
 			}
 		}
 	}
-}
-
-func float64Of(s metrics.Sample) float64 {
-	if s.Value.Kind() == metrics.KindFloat64 {
-		return s.Value.Float64()
-	}
-	return 0
 }
 
 func uint64Of(s metrics.Sample) uint64 {
