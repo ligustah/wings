@@ -14,12 +14,12 @@ require (
 	github.com/ligustah/commitlog v0.106.0
 	github.com/ligustah/commitlog/blockv3 v0.1.0
 	github.com/ligustah/commitlog/compress v0.1.0
-	github.com/ligustah/durable_streams v0.174.0
-	github.com/ligustah/durable_streams/broker v0.282.0
+	github.com/ligustah/durable_streams v0.175.0
+	github.com/ligustah/durable_streams/broker v0.288.0
 	github.com/ligustah/durable_streams/broker/client v0.73.0
-	github.com/ligustah/durable_streams/broker/protos v0.53.0
-	github.com/ligustah/durable_streams/dsclient v0.58.0
-	github.com/ligustah/durable_streams/dswire v0.43.0
+	github.com/ligustah/durable_streams/broker/protos v0.54.0
+	github.com/ligustah/durable_streams/dsclient v0.59.0
+	github.com/ligustah/durable_streams/dswire v0.44.0
 	golang.org/x/crypto v0.55.0
 	google.golang.org/api v0.287.1
 	google.golang.org/grpc v1.83.2
