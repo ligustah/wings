@@ -46,6 +46,34 @@ func TestP2PInProcessRunsWork(t *testing.T) {
 	}
 }
 
+// THE POINT: a p2p cluster's Stop writes its journal while the workers holding
+// the journal's replicas are still up, so the cluster's last entries commit
+// instead of waiting out the append timeout and being dropped.
+func TestP2PStopKeepsTheJournal(t *testing.T) {
+	c, err := Start(t.Context(), Config{
+		Target:  InProcess(),
+		Workers: 2,
+		Dir:     t.TempDir(),
+		P2P:     &P2P{ReplicationFactor: 2},
+		Logger:  quietP2PLogger(),
+	})
+	if err != nil {
+		t.Fatalf("start p2p cluster: %v", err)
+	}
+	if _, err := p2pSquare(c.Bind(t.Context()), 7); err != nil {
+		t.Fatalf("call work: %v", err)
+	}
+	if err := c.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if n := c.journal.dropped.Load(); n != 0 {
+		t.Fatalf("Stop dropped %d journal entries", n)
+	}
+	if n := c.journal.late.Load(); n != 0 {
+		t.Fatalf("%d journal entries arrived after the journal closed", n)
+	}
+}
+
 func quietP2PLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }

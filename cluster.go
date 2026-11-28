@@ -1928,6 +1928,11 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	c.cancel()
 	c.wg.Wait()
 
+	// Nothing journals once the cluster's goroutines are done. Drained before the
+	// workers go: in p2p they hold the journal's replicas, so a write after them
+	// can never commit and would wait out its timeout only to be dropped.
+	c.journal.close()
+
 	// All at once: releasing a cloud machine can take most of a minute, and a
 	// whole fleet in sequence would make Stop a long, still-billing wait.
 	errs := make([]error, len(workers))
@@ -1938,9 +1943,6 @@ func (c *Cluster) Stop(ctx context.Context) error {
 		})
 	}
 	releases.Wait()
-	// The journal writes through the shared instance, so drain it before that
-	// instance goes away, and after the workers so their closing entries are in it.
-	c.journal.close()
 	// After the workers that dialed it are gone, stop serving the engine, then
 	// release it last — the in-process workers read through it.
 	if c.engineSrv != nil {
