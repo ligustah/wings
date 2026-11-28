@@ -21,11 +21,13 @@ type Selector struct {
 
 // selCase is one case's readiness, its wait channel, and how to run it. ready
 // and waitCh must not consume anything: the winner is chosen, recorded, then
-// fired.
+// fired. prepare, when set, runs before a live wait, so a channel case has taken
+// its side and is being sent values before its readiness means anything.
 type selCase struct {
-	ready  func() bool
-	waitCh func() reflect.Value
-	fire   func(ctx Context) error
+	prepare func(ctx Context) error
+	ready   func() bool
+	waitCh  func() reflect.Value
+	fire    func(ctx Context) error
 }
 
 // Select starts a select over several futures, channels and a timeout. Add
@@ -52,6 +54,13 @@ func (s *Selector) Await[T any](fut *Future[T], handle func(T, error) error) *Se
 // the run's own channels.
 func (s *Selector) Recv[T any](r Reader[T], handle func(v T, ok bool, err error) error) *Selector {
 	s.cases = append(s.cases, selCase{
+		prepare: func(ctx Context) error {
+			t, cs, err := r.ch.bind(ctx, true)
+			if err != nil {
+				return err
+			}
+			return cs.announceReader(ctx, t)
+		},
 		ready: func() bool {
 			cs := selState(r.ch)
 			return cs != nil && cs.readable()
@@ -77,6 +86,10 @@ func (s *Selector) Recv[T any](r Reader[T], handle func(v T, ok bool, err error)
 // channel). For the run's own channels.
 func (s *Selector) Send[T any](w Writer[T], v T, handle func(err error) error) *Selector {
 	s.cases = append(s.cases, selCase{
+		prepare: func(ctx Context) error {
+			_, _, err := w.ch.bind(ctx, false)
+			return err
+		},
 		ready: func() bool {
 			cs := selState(w.ch)
 			return cs != nil && cs.sendable()
@@ -145,6 +158,14 @@ func (s *Selector) Do(ctx Context) error {
 		return s.cases[chosen].fire(ctx)
 	}
 
+	for _, c := range s.cases {
+		if c.prepare == nil {
+			continue
+		}
+		if err := c.prepare(ctx); err != nil {
+			return err
+		}
+	}
 	chosen, err := s.waitReady(ctx, t)
 	if err != nil {
 		return err

@@ -375,6 +375,67 @@ func TestFanOutIsOneChannelPerReceiver(t *testing.T) {
 	}
 }
 
+type pairFeed struct {
+	A flow.Reader[int] `json:"a"`
+	B flow.Reader[int] `json:"b"`
+}
+
+// selectSum selects over two channels handed to it from another run until both
+// close, and returns the sum.
+var selectSum = flow.Define(func(ctx flow.Context, in pairFeed) (int, error) {
+	total := 0
+	open := []flow.Reader[int]{in.A, in.B}
+	for len(open) > 0 {
+		sel := ctx.Select()
+		shut := -1
+		for i, ch := range open {
+			sel.Recv(ch, func(v int, ok bool, err error) error {
+				if !ok {
+					shut = i
+				}
+				total += v
+				return err
+			})
+		}
+		if err := sel.Do(ctx); err != nil {
+			return 0, err
+		}
+		if shut >= 0 {
+			open = append(open[:shut], open[shut+1:]...)
+		}
+	}
+	return total, nil
+}, flow.WithName("test.selectSum"))
+
+// THE POINT: a select in a run that was handed the channels — the reader on
+// another worker — takes the reader's side and is sent the values, as a plain
+// receive there would be.
+func TestSelectReadsChannelsHandedFromAnotherRun(t *testing.T) {
+	store := flow.NewMemStore()
+	var got int
+	err := flow.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+		ar, aw := ctx.NewChannel[int]()
+		br, bw := ctx.NewChannel[int]()
+		sum := ctx.Go(selectSum, pairFeed{A: ar, B: br})
+		fa := ctx.Go(writerProducer, writeFeed{Values: aw})
+		fb := ctx.Go(writerProducer, writeFeed{Values: bw})
+		for _, f := range []*flow.Future[int]{fa, fb} {
+			if _, err := f.Await(ctx); err != nil {
+				return err
+			}
+		}
+		var err error
+		got, err = sum.Await(ctx)
+		return err
+	}, flow.WithStore(store), flow.WithExecutor(sharedRuns{store}))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got != 120 {
+		t.Fatalf("the selecting reader received a total of %d, want 120 (60+60)", got)
+	}
+}
+
 // THE POINT: a channel's reader and writer can attach to one run's state in
 // either order; when the writer's handle attaches first, the reader that follows
 // still gets the value pump, and so the writer's values.
