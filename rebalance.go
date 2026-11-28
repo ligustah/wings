@@ -1,6 +1,7 @@
 package wings
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"time"
@@ -70,5 +71,70 @@ func (c *Cluster) rebalance(now time.Time) {
 		"from", moves[0].from.id, "to", moves[0].to.id)
 	for _, m := range moves {
 		c.move(m.p, fmt.Sprintf("rebalanced: queued on %s while %s had less to do", m.from.id, m.to.id), false, false)
+	}
+}
+
+// shedCooldown is how long a worker asked to hand attempts back is not asked
+// again, so the ones it hands back have landed before its load is read anew.
+const shedCooldown = 5 * time.Second
+
+// shedOverfull asks each worker with more ready attempts than slots to hand the
+// extra back, as many as the other workers have slots free. Packing counts a
+// waiting thread as holding no slot, so threads that wake together can find their
+// worker full; started, they are not rebalance's to move. Its unstarted queue is
+// left to rebalance.
+func (c *Cluster) shedOverfull(now time.Time) {
+	type ask struct {
+		w *workerConn
+		n int
+	}
+	var asks []ask
+
+	c.mu.Lock()
+	unstarted := map[*workerConn]int{}
+	for _, p := range c.pending {
+		if p.worker != nil && p.started.IsZero() {
+			unstarted[p.worker]++
+		}
+	}
+	room := 0
+	for _, w := range c.workers {
+		if w.available() {
+			room += max(0, max(1, c.slotsOf(w))-w.load())
+		}
+	}
+	for _, w := range c.workers {
+		if room == 0 {
+			break
+		}
+		slots := c.slotsOf(w)
+		if !w.available() || slots == 0 || now.Before(w.shedAt) {
+			continue
+		}
+		excess := w.load() - unstarted[w] - slots
+		if excess <= 0 {
+			continue
+		}
+		n := min(excess, room)
+		room -= n
+		w.shedAt = now.Add(shedCooldown)
+		asks = append(asks, ask{w: w, n: n})
+	}
+	c.mu.Unlock()
+
+	for _, a := range asks {
+		c.log.Info("wings: asking a worker to hand back jobs it has no slot for", "worker", a.w.id, "jobs", a.n)
+		c.askShed(a.w, a.n)
+	}
+}
+
+func (c *Cluster) askShed(w *workerConn, n int) {
+	if w.control == nil || w.dead.Load() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), 10*time.Second)
+	defer cancel()
+	if _, err := w.control.Append(ctx, []controlEnvelope{{Shed: n}}); err != nil {
+		c.log.Debug("wings: could not ask a worker to hand back jobs", "worker", w.id, "err", err)
 	}
 }

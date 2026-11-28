@@ -68,6 +68,9 @@ type workerNode struct {
 	// stopped names attempts the coordinator stopped before they started here, so
 	// one moved off this queue is refused rather than run when its turn comes.
 	stopped map[string]string
+	// slotWaiters are the attempts whose woken thread waits here for a slot.
+	// Guarded by runMu.
+	slotWaiters map[*jobSlot]struct{}
 
 	// open names streams already stood up for a job, so opening the same name
 	// twice is refused. Names carry the attempt, so a retry back on this worker
@@ -262,6 +265,10 @@ func (n *workerNode) tailControl(ctx context.Context) {
 				n.answer(r.Record)
 				continue
 			}
+			if r.Record.Shed > 0 {
+				n.shed(r.Record.Shed)
+				continue
+			}
 			n.stopAttempt(r.Record)
 		}
 	}
@@ -317,6 +324,20 @@ func (n *workerNode) leave() {
 	for _, cancel := range cancels {
 		cancel(cause)
 	}
+}
+
+// waitingForSlot records whether s's woken thread is waiting for a slot.
+func (n *workerNode) waitingForSlot(s *jobSlot, waiting bool) {
+	n.runMu.Lock()
+	defer n.runMu.Unlock()
+	if !waiting {
+		delete(n.slotWaiters, s)
+		return
+	}
+	if n.slotWaiters == nil {
+		n.slotWaiters = map[*jobSlot]struct{}{}
+	}
+	n.slotWaiters[s] = struct{}{}
 }
 
 // attemptKey names one attempt of one job.

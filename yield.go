@@ -82,6 +82,37 @@ type preemptError struct{}
 
 func (e *preemptError) Error() string { return "wings: preempted to give another thread a turn" }
 
+// shedError is the cause a shed attempt is cancelled with: ready, but with no
+// slot here while another worker has one.
+type shedError struct{}
+
+func (e *shedError) Error() string { return "wings: handed back for a worker with a free slot" }
+
+// shed hands back up to n attempts that are ready but waiting for a slot, so the
+// coordinator places them on workers with one free. Each commits what it has and
+// resumes from there.
+func (n *workerNode) shed(count int) {
+	n.runMu.Lock()
+	var picked []*jobSlot
+	for s := range n.slotWaiters {
+		if len(picked) == count {
+			break
+		}
+		picked = append(picked, s)
+	}
+	n.runMu.Unlock()
+	for _, s := range picked {
+		s.mu.Lock()
+		held := s.held
+		s.mu.Unlock()
+		if held {
+			continue
+		}
+		n.log.Info("wings: handing back a job waiting for a slot", "job", s.job.ID, "attempt", s.job.Attempt)
+		n.cancelAttempt(s.job.ID, s.job.Attempt, &shedError{})
+	}
+}
+
 // preempt ends a running attempt so the worker can reload it after another thread
 // has had the slot. Cooperative: the attempt notices the cancellation at its next
 // context-aware step, commits what it has, and is reloaded from there.
@@ -151,6 +182,9 @@ func yieldOf(ctx context.Context, err error) *yieldEnvelope {
 	if ok, until := flow.IsSuspended(err); ok {
 		return &yieldEnvelope{Until: until}
 	}
+	if _, ok := errors.AsType[*shedError](context.Cause(ctx)); ok && errors.Is(err, context.Canceled) {
+		return &yieldEnvelope{Ready: true}
+	}
 	if u, ok := errors.AsType[*unloadError](context.Cause(ctx)); ok && errors.Is(err, context.Canceled) {
 		return &yieldEnvelope{Wait: u.wait.On, Channel: u.wait.Channel, Seq: u.wait.Seq}
 	}
@@ -164,6 +198,8 @@ func yieldOf(ctx context.Context, err error) *yieldEnvelope {
 
 func (y *yieldEnvelope) describe() string {
 	switch {
+	case y.Ready:
+		return "ready, handed back for a worker with a free slot"
 	case !y.Until.IsZero():
 		return "sleeping until " + y.Until.UTC().Format(time.RFC3339)
 	case y.Channel != "":

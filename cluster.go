@@ -227,6 +227,9 @@ type workerConn struct {
 	blocked   int
 	draining  bool
 	idleSince time.Time
+	// shedAt is when this worker may next be asked to hand back attempts it has
+	// no slot for. Guarded by Cluster.mu.
+	shedAt time.Time
 	// stats is the worker's latest report of its own resource use; nil until one.
 	stats *workerStats
 	// reports are its reports within adviceWindow, and advice what they say of
@@ -1176,7 +1179,10 @@ func (c *Cluster) deliver(res resultEnvelope) {
 			Kind: journalYielded, Job: p.job.ID, Func: p.job.Func,
 			Attempt: p.job.Attempt, Err: res.Yield.describe(), Yield: res.Yield,
 		}.from(p.origin))
-		if c.yieldSettled(p, res.Yield) {
+		switch {
+		case res.Yield.Ready:
+			c.wake(p, "it is ready and another worker has a free slot")
+		case c.yieldSettled(p, res.Yield):
 			c.wake(p, "what it was waiting for had already arrived")
 		}
 		return
@@ -1675,6 +1681,7 @@ func (c *Cluster) watchdog() {
 		case now := <-t.C:
 			c.sweep(now)
 			c.rebalance(now)
+			c.shedOverfull(now)
 			c.reapDead()
 		}
 	}
@@ -1694,7 +1701,7 @@ func (c *Cluster) sweep(now time.Time) {
 			continue // settled, kept for a fork that has not come yet
 		}
 		if p.yield != nil {
-			if !p.yield.Until.IsZero() && !now.Before(p.yield.Until) {
+			if p.yield.Ready || !p.yield.Until.IsZero() && !now.Before(p.yield.Until) {
 				due = append(due, p)
 			}
 			continue

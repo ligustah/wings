@@ -1,6 +1,7 @@
 package wings
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
@@ -664,3 +665,67 @@ func TestALostWorkerIsReplacedWithNothingQueued(t *testing.T) {
 	}
 }
 
+// wakeAndWork waits for a value, then holds its slot a while, and says which
+// worker it finished on.
+var wakeAndWork = flow.Define(func(ctx flow.Context, in feed) (string, error) {
+	if _, _, err := in.Values.Recv(ctx); err != nil {
+		return "", err
+	}
+	time.Sleep(1500 * time.Millisecond)
+	return jobFrom(ctx).node.id, nil
+}, flow.WithName("test.wakeAndWork"))
+
+// THE POINT: threads packed onto a worker while they waited, which wake together,
+// do not queue there for its slots while another worker has one free: the worker
+// hands the extra back, and they finish elsewhere. Seen for real: ten threads on
+// an eight-slot worker, two of them ready and stuck, beside an idle worker.
+func TestWokenThreadsWithNoSlotMoveToAFreeWorker(t *testing.T) {
+	c := start(t, Config{Target: InProcess(), Workers: 1, Concurrency: 1})
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+
+	grown := make(chan struct{})
+	go func() {
+		defer close(grown)
+		time.Sleep(time.Second)
+		workers, err := c.launch(ctx, 1)
+		if err != nil {
+			t.Errorf("launch: %v", err)
+			return
+		}
+		for _, w := range workers {
+			c.adopt(w)
+		}
+	}()
+
+	var ran []string
+	err := c.Run(ctx, flow.NewName(), func(ctx flow.Context) error {
+		r1, w1 := ctx.NewChannel[int]()
+		r2, w2 := ctx.NewChannel[int]()
+		a := ctx.Go(wakeAndWork, feed{Values: r1})
+		if err := ctx.Sleep(300 * time.Millisecond); err != nil {
+			return err
+		}
+		b := ctx.Go(wakeAndWork, feed{Values: r2})
+		<-grown
+		for _, w := range []flow.Writer[int]{w1, w2} {
+			if err := w.Send(ctx, 1); err != nil {
+				return err
+			}
+		}
+		for _, f := range []*flow.Future[string]{a, b} {
+			on, err := f.Await(ctx)
+			if err != nil {
+				return err
+			}
+			ran = append(ran, on)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if ran[0] == ran[1] {
+		t.Fatalf("both woken threads finished on %s, one queueing for its only slot while another worker sat free", ran[0])
+	}
+}

@@ -32,6 +32,9 @@ type controlEnvelope struct {
 	Attempt int             `json:"attempt,omitempty"`
 	Why     string          `json:"why,omitempty"`
 	Answer  *answerEnvelope `json:"answer,omitempty"`
+	// Shed asks the worker to hand back this many attempts that are ready but
+	// waiting for a slot, for workers that have one free. Job is empty.
+	Shed int `json:"shed,omitempty"`
 }
 
 // jobEnvelope is one unit of work on the wire. Payload is the input already
@@ -126,4 +129,7 @@ type yieldEnvelope struct {
 	Wait    string    `json:"wait,omitempty"`
 	Channel string    `json:"channel,omitempty"`
 	Seq     uint64    `json:"seq,omitempty"`
+	// Ready says the job waits on nothing: it was handed back for want of a slot
+	// and runs again at once, elsewhere.
+	Ready bool `json:"ready,omitempty"`
 }

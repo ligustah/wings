@@ -241,6 +241,8 @@ func (s *jobSlot) Park(ctx context.Context, w flow.Wait) func(context.Context) e
 				s.beat(ctx, beatEnvelope{Job: s.job.ID, Attempt: s.job.Attempt, Woke: true})
 			}
 		}
+		s.n.waitingForSlot(s, true)
+		defer s.n.waitingForSlot(s, false)
 		return s.take(ctx, true)
 	}
 }
