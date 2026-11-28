@@ -46,6 +46,82 @@ func TestP2PInProcessRunsWork(t *testing.T) {
 	}
 }
 
+// THE POINT: a p2p worker retired for being idle leaves the cluster with its
+// machine, so the controller stops dialling it and never counts it as a broker.
+func TestARetiredP2PWorkerLeavesTheCluster(t *testing.T) {
+	c := start(t, Config{
+		Target:      InProcess(),
+		Concurrency: 1,
+		Dir:         t.TempDir(),
+		P2P:         &P2P{ReplicationFactor: 2},
+		Logger:      quietP2PLogger(),
+		Scaling: Scaling{
+			Min:           2,
+			Max:           4,
+			JobsPerWorker: 1,
+			Interval:      50 * time.Millisecond,
+			IdleTimeout:   300 * time.Millisecond,
+		},
+	})
+
+	in := make([]time.Duration, 24)
+	for i := range in {
+		in[i] = 400 * time.Millisecond
+	}
+	mapped := make(chan error, 1)
+	go func() {
+		_, err := mapOn(t.Context(), c, slow, in)
+		mapped <- err
+	}()
+	grew := eventually(t, 30*time.Second, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.workers) > 2
+	})
+	if !grew {
+		t.Fatal("the cluster never scaled up, so nothing would be retired")
+	}
+	if err := <-mapped; err != nil {
+		t.Fatalf("Map: %v", err)
+	}
+	// Until a retiring worker has drained it stays in c.workers, only unavailable.
+	var want []string
+	retired := eventually(t, 60*time.Second, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		want = []string{coordinatorID}
+		for _, w := range c.workers {
+			want = append(want, w.id)
+		}
+		return len(c.workers) == 2
+	})
+	if !retired {
+		t.Fatalf("idle workers were never retired; still %v", want)
+	}
+	slices.Sort(want)
+
+	node := c.p2p.node
+	var members, brokers []string
+	ok := eventually(t, 30*time.Second, func() bool {
+		servers, err := node.Members()
+		if err != nil {
+			return false
+		}
+		members, brokers = nil, nil
+		for _, m := range servers {
+			members = append(members, string(m.ID))
+		}
+		slices.Sort(members)
+		for _, b := range node.Registry().Brokers() {
+			brokers = append(brokers, string(b.ID))
+		}
+		return slices.Equal(members, want) && slices.Equal(brokers, want)
+	})
+	if !ok {
+		t.Fatalf("live nodes are %v, but the members are %v and the brokers %v", want, members, brokers)
+	}
+}
+
 // THE POINT: a p2p cluster's Stop writes its journal while the workers holding
 // the journal's replicas are still up, so the cluster's last entries commit
 // instead of waiting out the append timeout and being dropped.

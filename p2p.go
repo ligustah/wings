@@ -327,7 +327,7 @@ func (c *Cluster) drainP2PNode(ctx context.Context, cat *cluster.Catalog, broker
 	}
 }
 
-// forceRemoveP2PNodes evicts confirmed-dead brokers from the cluster at once:
+// forceRemoveP2PNodes evicts dead or released brokers from the cluster at once:
 // each one's replica slots drop from every set and repair re-replicates them
 // onto live brokers, so a hard-lost node's copies are restored rather than
 // stranded a slot in a set that never looks short. A no-op off p2p. A partition
@@ -340,7 +340,7 @@ func (c *Cluster) forceRemoveP2PNodes(gone []*workerConn) {
 	for _, w := range gone {
 		switch _, kept, err := cat.ForceRemove(w.id); {
 		case err != nil:
-			c.log.Warn("wings: could not force-remove a dead node", "broker", w.id, "err", err)
+			c.log.Warn("wings: could not remove a node from the cluster", "broker", w.id, "err", err)
 		case len(kept) > 0:
 			c.log.Warn("wings: partitions whose only copy was on a removed node",
 				"broker", w.id, "partitions", len(kept))

@@ -229,6 +229,10 @@ func (c *Cluster) scaleDown(n int, idle []*workerConn) {
 			c.log.Error("wings: retiring worker", "worker", w.id, "err", err)
 		}
 	}
+	// A drained node is still a member and a registered broker: left in, the
+	// controller keeps dialling it and keeps it in any replica set it did not
+	// drain out of in time.
+	c.forceRemoveP2PNodes(retire)
 }
 
 // reapDead releases workers that died on their own, so a crashed worker's
