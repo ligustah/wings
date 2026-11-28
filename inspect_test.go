@@ -259,16 +259,16 @@ func TestPendingJobState(t *testing.T) {
 	now := time.Now()
 	cases := []struct {
 		name string
-		p    pendingJob
+		p    *pendingJob
 		want string
 	}{
-		{"never placed", pendingJob{}, "queued"},
-		{"taken back off a worker", pendingJob{placed: true}, "requeued"},
-		{"on a worker, not begun", pendingJob{worker: w, placed: true}, "dispatched"},
-		{"begun", pendingJob{worker: w, placed: true, started: now}, "running"},
-		{"waiting", pendingJob{worker: w, placed: true, started: now, blocked: true}, "blocked"},
-		{"waiting, unloaded", pendingJob{worker: w, placed: true, started: now, blocked: true, evicted: true}, "evicted"},
-		{"off every worker by choice", pendingJob{worker: w, placed: true, started: now, yield: &yieldEnvelope{}}, "yielded"},
+		{"never placed", &pendingJob{}, "queued"},
+		{"taken back off a worker", &pendingJob{placed: true}, "requeued"},
+		{"on a worker, not begun", &pendingJob{worker: w, placed: true}, "dispatched"},
+		{"begun", &pendingJob{worker: w, placed: true, started: now}, "running"},
+		{"waiting", &pendingJob{worker: w, placed: true, started: now, blocked: true}, "blocked"},
+		{"waiting, unloaded", &pendingJob{worker: w, placed: true, started: now, blocked: true, evicted: true}, "evicted"},
+		{"off every worker by choice", &pendingJob{worker: w, placed: true, started: now, yield: &yieldEnvelope{}}, "yielded"},
 	}
 	for _, c := range cases {
 		if got := c.p.state(); got != c.want {
