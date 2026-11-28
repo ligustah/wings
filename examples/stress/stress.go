@@ -113,7 +113,7 @@ var Pipeline = flow.Define(func(ctx flow.Context, in Params) (flow.None, error) 
 
 var _ = flow.Main(Pipeline)
 
-// --- fanin: several producers, several consumers, one channel ---
+// --- fanin: several producers merged, then spread across several consumers ---
 
 type Feed struct {
 	Values flow.Reader[int] `json:"values"`
@@ -147,30 +147,39 @@ var Consume = flow.Define(func(ctx flow.Context, in Feed) (Tally, error) {
 var Fanin = flow.Define(func(ctx flow.Context, in Params) (flow.None, error) {
 	n := cmp.Or(in.N, 50)
 	const producers, consumers = 3, 4
-	valuesR, valuesW := ctx.NewChannel[int]()
 
 	var prods []*flow.Future[int]
+	var ins []flow.Reader[int]
 	for p := range producers {
+		r, w := ctx.NewChannel[int]()
+		ins = append(ins, r)
 		prods = append(prods, ctx.Spawn(func(ctx flow.Context) (int, error) {
 			for i := range n {
-				if err := valuesW.Send(ctx, p*n+i+1); err != nil {
+				if err := w.Send(ctx, p*n+i+1); err != nil {
 					return 0, err
 				}
+			}
+			if err := w.Close(ctx); err != nil {
+				return 0, err
 			}
 			return pid(ctx)
 		}))
 	}
+	merged, merging := flow.Merge(ctx, ins)
+	outs, spreading := flow.Distribute(ctx, merged, consumers)
 	var cons []*flow.Future[Tally]
-	for range consumers {
-		cons = append(cons, ctx.Go(Consume, Feed{Values: valuesR}))
+	for _, out := range outs {
+		cons = append(cons, ctx.Go(Consume, Feed{Values: out}))
 	}
-	for _, p := range prods {
-		if _, err := p.Await(ctx); err != nil {
+	for _, f := range prods {
+		if _, err := f.Await(ctx); err != nil {
 			return flow.None{}, err
 		}
 	}
-	if err := valuesW.Close(ctx); err != nil {
-		return flow.None{}, err
+	for _, f := range []*flow.Future[flow.None]{merging, spreading} {
+		if _, err := f.Await(ctx); err != nil {
+			return flow.None{}, err
+		}
 	}
 	total := Tally{}
 	pids := map[int]int{}
