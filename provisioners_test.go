@@ -109,12 +109,12 @@ func TestChainSpillsAFailedProvisionerToTheNext(t *testing.T) {
 	}
 }
 
-func TestChainErrorsAndClosesWhenLeasesRemain(t *testing.T) {
+// THE POINT: a chain that cannot place every lease hands back what it could,
+// with why the rest are missing, rather than releasing machines a run could use.
+func TestChainReturnsWhatItSuppliedWhenLeasesRemain(t *testing.T) {
 	var closed1, closed2 bool
-	supplyOne := &stubProvisioner{name: "one"}
 	c := &chain{specs: []ProvisionerSpec{
 		{Provisioner: provFunc(func(leases []string) ([]Machine, error) {
-			_ = supplyOne
 			return []Machine{
 				stubMachine{id: leases[0], closed: &closed1},
 				stubMachine{id: leases[1], closed: &closed2},
@@ -122,12 +122,36 @@ func TestChainErrorsAndClosesWhenLeasesRemain(t *testing.T) {
 		}), Cap: 2},
 	}}
 
-	_, err := c.Provision(context.Background(), []string{"l0", "l1", "l2"})
+	machines, err := c.Provision(context.Background(), []string{"l0", "l1", "l2"})
 	if err == nil {
-		t.Fatal("want error when the chain cannot place every lease")
+		t.Fatal("want an error when the chain cannot place every lease")
 	}
-	if !closed1 || !closed2 {
-		t.Error("machines provisioned before the shortfall must be closed")
+	if want := []string{"l0", "l1"}; !slices.Equal(ids(machines), want) {
+		t.Errorf("machines %v, want %v", ids(machines), want)
+	}
+	if closed1 || closed2 {
+		t.Error("a machine the chain supplied was closed")
+	}
+}
+
+// THE POINT: a provisioner that supplies only some of its offer spills just the
+// rest to the next.
+func TestChainSpillsOnlyTheShortfall(t *testing.T) {
+	a := provFunc(func(leases []string) ([]Machine, error) {
+		return []Machine{stubMachine{id: leases[0]}}, errors.New("a: quota exceeded")
+	})
+	b := &stubProvisioner{name: "b"}
+	c := Provisioners(ProvisionerSpec{Provisioner: a}, ProvisionerSpec{Provisioner: b})
+
+	machines, err := c.Provision(context.Background(), []string{"l0", "l1", "l2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"l1", "l2"}; !slices.Equal(b.got, want) {
+		t.Errorf("b got %v, want %v", b.got, want)
+	}
+	if want := []string{"l0", "l1", "l2"}; !slices.Equal(ids(machines), want) {
+		t.Errorf("machines %v, want %v", ids(machines), want)
 	}
 }
 

@@ -81,26 +81,33 @@ func (c *Cluster) launchRemote(ctx context.Context, n int) ([]*workerConn, error
 		}
 	}
 
-	machines, err := c.cfg.Target.prov.Provision(ctx, leases)
-	if err != nil {
-		// The intents stay: some machines may exist despite the error.
-		for _, lease := range leases {
-			_ = c.machines.write(context.WithoutCancel(ctx), machineRecord{
-				Kind: machineFailed, Lease: lease, Err: err.Error(),
-			})
+	machines, perr := c.cfg.Target.prov.Provision(ctx, leases)
+	if perr != nil {
+		perr = fmt.Errorf("wings: provision %d machines: %w", n, perr)
+		// The intents of those not supplied stay open as failed: a machine may
+		// exist despite the error, and the next start looks for it.
+		got := map[string]bool{}
+		for _, m := range machines {
+			got[m.ID()] = true
 		}
-		return nil, fmt.Errorf("wings: provision %d machines: %w", n, err)
+		for _, lease := range leases {
+			if !got[lease] {
+				_ = c.machines.write(context.WithoutCancel(ctx), machineRecord{
+					Kind: machineFailed, Lease: lease, Err: perr.Error(),
+				})
+			}
+		}
 	}
-
+	if len(machines) == 0 {
+		return nil, perr
+	}
 	conns, err := c.deployAll(ctx, machines, image)
-	if err != nil {
-		return nil, err
-	}
-	return conns, nil
+	return conns, errors.Join(perr, err)
 }
 
-// deployAll puts the worker onto every machine and connects to each, releasing
-// all of them if any fails.
+// deployAll puts the worker onto every machine and connects to each. It returns
+// those that came up, with why the others did not; a machine that failed is
+// released.
 func (c *Cluster) deployAll(ctx context.Context, machines []Machine, image *workerImage) ([]*workerConn, error) {
 	conns := make([]*workerConn, len(machines))
 	errs := make([]error, len(machines))
@@ -120,21 +127,21 @@ func (c *Cluster) deployAll(ctx context.Context, machines []Machine, image *work
 	}
 	wg.Wait()
 
-	if err := errors.Join(errs...); err != nil {
-		// Release every machine, including the ones that came up fine, or they
-		// bill on unattended.
-		release := context.WithoutCancel(ctx)
-		for i, m := range machines {
-			if conns[i] != nil {
-				_ = conns[i].close(release)
-			} else {
-				_ = m.Close(release)
-			}
-			_ = c.machines.write(release, machineRecord{Kind: machineReleased, Lease: m.ID()})
+	var up []*workerConn
+	release := context.WithoutCancel(ctx)
+	for i, m := range machines {
+		if errs[i] == nil {
+			up = append(up, conns[i])
+			continue
 		}
-		return nil, err
+		if conns[i] != nil {
+			_ = conns[i].close(release)
+		} else {
+			_ = m.Close(release)
+		}
+		_ = c.machines.write(release, machineRecord{Kind: machineReleased, Lease: m.ID()})
 	}
-	return conns, nil
+	return up, errors.Join(errs...)
 }
 
 // reattach recovers the machines a previous coordinator left running: every

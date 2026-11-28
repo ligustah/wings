@@ -352,6 +352,7 @@ func TestMachinesCreatedBeforeAFailedProvisionAreNotLost(t *testing.T) {
 		t.Skip("spawns child processes")
 	}
 
+	shortenStart(t, 0) // a coordinator that died does not try again
 	cloud := newFakeCloud(t)
 	cloud.failProvisionAfter = 1 // make one, then fail
 	dir := t.TempDir()

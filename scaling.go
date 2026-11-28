@@ -142,7 +142,7 @@ func (c *Cluster) scaleOnce() {
 	c.mu.Unlock()
 
 	switch want := s.want(outstanding); {
-	case want > live:
+	case want > live && !now.Before(c.scaleUpAt):
 		c.scaleUp(min(want-live, s.MaxStep), outstanding)
 	case want < live:
 		c.scaleDown(live-want, idle)
@@ -156,15 +156,29 @@ func (c *Cluster) scaleUp(n, outstanding int) {
 	c.log.Info("wings: scaling up", "add", n, "outstanding", outstanding)
 
 	workers, err := c.launch(c.ctx, n)
-	if err != nil {
-		// Not fatal: the next tick tries again.
-		c.log.Error("wings: scale up failed", "add", n, "err", err)
-		return
-	}
+	// What came up is used even when the rest did not.
 	for _, w := range workers {
 		c.adopt(w)
 	}
+	if err == nil {
+		c.scaleFails, c.scaleUpAt = 0, time.Time{}
+		return
+	}
+	// Not fatal: tried again later, backing off so a cloud out of capacity is not
+	// asked every tick.
+	c.scaleFails++
+	wait := min(scaleRetryBase<<min(c.scaleFails-1, 8), scaleRetryMax)
+	c.scaleUpAt = time.Now().Add(wait)
+	c.log.Warn("wings: could not bring up every worker asked for; trying again later",
+		"add", n, "got", len(workers), "retry_in", wait, "err", err)
 }
+
+// scaleRetryBase is the wait after a first short scale-up, doubling per shortfall
+// in a row up to scaleRetryMax.
+const (
+	scaleRetryBase = 15 * time.Second
+	scaleRetryMax  = 5 * time.Minute
+)
 
 // scaleDown retires up to n idle workers. Draining is marked under the lock that
 // assigns work, so nothing is sent to a worker that is already closing.

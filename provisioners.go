@@ -47,12 +47,12 @@ func (c *chain) Provision(ctx context.Context, leases []string) ([]Machine, erro
 
 		machines, err := spec.Provisioner.Provision(ctx, offer)
 		if err != nil {
-			// The offer spills to the next provisioner rather than failing the run;
-			// the cause is kept so a run that spills to the end can report why.
+			// What it could not supply spills to the next provisioner rather than
+			// failing the run; the cause is kept so a run that spills to the end can
+			// report why.
 			spills = append(spills, fmt.Errorf("%s: %w", describe(spec.Provisioner), err))
-			slog.Warn("wings: a provisioner could not supply its machines; trying the next",
-				"provisioner", describe(spec.Provisioner), "machines", len(offer), "err", err)
-			continue
+			slog.Warn("wings: a provisioner could not supply all its machines; trying the next",
+				"provisioner", describe(spec.Provisioner), "machines", len(offer), "got", len(machines), "err", err)
 		}
 		got = append(got, machines...)
 
@@ -64,15 +64,8 @@ func (c *chain) Provision(ctx context.Context, leases []string) ([]Machine, erro
 	}
 
 	if len(remaining) > 0 {
-		release := context.WithoutCancel(ctx)
-		for _, m := range got {
-			_ = m.Close(release)
-		}
 		err := fmt.Errorf("wings: no provisioner could supply %d of %d machines", len(remaining), len(leases))
-		if len(spills) > 0 {
-			return nil, errors.Join(append([]error{err}, spills...)...)
-		}
-		return nil, err
+		return got, errors.Join(append([]error{err}, spills...)...)
 	}
 	return got, nil
 }

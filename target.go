@@ -9,7 +9,9 @@ import (
 // support a cloud wings does not ship.
 type Provisioner interface {
 	// Provision brings up one machine per lease and returns them once they accept
-	// connections, cleaning up on error. Each lease is a short, safe-to-embed id
+	// connections. When some cannot be had it returns those that came up, with an
+	// error saying why the rest did not, and leaves none of the rest running; every
+	// machine returned is the caller's. Each lease is a short, safe-to-embed id
 	// wings minted; the machine must be findable by it afterwards and
 	// [Machine.ID] must return it.
 	Provision(ctx context.Context, leases []string) ([]Machine, error)

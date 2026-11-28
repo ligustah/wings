@@ -177,19 +177,16 @@ func (p *awsProvisioner) Provision(ctx context.Context, leases []string) ([]wing
 	}
 	wg.Wait()
 
-	// Any failure means none of them: a half-provisioned batch would leave
-	// instances running and billing untracked.
-	for _, err := range errs {
-		if err != nil {
-			for _, m := range machines {
-				if m != nil {
-					_ = m.Close(context.WithoutCancel(ctx))
-				}
-			}
-			return nil, err
+	var got []wings.Machine
+	for i, m := range machines {
+		switch {
+		case errs[i] == nil:
+			got = append(got, m)
+		case m != nil:
+			_ = m.Close(context.WithoutCancel(ctx))
 		}
 	}
-	return machines, nil
+	return got, errors.Join(errs...)
 }
 
 // resolveAMI returns the configured AMI, or the region's latest Amazon Linux

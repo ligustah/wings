@@ -50,6 +50,10 @@ type Cluster struct {
 	// reclaim can tell there is a home to reclaim from without starting one — a
 	// coordinator that never brought its engine up pulled nothing home.
 	sharedUp atomic.Bool
+	// scaleUpAt is when the fleet keeper may try to add workers again after
+	// scaleFails short scale-ups in a row. Only the autoscale goroutine uses them.
+	scaleUpAt  time.Time
+	scaleFails int
 	// tearingDown is set once Stop starts taking the workers away; the
 	// coordinator's p2p node logs quietly from then.
 	tearingDown atomic.Bool
@@ -459,13 +463,28 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		return fail(err, workers)
 	}
 
-	n := cfg.Scaling.initialWorkers(cfg.workers()) - len(workers)
-	if n > 0 {
+	wanted := cfg.Scaling.initialWorkers(cfg.workers())
+	if n := wanted - len(workers); n > 0 {
+		// Best effort: start on whatever came up and let the fleet keeper bring the
+		// rest up in the background. Only with no machine at all is it worth
+		// waiting, and then only for startGrace: a cloud's capacity comes and goes.
 		fresh, err := c.launch(ctx, n)
-		if err != nil {
-			return fail(err, workers)
+		giveUp := time.Now().Add(startGrace)
+		for err != nil && cfg.Target.kind == targetRemote && len(workers)+len(fresh) == 0 && time.Now().Before(giveUp) {
+			log.Warn("wings: no worker came up; trying again", "err", err)
+			if !sleepCtx(ctx, startRetry) {
+				break
+			}
+			fresh, err = c.launch(ctx, n)
 		}
 		workers = append(workers, fresh...)
+		if len(workers) == 0 {
+			return fail(err, nil)
+		}
+		if err != nil {
+			log.Warn("wings: starting with fewer workers than asked; the rest are brought up in the background",
+				"up", len(workers), "wanted", wanted, "err", err)
+		}
 	}
 	for _, w := range workers {
 		c.adopt(w)
@@ -636,6 +655,13 @@ func (c *Cluster) launch(ctx context.Context, n int) ([]*workerConn, error) {
 func (c *Cluster) workerID(prefix string) string {
 	return fmt.Sprintf("%s-%s-%d", prefix, c.epoch, c.nextSeq.Add(1)-1)
 }
+
+// startGrace bounds how long Start keeps trying when no worker comes up at all,
+// and startRetry how long it waits between tries. Vars so tests can shorten them.
+var (
+	startGrace = 10 * time.Minute
+	startRetry = 15 * time.Second
+)
 
 // Bounds on waiting for a worker's cluster streams to become addressable during
 // p2p bring-up.
