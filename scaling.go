@@ -209,8 +209,9 @@ func (c *Cluster) scaleDown(n int, idle []*workerConn) {
 	}
 
 	// In p2p a retiring worker is also a broker holding stream replicas; move them
-	// onto its peers while it still serves, before it is released below.
-	c.retireP2PNodes(context.WithoutCancel(c.ctx), retire)
+	// onto its peers while it still serves, before it is released below. Not past
+	// Stop: the controller that would move them stops with c.ctx.
+	c.retireP2PNodes(c.ctx, retire)
 
 	c.mu.Lock()
 	c.workers = slices.DeleteFunc(c.workers, func(w *workerConn) bool {
@@ -231,8 +232,10 @@ func (c *Cluster) scaleDown(n int, idle []*workerConn) {
 	}
 	// A drained node is still a member and a registered broker: left in, the
 	// controller keeps dialling it and keeps it in any replica set it did not
-	// drain out of in time.
-	c.forceRemoveP2PNodes(retire)
+	// drain out of in time. Past Stop the whole cluster is going anyway.
+	if c.ctx.Err() == nil {
+		c.forceRemoveP2PNodes(retire)
+	}
 }
 
 // reapDead releases workers that died on their own, so a crashed worker's

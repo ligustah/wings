@@ -49,41 +49,8 @@ func TestP2PInProcessRunsWork(t *testing.T) {
 // THE POINT: a p2p worker retired for being idle leaves the cluster with its
 // machine, so the controller stops dialling it and never counts it as a broker.
 func TestARetiredP2PWorkerLeavesTheCluster(t *testing.T) {
-	c := start(t, Config{
-		Target:      InProcess(),
-		Concurrency: 1,
-		Dir:         t.TempDir(),
-		P2P:         &P2P{ReplicationFactor: 2},
-		Logger:      quietP2PLogger(),
-		Scaling: Scaling{
-			Min:           2,
-			Max:           4,
-			JobsPerWorker: 1,
-			Interval:      50 * time.Millisecond,
-			IdleTimeout:   300 * time.Millisecond,
-		},
-	})
+	c := scaledUpP2P(t)
 
-	in := make([]time.Duration, 24)
-	for i := range in {
-		in[i] = 400 * time.Millisecond
-	}
-	mapped := make(chan error, 1)
-	go func() {
-		_, err := mapOn(t.Context(), c, slow, in)
-		mapped <- err
-	}()
-	grew := eventually(t, 30*time.Second, func() bool {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return len(c.workers) > 2
-	})
-	if !grew {
-		t.Fatal("the cluster never scaled up, so nothing would be retired")
-	}
-	if err := <-mapped; err != nil {
-		t.Fatalf("Map: %v", err)
-	}
 	// Until a retiring worker has drained it stays in c.workers, only unavailable.
 	var want []string
 	retired := eventually(t, 60*time.Second, func() bool {
@@ -120,6 +87,70 @@ func TestARetiredP2PWorkerLeavesTheCluster(t *testing.T) {
 	if !ok {
 		t.Fatalf("live nodes are %v, but the members are %v and the brokers %v", want, members, brokers)
 	}
+}
+
+// THE POINT: a Stop that lands while an idle p2p worker is being drained ends
+// the drain, rather than waiting it out on a control plane Stop has shut down.
+func TestStopDoesNotWaitOutARetiringDrain(t *testing.T) {
+	c := scaledUpP2P(t)
+	draining := eventually(t, 30*time.Second, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return slices.ContainsFunc(c.workers, func(w *workerConn) bool { return w.draining })
+	})
+	if !draining {
+		t.Fatal("no idle worker was ever retired")
+	}
+
+	began := time.Now()
+	if err := c.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if took := time.Since(began); took > p2pDrainTimeout/2 {
+		t.Fatalf("Stop took %s; it waited out a drain that could no longer finish", took)
+	}
+}
+
+// scaledUpP2P starts an autoscaled p2p cluster and runs a burst that grows it
+// past its floor, returning once the burst is done and the extra workers idle.
+func scaledUpP2P(t *testing.T) *Cluster {
+	t.Helper()
+	c := start(t, Config{
+		Target:      InProcess(),
+		Concurrency: 1,
+		Dir:         t.TempDir(),
+		P2P:         &P2P{ReplicationFactor: 2},
+		Logger:      quietP2PLogger(),
+		Scaling: Scaling{
+			Min:           2,
+			Max:           4,
+			JobsPerWorker: 1,
+			Interval:      50 * time.Millisecond,
+			IdleTimeout:   300 * time.Millisecond,
+		},
+	})
+
+	in := make([]time.Duration, 24)
+	for i := range in {
+		in[i] = 400 * time.Millisecond
+	}
+	mapped := make(chan error, 1)
+	go func() {
+		_, err := mapOn(t.Context(), c, slow, in)
+		mapped <- err
+	}()
+	grew := eventually(t, 30*time.Second, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.workers) > 2
+	})
+	if !grew {
+		t.Fatal("the cluster never scaled up, so nothing would be retired")
+	}
+	if err := <-mapped; err != nil {
+		t.Fatalf("Map: %v", err)
+	}
+	return c
 }
 
 // THE POINT: a p2p cluster's Stop writes its journal while the workers holding
