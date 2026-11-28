@@ -738,6 +738,9 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 	if url := os.Getenv(PreemptionURLEnv); url != "" {
 		go n.watchPreemption(ctx, url)
 	}
+	// Only a worker process reports: an in-process worker would report the
+	// coordinator's process as its own.
+	go n.reportStats(ctx)
 
 	// The parent reads this to know the worker is up, so it must be first on
 	// stdout and flushed before anything blocks.

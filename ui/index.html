@@ -264,6 +264,9 @@
     border-radius: 6px; padding: 5px 8px; font-size: 11.5px; pointer-events: none; width: 180px; z-index: 3; }
   .chart .ctip .t { color: var(--muted); font-family: var(--mono); font-size: 10.5px; }
   .xlabs { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); font-family: var(--mono); padding-left: 28px; }
+  .res { display: flex; align-items: center; gap: 8px; font-size: 12.5px; white-space: nowrap; }
+  .spark polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; }
+  .spark .grid { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 2; }
   .prog { font-family: var(--mono); font-size: 11px; color: var(--good); max-width: 260px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
   .box .meta { color: var(--muted); font-size: 11px; font-family: var(--mono); margin-top: 2px; }
@@ -401,6 +404,7 @@ function renderOverview() {
       oldest > 30000 ? "warn" : ""),
     tile("Yielded", byState.yielded || 0, "off every worker by choice"),
     tile("Outstanding", pending.length, "jobs the coordinator holds"),
+    cpuTile(live),
   ].join("");
 
   const wrows = workers.length ? workers.map(w => {
@@ -418,9 +422,10 @@ function renderOverview() {
       <td><div class="slottxt">${run}${per ? " / " + per : ""} running${queued ? ` · <span style="color:var(--warn)">${queued} queued here</span>` : ""}${blk ? ` · ${blk} blocked` : ""}</div>
         <div class="slotbar"><span class="run" style="width:${pctRun}%"></span></div></td>
       <td class="num">${workerWindow(w.id)}</td>
+      <td>${resourcesHTML(w)}</td>
       <td><div class="tchips">${mine.map(threadChip).join("") || '<span class="hint">—</span>'}</div></td>
     </tr>`;
-  }).join("") : `<tr><td class="empty" colspan="5">no workers</td></tr>`;
+  }).join("") : `<tr><td class="empty" colspan="6">no workers</td></tr>`;
 
   const groups = {};
   for (const p of pending) {
@@ -460,7 +465,7 @@ function renderOverview() {
   el.innerHTML = `<div class="tiles">${tiles}</div>
     ${efficiencyHTML()}
     <div class="ov-sec">Workers</div>
-    <table class="grid-t"><thead><tr><th>worker</th><th>state</th><th>slots</th><th class="num">last 10 min</th><th>threads here</th></tr></thead><tbody>${wrows}</tbody></table>
+    <table class="grid-t"><thead><tr><th>worker</th><th>state</th><th>slots</th><th class="num">last 10 min</th><th>resources</th><th>threads here</th></tr></thead><tbody>${wrows}</tbody></table>
     <div class="ov-sec">Outstanding by function</div>
     <table class="grid-t"><thead><tr><th>function</th><th colspan="2">states</th><th class="num">time</th></tr></thead><tbody>${prow}</tbody></table>
     ${funcStatsHTML()}`;
@@ -556,6 +561,32 @@ function wireChart(root) {
       ${x.misplaced ? `<div>misplaced <b>${x.misplaced}</b></div>` : ""}`;
   };
   ch.onmouseleave = () => { xh.hidden = tip.hidden = true; };
+}
+
+function cpuTile(live) {
+  const rep = live.map(w => w.stats).filter(Boolean);
+  if (!rep.length) return "";
+  const used = rep.reduce((a, s) => a + s.cpu, 0), cores = rep.reduce((a, s) => a + s.cpus, 0);
+  return tile("CPU in use", pct(used / cores), `${num(used)} of ${cores} cores across ${rep.length} worker${rep.length > 1 ? "s" : ""} · Go processes only`,
+    used / cores < 0.3 ? "warn" : "");
+}
+
+// resourcesHTML is a worker's latest CPU, memory and goroutines, with its CPU
+// over the window as a sparkline.
+function resourcesHTML(w) {
+  const s = w.stats;
+  if (!s) return '<span class="hint">—</span>';
+  const hist = ((sched && (sched.workers || []).find(x => x.id === w.id)) || {}).resources || [];
+  return `<div class="res">
+      <span>${num(s.cpu)} / ${s.cpus} cores</span>${spark(hist.map(r => r.cpu / Math.max(1, r.cpus)))}
+    </div>
+    <div class="slottxt">${Math.round(s.heapMB)} MB heap · ${Math.round(s.mappedMB)} MB mapped · ${s.goroutines} goroutines${s.waiting ? ` · <span style="color:var(--warn)">${s.waiting} ready, no slot</span>` : ""}</div>`;
+}
+
+function spark(vals) {
+  if (vals.length < 2) return "";
+  const pts = vals.map((v, i) => `${(80 * i / (vals.length - 1)).toFixed(1)},${(17 - 15 * Math.min(1, v)).toFixed(1)}`).join(" ");
+  return `<svg class="spark" viewBox="0 0 80 18" width="80" height="18"><line x1="0" x2="80" y1="2" y2="2" class="grid"/><polyline points="${pts}"/></svg>`;
 }
 
 function workerWindow(id) {

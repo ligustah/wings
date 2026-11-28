@@ -131,6 +131,8 @@ type workerView struct {
 	Draining  bool       `json:"draining"`
 	Dead      bool       `json:"dead"`
 	IdleSince *time.Time `json:"idleSince,omitempty"`
+	// Stats is the worker's latest report of its own resource use.
+	Stats *workerStats `json:"stats,omitempty"`
 }
 
 func (c *Cluster) handleWorkers(w http.ResponseWriter, _ *http.Request) {
@@ -145,6 +147,10 @@ func (c *Cluster) handleWorkers(w http.ResponseWriter, _ *http.Request) {
 			Load:     wk.load(),
 			Draining: wk.draining,
 			Dead:     wk.dead.Load(),
+		}
+		if wk.stats != nil {
+			st := *wk.stats
+			v.Stats = &st
 		}
 		if !wk.idleSince.IsZero() {
 			t := wk.idleSince

@@ -69,3 +69,25 @@ func TestSchedRingStaysBounded(t *testing.T) {
 		t.Errorf("waits kept %d of %d", len(s.waits.vals), s.waits.n)
 	}
 }
+
+func TestSchedResourcesAgeOut(t *testing.T) {
+	s := newSchedStats()
+	t0 := time.Now()
+	s.resources("gone", workerStats{At: t0})
+	s.resources("kept", workerStats{At: t0.Add(schedWindow / 2)})
+	s.resources("kept", workerStats{At: t0.Add(schedWindow + time.Second)})
+	if _, ok := s.res["gone"]; ok {
+		t.Error("a worker with no report in the window is still held")
+	}
+	if got := len(s.res["kept"]); got != 2 {
+		t.Errorf("kept worker holds %d reports, want both still in the window", got)
+	}
+}
+
+func TestSchedSampleUsesReportedSlots(t *testing.T) {
+	w := &workerConn{id: "w", stats: &workerStats{Slots: 6}}
+	c := &Cluster{workers: []*workerConn{w}, pending: map[string]*pendingJob{}}
+	if sm := c.schedSample(time.Now()); sm.Slots != 6 {
+		t.Errorf("slots %d, want the 6 the worker reported when Concurrency is unset", sm.Slots)
+	}
+}

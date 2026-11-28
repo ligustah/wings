@@ -67,9 +67,44 @@ type schedStats struct {
 	next    int
 	waits   durRing
 	runs    map[string]*durRing
+	// res is each worker's resource reports within the window, oldest first.
+	res map[string][]workerStats
 }
 
-func newSchedStats() *schedStats { return &schedStats{runs: map[string]*durRing{}} }
+func newSchedStats() *schedStats {
+	return &schedStats{runs: map[string]*durRing{}, res: map[string][]workerStats{}}
+}
+
+// resources records a worker's report, dropping reports, and workers, that
+// have aged out of the window.
+func (s *schedStats) resources(worker string, st workerStats) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.res[worker] = append(s.res[worker], st)
+	cutoff := st.At.Add(-schedWindow)
+	for id, rs := range s.res {
+		i := 0
+		for i < len(rs) && rs[i].At.Before(cutoff) {
+			i++
+		}
+		switch {
+		case i == len(rs):
+			delete(s.res, id)
+		case i > 0:
+			s.res[id] = slices.Clone(rs[i:])
+		}
+	}
+}
+
+// onWorkerStats takes a worker's report of its own resource use.
+func (c *Cluster) onWorkerStats(w *workerConn, st workerStats) {
+	c.mu.Lock()
+	w.stats = &st
+	c.mu.Unlock()
+	if c.sched != nil {
+		c.sched.resources(w.id, st)
+	}
+}
 
 func (s *schedStats) add(sm schedSample) {
 	s.mu.Lock()
@@ -127,6 +162,9 @@ func (c *Cluster) schedSample(now time.Time) schedSample {
 			continue
 		}
 		wc := workerCount{slots: c.cfg.Concurrency}
+		if wc.slots <= 0 && w.stats != nil {
+			wc.slots = w.stats.Slots
+		}
 		sm.Workers[w.id] = wc
 		if !w.draining {
 			sm.Slots += wc.slots
@@ -173,14 +211,14 @@ func (c *Cluster) schedSample(now time.Time) schedSample {
 		}
 	}
 	// Misplaced: work queued on a full worker while another has a slot free.
-	if c.cfg.Concurrency > 0 {
-		waiting, free := 0, 0
-		for _, wc := range sm.Workers {
-			waiting += wc.Queued
+	waiting, free := 0, 0
+	for _, wc := range sm.Workers {
+		waiting += wc.Queued
+		if wc.slots > 0 {
 			free += max(0, wc.slots-wc.Running)
 		}
-		sm.Misplace = min(waiting, free)
 	}
+	sm.Misplace = min(waiting, free)
 	return sm
 }
 
@@ -203,6 +241,8 @@ type schedWorkerView struct {
 	Utilization *float64 `json:"utilization,omitempty"`
 	Idle        float64  `json:"idle"`
 	Samples     int      `json:"samples"`
+	// Resources are the worker's own reports in the window, oldest first.
+	Resources []workerStats `json:"resources,omitempty"`
 }
 
 type schedFuncView struct {
@@ -284,6 +324,7 @@ func (s *schedStats) view() schedView {
 			u := a.run / n / float64(a.slots)
 			v.Utilization = &u
 		}
+		v.Resources = slices.Clone(s.res[id])
 		out.Workers = append(out.Workers, v)
 	}
 	slices.SortFunc(out.Workers, func(a, b schedWorkerView) int { return cmp.Compare(a.ID, b.ID) })

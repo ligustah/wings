@@ -67,6 +67,13 @@ func (s *slots) acquire(ctx context.Context, urgent bool) error {
 	}
 }
 
+// usage reports how many of total slots are held, and how many threads wait for one.
+func (s *slots) usage(total int) (held, waiting int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return total - s.free, len(s.urgent) + len(s.normal)
+}
+
 // release gives a slot up: to the first urgent waiter, else the first other
 // waiter, else back to the pool.
 func (s *slots) release() {

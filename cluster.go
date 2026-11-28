@@ -204,6 +204,8 @@ type workerConn struct {
 	blocked   int
 	draining  bool
 	idleSince time.Time
+	// stats is the worker's latest report of its own resource use; nil until one.
+	stats *workerStats
 
 	// dead is set by the worker's tail goroutine, which does not hold Cluster.mu.
 	dead atomic.Bool
@@ -2015,6 +2017,10 @@ func (c *Cluster) tailBeats(w *workerConn) {
 				w.dead.Store(true)
 				c.redispatchFrom(w, true)
 				return
+			}
+			if r.Record.Stats != nil {
+				c.onWorkerStats(w, *r.Record.Stats)
+				continue
 			}
 			c.onBeat(r.Record)
 		}

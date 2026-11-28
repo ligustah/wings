@@ -96,6 +96,8 @@ type beatEnvelope struct {
 	// records it for its picture but does not drive the wake. Channel names which.
 	Evicted bool   `json:"evicted,omitempty"`
 	Channel string `json:"channel,omitempty"`
+	// Stats is the worker's own resource use, on a beat about no job.
+	Stats *workerStats `json:"stats,omitempty"`
 }
 
 // resultEnvelope is one outcome; exactly one of Payload and Error is set. A
