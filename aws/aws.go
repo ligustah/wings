@@ -46,7 +46,7 @@ type Config struct {
 	// x86_64 image for the region; any image works as long as it runs a static
 	// linux/amd64 binary and has sshd and scp.
 	AMI string
-	// DiskSizeGB is the root volume size. Defaults to 500.
+	// DiskSizeGB is the root volume size. Defaults to 50.
 	DiskSizeGB int32
 	// SubnetID places instances in a specific subnet. Empty uses a subnet of the
 	// region's default VPC.
@@ -103,7 +103,7 @@ func (c Config) withDefaults() Config {
 		c.InstanceType = "m5.xlarge"
 	}
 	if c.DiskSizeGB == 0 {
-		c.DiskSizeGB = 500
+		c.DiskSizeGB = 50
 	}
 	if c.NamePrefix == "" {
 		c.NamePrefix = "wings"

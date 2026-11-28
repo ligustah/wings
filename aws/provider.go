@@ -29,7 +29,7 @@ func (p *provider) Flags(fs *flag.FlagSet) {
 	fs.StringVar(&p.region, "region", "", "AWS region, e.g. eu-west-1 (required for -provider aws)")
 	fs.StringVar(&p.instanceType, "instance-type", "", "instance type (default m5.xlarge)")
 	fs.StringVar(&p.ami, "ami", "", "AMI id (default the latest Amazon Linux 2023 for the region)")
-	fs.Int64Var(&p.diskGB, "disk-gb", 0, "root volume size in GB (default 500)")
+	fs.Int64Var(&p.diskGB, "disk-gb", 0, "root volume size in GB (default 50)")
 	fs.StringVar(&p.subnet, "subnet", "", "subnet id (default a subnet of the region's default VPC)")
 	fs.BoolVar(&p.spot, "spot", true,
 		"use Spot instances: much cheaper, reclaimable mid-job, and the default; "+
