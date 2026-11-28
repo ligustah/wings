@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -274,5 +275,67 @@ func TestPendingJobState(t *testing.T) {
 		if got := c.p.state(); got != c.want {
 			t.Errorf("%s: state %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// gatedCloud holds Provision until open is closed.
+type gatedCloud struct {
+	*fakeCloud
+	open chan struct{}
+}
+
+func (c gatedCloud) Provision(ctx context.Context, leases []string) ([]Machine, error) {
+	select {
+	case <-c.open:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return c.fakeCloud.Provision(ctx, leases)
+}
+
+// THE POINT: the UI is up while the machines are still being made, so a slow or
+// failing start can be watched rather than waited out blind.
+func TestTheUIServesWhileMachinesAreProvisioned(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := lis.Addr().String()
+	_ = lis.Close()
+
+	cloud := gatedCloud{fakeCloud: newFakeCloud(t), open: make(chan struct{})}
+	started := make(chan error, 1)
+	var c *Cluster
+	go func() {
+		var err error
+		c, err = Start(t.Context(), Config{Target: Remote(cloud), Workers: 1, Dir: t.TempDir(), UI: addr})
+		started <- err
+	}()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		resp, err := http.Get("http://" + addr + "/api/status")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			close(cloud.open)
+			<-started
+			t.Fatalf("the UI never answered while the machines were being made: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	close(cloud.open)
+	if err := <-started; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := c.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
 	}
 }

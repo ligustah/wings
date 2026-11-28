@@ -420,7 +420,18 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		c.wg.Wait()
 		c.journal.close()
 		_ = c.closeShared()
+		if c.uiSrv != nil {
+			_ = c.uiSrv.Close()
+		}
 		return nil, err
+	}
+
+	// Before provisioning, which can take minutes, so a slow or failing start can
+	// be watched.
+	if cfg.UI != "" {
+		if err := c.startUI(cfg.UI); err != nil {
+			return fail(err, nil)
+		}
 	}
 
 	c.startChannelRelay()
@@ -456,12 +467,6 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	}
 	for _, w := range workers {
 		c.adopt(w)
-	}
-
-	if cfg.UI != "" {
-		if err := c.startUI(cfg.UI); err != nil {
-			return fail(err, workers)
-		}
 	}
 
 	c.wg.Go(c.watchdog)
