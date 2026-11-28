@@ -3,6 +3,7 @@ package wings
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -318,9 +319,9 @@ var callsWhere = flow.Define(func(ctx flow.Context, _ int) (placement, error) {
 	return placement{Parent: jobFrom(ctx).node.id, Child: child}, nil
 }, flow.WithName("test.callsWhere"))
 
-// THE POINT: a call a work function makes is the cluster's to place. With a
-// second worker idle it goes there; with one worker whose only slot the caller
-// holds, it still runs — a call is not queued behind the job waiting for it.
+// THE POINT: a call a work function makes is the cluster's to place. With one
+// worker whose only slot the caller holds, it still runs — a call is not queued
+// behind the job waiting for it.
 func TestACallFromAJobIsPlacedByTheCluster(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -343,9 +344,6 @@ func TestACallFromAJobIsPlacedByTheCluster(t *testing.T) {
 			}
 			if got.Parent == "" || got.Child == "" {
 				t.Fatalf("got %+v", got)
-			}
-			if tc.workers == 2 && got.Child == got.Parent {
-				t.Fatalf("the call ran on %s, the same worker as its caller, while another was idle", got.Child)
 			}
 			if tc.workers == 1 && got.Child != got.Parent {
 				t.Fatalf("the call ran on %s; there is only %s", got.Child, got.Parent)
@@ -544,13 +542,38 @@ func TestAWaitingThreadGivesUpItsSlot(t *testing.T) {
 // THE POINT: a worker whose slot is free only because its job is waiting on a
 // call loses a tie to one with nothing at all, whichever is listed first, so
 // that call is spread rather than stacked onto its caller's machine.
-func TestPlacementPrefersAnIdleWorkerToAWaitingOne(t *testing.T) {
-	waiting := &workerConn{id: "waiting", inflight: 1, blocked: 1}
-	idle := &workerConn{id: "idle"}
-	for _, order := range [][]*workerConn{{waiting, idle}, {idle, waiting}} {
-		c := &Cluster{workers: order}
-		if got := c.pick(); got != idle {
-			t.Fatalf("with workers %s, %s: picked %s", order[0].id, order[1].id, got.id)
+func TestPlacementPacks(t *testing.T) {
+	w := func(id string, inflight, blocked int) *workerConn {
+		return &workerConn{id: id, inflight: inflight, blocked: blocked}
+	}
+	for _, tc := range []struct {
+		name    string
+		workers []*workerConn
+		want    string
+	}{
+		{"onto the fullest with a slot free", []*workerConn{w("idle", 0, 0), w("half", 1, 0)}, "half"},
+		{"past a full one", []*workerConn{w("full", 2, 0), w("half", 1, 0), w("idle", 0, 0)}, "half"},
+		{"onto a slot freed by a wait", []*workerConn{w("idle", 0, 0), w("waiting", 2, 1)}, "waiting"},
+		{"queued on the least loaded when all are full", []*workerConn{w("over", 3, 0), w("full", 2, 0)}, "full"},
+	} {
+		reversed := slices.Clone(tc.workers)
+		slices.Reverse(reversed)
+		for _, order := range [][]*workerConn{tc.workers, reversed} {
+			c := &Cluster{cfg: Config{Concurrency: 2}, workers: order}
+			if got := c.pick(); got.id != tc.want {
+				t.Errorf("%s: picked %s, want %s", tc.name, got.id, tc.want)
+			}
 		}
+	}
+}
+
+// THE POINT: until a worker has said how many slots it has, it is taken to have
+// one, so a first burst is spread rather than piled on whichever came first.
+func TestPlacementSpreadsOverWorkersOfUnknownSize(t *testing.T) {
+	busy := &workerConn{id: "busy", inflight: 1}
+	idle := &workerConn{id: "idle"}
+	c := &Cluster{workers: []*workerConn{busy, idle}}
+	if got := c.pick(); got != idle {
+		t.Fatalf("picked %s, want idle", got.id)
 	}
 }

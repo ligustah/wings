@@ -46,31 +46,37 @@ func (n *workerNode) reportStats(ctx context.Context) {
 
 	t := time.NewTicker(workerStatsInterval)
 	defer t.Stop()
+	// The first report goes at once: it tells the coordinator how many slots
+	// this worker has, which placement packs by.
+	first := make(chan time.Time, 1)
+	first <- time.Now()
 	for {
+		var now time.Time
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-t.C:
-			metrics.Read(samples)
-			st := workerStats{
-				At:         now,
-				Slots:      n.concurrency,
-				CPUs:       runtime.GOMAXPROCS(0),
-				HeapMB:     float64(uint64Of(samples[0])) / (1 << 20),
-				MappedMB:   float64(uint64Of(samples[1])) / (1 << 20),
-				Goroutines: int(uint64Of(samples[2])),
-			}
-			st.Held, st.Waiting = n.slots.usage(n.concurrency)
+		case now = <-first:
+		case now = <-t.C:
+		}
+		metrics.Read(samples)
+		st := workerStats{
+			At:         now,
+			Slots:      n.concurrency,
+			CPUs:       runtime.GOMAXPROCS(0),
+			HeapMB:     float64(uint64Of(samples[0])) / (1 << 20),
+			MappedMB:   float64(uint64Of(samples[1])) / (1 << 20),
+			Goroutines: int(uint64Of(samples[2])),
+		}
+		st.Held, st.Waiting = n.slots.usage(n.concurrency)
+		// Under a second is too short to measure against the CPU clock's tick.
+		if wall := now.Sub(prevAt); wall >= time.Second {
 			if cpu, ok := processCPU(); ok {
-				if wall := now.Sub(prevAt); wall > 0 {
-					st.CPU = max(0, float64(cpu-prevCPU)/float64(wall))
-				}
-				prevCPU = cpu
+				st.CPU = max(0, float64(cpu-prevCPU)/float64(wall))
+				prevCPU, prevAt = cpu, now
 			}
-			prevAt = now
-			if err := n.sendBeat(ctx, beatEnvelope{Stats: &st}); err != nil {
-				n.log.Debug("wings: could not report resource use", "err", err)
-			}
+		}
+		if err := n.sendBeat(ctx, beatEnvelope{Stats: &st}); err != nil {
+			n.log.Debug("wings: could not report resource use", "err", err)
 		}
 	}
 }

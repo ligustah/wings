@@ -1738,8 +1738,9 @@ func (c *Cluster) stopOn(w *workerConn, job string, attempt int, why string) {
 	}
 }
 
-// pick chooses the available worker with the least work outstanding.
-// Call with mu held.
+// pick chooses where a job goes: it packs, onto the fullest worker with a slot
+// free, so the others stay idle long enough to be retired. With no slot free
+// anywhere it queues on the least loaded. Call with mu held.
 func (c *Cluster) pick() *workerConn { return c.pickBut(nil) }
 
 // pickBut is pick, preferring anywhere but one worker — a job is usually moved
@@ -1751,12 +1752,12 @@ func (c *Cluster) pickBut(avoid *workerConn) *workerConn {
 			continue
 		}
 		if w == avoid {
-			if fallback == nil || lessBusy(w, fallback) {
+			if fallback == nil || c.placesBefore(w, fallback) {
 				fallback = w
 			}
 			continue
 		}
-		if best == nil || lessBusy(w, best) {
+		if best == nil || c.placesBefore(w, best) {
 			best = w
 		}
 	}
@@ -1766,25 +1767,55 @@ func (c *Cluster) pickBut(avoid *workerConn) *workerConn {
 	return fallback
 }
 
-// lessBusy orders workers by load, then by everything they hold, so a worker
-// whose slot is free only because its job is waiting loses a tie to an idle one.
-func lessBusy(a, b *workerConn) bool {
-	if a.load() != b.load() {
-		return a.load() < b.load()
+// placesBefore orders workers for pick: one with a slot free before one
+// without; among those with one, the fuller first; among those without, the
+// less loaded. Call with mu held.
+func (c *Cluster) placesBefore(a, b *workerConn) bool {
+	ra, rb := c.hasRoom(a), c.hasRoom(b)
+	switch {
+	case ra != rb:
+		return ra
+	case ra:
+		if a.load() != b.load() {
+			return a.load() > b.load()
+		}
+		return a.inflight > b.inflight
+	default:
+		if a.load() != b.load() {
+			return a.load() < b.load()
+		}
+		return a.inflight < b.inflight
 	}
-	return a.inflight < b.inflight
+}
+
+// slotsOf is how many jobs w runs at once, or 0 until it has said. Call with mu
+// held.
+func (c *Cluster) slotsOf(w *workerConn) int {
+	if c.cfg.Concurrency > 0 {
+		return c.cfg.Concurrency
+	}
+	if w.stats != nil {
+		return w.stats.Slots
+	}
+	return 0
+}
+
+// hasRoom reports whether w has a slot free; a worker that has not said how
+// many it has is taken to have one. Call with mu held.
+func (c *Cluster) hasRoom(w *workerConn) bool {
+	return w.load() < max(1, c.slotsOf(w))
 }
 
 // pickPreferring is pickBut with a locality preference: if prefer is available,
-// not the worker being moved away from, and no more loaded than the balance
-// choice, it wins — so a job goes to a peer that holds its data when doing so
-// costs no balance. Otherwise the balance choice stands. Call with mu held.
+// not the worker being moved away from, and has a slot free (or no worker has
+// one and it is no more loaded than the pick), it wins — so a job goes to a peer
+// that holds its data when doing so costs no slot. Call with mu held.
 func (c *Cluster) pickPreferring(avoid, prefer *workerConn) *workerConn {
 	best := c.pickBut(avoid)
 	if prefer == nil || prefer == avoid || !prefer.available() {
 		return best
 	}
-	if best == nil || prefer.load() <= best.load() {
+	if best == nil || c.hasRoom(prefer) || (!c.hasRoom(best) && prefer.load() <= best.load()) {
 		return prefer
 	}
 	return best
