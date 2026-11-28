@@ -682,7 +682,7 @@ func TestARetiredMachinesLeaseIsClosed(t *testing.T) {
 	victim.draining = true
 	c.mu.Unlock()
 	victim.dead.Store(true)
-	if err := c.releaseWorker(context.Background(), victim); err != nil {
+	if err := c.releaseWorker(context.Background(), victim, true); err != nil {
 		t.Fatalf("releaseWorker: %v", err)
 	}
 

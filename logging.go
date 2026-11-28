@@ -6,12 +6,20 @@ import (
 	stdlog "log"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 )
 
 // streamLogger filters the durable-streams substrate to warnings and above; its
 // INFO is a line per transaction, which buries wings' own logging.
 func streamLogger(base *slog.Logger) *slog.Logger {
 	return slog.New(&levelFilter{inner: base.Handler(), min: slog.LevelWarn})
+}
+
+// quietableStreamLogger is streamLogger, silenced to debug once quiet is set:
+// for a node whose peers are about to be torn down on purpose, where every
+// replication and consensus failure that follows is expected.
+func quietableStreamLogger(base *slog.Logger, quiet *atomic.Bool) *slog.Logger {
+	return slog.New(&levelFilter{inner: base.Handler(), min: slog.LevelWarn, quiet: quiet})
 }
 
 // demoteStdLog sends the standard log package's lines that mention one of marks
@@ -42,20 +50,27 @@ func (d *demoter) Write(p []byte) (int, error) {
 type levelFilter struct {
 	inner slog.Handler
 	min   slog.Level
+	quiet *atomic.Bool
 }
 
 func (f *levelFilter) Enabled(ctx context.Context, l slog.Level) bool {
+	if f.quiet != nil && f.quiet.Load() {
+		return f.inner.Enabled(ctx, slog.LevelDebug)
+	}
 	return l >= f.min && f.inner.Enabled(ctx, l)
 }
 
 func (f *levelFilter) Handle(ctx context.Context, r slog.Record) error {
+	if f.quiet != nil && f.quiet.Load() {
+		r.Level = slog.LevelDebug
+	}
 	return f.inner.Handle(ctx, r)
 }
 
 func (f *levelFilter) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &levelFilter{inner: f.inner.WithAttrs(attrs), min: f.min}
+	return &levelFilter{inner: f.inner.WithAttrs(attrs), min: f.min, quiet: f.quiet}
 }
 
 func (f *levelFilter) WithGroup(name string) slog.Handler {
-	return &levelFilter{inner: f.inner.WithGroup(name), min: f.min}
+	return &levelFilter{inner: f.inner.WithGroup(name), min: f.min, quiet: f.quiet}
 }

@@ -204,6 +204,14 @@ func CoordinatorMain(opts CoordinatorOptions) {
 	runErr := c.runWorkflow(ctx, w.Name, payload)
 	stopErr := c.Stop(context.Background())
 
+	if runErr != nil && ctx.Err() != nil && errors.Is(runErr, context.Canceled) {
+		log.Info("wings: interrupted; the run resumes from where it was on the next start over this -dir",
+			"name", w.Name)
+		if stopErr != nil {
+			log.Error("wings: stop", "err", stopErr)
+		}
+		os.Exit(130)
+	}
 	if runErr != nil {
 		log.Error("wings: workflow", "name", w.Name, "err", runErr)
 		if stopErr != nil {

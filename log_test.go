@@ -5,6 +5,7 @@ import (
 	stdlog "log"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -283,5 +284,27 @@ func TestDemoteStdLog(t *testing.T) {
 	}
 	if !strings.Contains(logged.String(), "level=DEBUG") || !strings.Contains(logged.String(), "lookup failed") {
 		t.Errorf("logged %q, want the marked line at debug", logged.String())
+	}
+}
+
+// THE POINT: a node's substrate logging is kept to warnings and above until its
+// peers are being taken away on purpose, after which even its errors drop to
+// debug rather than reporting expected failures as faults.
+func TestAQuietedStreamLoggerDropsToDebug(t *testing.T) {
+	var out bytes.Buffer
+	var quiet atomic.Bool
+	log := quietableStreamLogger(slog.New(slog.NewTextHandler(&out, nil)), &quiet)
+
+	log.Info("per-transaction chatter")
+	log.Error("a real fault")
+	quiet.Store(true)
+	log.Error("raft: failed to heartbeat to a peer being deleted")
+
+	got := out.String()
+	if strings.Contains(got, "chatter") || !strings.Contains(got, "a real fault") {
+		t.Fatalf("before quiet, want errors only:\n%s", got)
+	}
+	if strings.Contains(got, "heartbeat") {
+		t.Fatalf("after quiet, an error still reached an info logger:\n%s", got)
 	}
 }

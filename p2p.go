@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	streams "github.com/ligustah/durable_streams"
@@ -73,7 +74,10 @@ type p2pNodeConfig struct {
 	replicationFactor int
 	reconcile         time.Duration
 	log               *slog.Logger
-	metrics           streams.Metrics // nil keeps the engine's default
+	// quiet, when set, silences the node's substrate logging to debug; see
+	// quietableStreamLogger.
+	quiet   *atomic.Bool
+	metrics streams.Metrics // nil keeps the engine's default
 
 	// listen creates the peer+client endpoint's listener; nil binds plain TCP.
 	// A node wiring a userspace overlay supplies one that listens on it, so peers
@@ -138,7 +142,7 @@ func startP2PNode(ctx context.Context, cfg p2pNodeConfig) (_ *p2pNode, err error
 		}
 	}
 
-	engine, err := embed.StartEngine(embed.CoordinatorConfig{Dir: cfg.dir, Logger: streamLogger(log), Metrics: cfg.metrics})
+	engine, err := embed.StartEngine(embed.CoordinatorConfig{Dir: cfg.dir, Logger: quietableStreamLogger(log, cfg.quiet), Metrics: cfg.metrics})
 	if err != nil {
 		return nil, fmt.Errorf("wings: start p2p engine in %s: %w", cfg.dir, err)
 	}
@@ -193,7 +197,7 @@ func startP2PNode(ctx context.Context, cfg p2pNodeConfig) (_ *p2pNode, err error
 		DataDir:     cfg.dir,
 		Bootstrap:   cfg.bootstrap,
 		Coordinator: engine.Coordinator,
-		Logger:      streamLogger(log),
+		Logger:      quietableStreamLogger(log, cfg.quiet),
 	}
 	if cfg.raftListen != nil {
 		raftLis, lerr := cfg.raftListen(nodeCtx, raftAddr)
@@ -225,7 +229,7 @@ func startP2PNode(ctx context.Context, cfg p2pNodeConfig) (_ *p2pNode, err error
 		PeerDialOptions:    cfg.peerDialOptions,
 		PlacementFor:       cfg.placementFor,
 		ReplaceFencedAfter: cfg.replaceFencedAfter,
-		Logger:             streamLogger(log),
+		Logger:             quietableStreamLogger(log, cfg.quiet),
 	}, n.node, engine, n.svc); err != nil {
 		return nil, err
 	}

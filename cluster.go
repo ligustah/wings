@@ -50,6 +50,9 @@ type Cluster struct {
 	// reclaim can tell there is a home to reclaim from without starting one — a
 	// coordinator that never brought its engine up pulled nothing home.
 	sharedUp atomic.Bool
+	// tearingDown is set once Stop starts taking the workers away; the
+	// coordinator's p2p node logs quietly from then.
+	tearingDown atomic.Bool
 	// engine is the instance itself, for what only the engine can do: pull
 	// a worker's transactions. See pull.go. Nil in p2p mode, where the coordinator
 	// runs a clustered node instead and store-and-forward is unused.
@@ -412,7 +415,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		cancel()
 		release := context.WithoutCancel(ctx)
 		for _, w := range workers {
-			_ = c.releaseWorker(release, w)
+			_ = c.releaseWorker(release, w, true)
 		}
 		c.wg.Wait()
 		c.journal.close()
@@ -476,10 +479,10 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 // taking a worker out of service goes through here. The lease closes only once
 // the machine is gone, so a crash between the two errs towards looking for a
 // machine that no longer exists rather than one that bills unwatched.
-func (c *Cluster) releaseWorker(ctx context.Context, w *workerConn) error {
+func (c *Cluster) releaseWorker(ctx context.Context, w *workerConn, record bool) error {
 	err := w.close(ctx)
 	c.dropWorkerStreams(ctx, w)
-	if w.lease == "" {
+	if w.lease == "" || !record {
 		return err
 	}
 	// Bounded like the journal's final flush, and best effort: recording the release
@@ -747,6 +750,7 @@ func (c *Cluster) sharedClient() (*dsclient.Client, error) {
 				placementFor:       streamPlacement,
 				replaceFencedAfter: c.cfg.reconnect(),
 				log:                c.log,
+				quiet:              &c.tearingDown,
 			}
 			if c.streamMetrics != nil {
 				cfg.metrics = c.streamMetrics
@@ -1992,13 +1996,20 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	// can never commit and would wait out its timeout only to be dropped.
 	c.journal.close()
 
+	// From here the workers go on purpose. In p2p they are the coordinator's
+	// peers, so every replication and raft failure that follows is expected, and
+	// wings.machines loses the replicas a release would be recorded on; the next
+	// Start closes those leases itself when it finds their machines gone.
+	c.tearingDown.Store(true)
+	record := c.cfg.P2P == nil
+
 	// All at once: releasing a cloud machine can take most of a minute, and a
 	// whole fleet in sequence would make Stop a long, still-billing wait.
 	errs := make([]error, len(workers))
 	var releases sync.WaitGroup
 	for i, w := range workers {
 		releases.Go(func() {
-			errs[i] = c.releaseWorker(ctx, w)
+			errs[i] = c.releaseWorker(ctx, w, record)
 		})
 	}
 	releases.Wait()
