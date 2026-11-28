@@ -3,6 +3,7 @@ package wings
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -23,7 +24,9 @@ type Scaling struct {
 	JobsPerWorker int
 
 	// IdleTimeout is how long a worker must be idle before it is retired.
-	// Defaults to 60s. Weigh it against what a replacement costs to boot.
+	// Unset, it is how long the last launch took to bring a worker up (at
+	// least 10s, and 60s until a launch has been timed): idle longer than a
+	// replacement takes to boot costs more than booting one.
 	IdleTimeout time.Duration
 
 	// Interval is how often the policy is evaluated. Defaults to 2s.
@@ -72,9 +75,6 @@ func (s Scaling) withDefaults(concurrency int) Scaling {
 	}
 	if s.JobsPerWorker < 1 {
 		s.JobsPerWorker = max(concurrency, 1)
-	}
-	if s.IdleTimeout <= 0 {
-		s.IdleTimeout = 60 * time.Second
 	}
 	if s.Interval <= 0 {
 		s.Interval = 2 * time.Second
@@ -134,24 +134,123 @@ func (c *Cluster) scaleOnce() {
 			outstanding++
 		}
 	}
+	unserved := c.unservedLocked(now)
+	idleAfter := c.idleTimeoutLocked()
 	live, idle := 0, []*workerConn(nil)
 	for _, w := range c.workers {
 		if !w.available() {
 			continue
 		}
 		live++
-		if w.inflight == 0 && !w.idleSince.IsZero() && now.Sub(w.idleSince) >= s.IdleTimeout {
+		if w.inflight == 0 && !w.idleSince.IsZero() && now.Sub(w.idleSince) >= idleAfter {
 			idle = append(idle, w)
 		}
 	}
 	c.mu.Unlock()
 
+	// A new worker only gets what the live ones will not have started by the
+	// time it is up, so above the floor no more are added than that keeps busy.
+	fill := max((unserved+s.JobsPerWorker-1)/s.JobsPerWorker, s.Min-live)
 	switch want := s.want(outstanding); {
-	case want > live && !now.Before(c.scaleUpAt):
-		c.scaleUp(min(want-live, s.MaxStep), outstanding)
+	case want > live && fill > 0 && !now.Before(c.scaleUpAt):
+		c.scaleUp(min(want-live, fill, s.MaxStep), outstanding)
 	case want < live:
 		c.scaleDown(live-want, idle)
 	}
+}
+
+// Idle timeouts when [Scaling.IdleTimeout] is unset: before any launch has been
+// timed, and the least a timed boot is taken as.
+const (
+	defaultIdleTimeout = 60 * time.Second
+	minIdleTimeout     = 10 * time.Second
+)
+
+// idleTimeoutLocked is how long a worker may idle before it is retired. Call with
+// mu held.
+func (c *Cluster) idleTimeoutLocked() time.Duration {
+	if t := c.cfg.Scaling.IdleTimeout; t > 0 {
+		return t
+	}
+	if c.bootTime > 0 {
+		return max(c.bootTime, minIdleTimeout)
+	}
+	return defaultIdleTimeout
+}
+
+// unservedLocked is how many queued jobs the live workers' slots will not have
+// started by the time a worker launched now could be up, playing the slots
+// forward by each function's typical run time. A slot whose job has no known run
+// time is taken to stay busy. Until a launch has been timed, every queued job.
+// Call with mu held.
+func (c *Cluster) unservedLocked(now time.Time) int {
+	const never = time.Duration(math.MaxInt64)
+	boot := c.bootTime
+
+	slots := 0
+	for _, w := range c.workers {
+		if w.available() {
+			slots += max(1, c.slotsOf(w))
+		}
+	}
+	var free []time.Duration
+	var queued []*pendingJob
+	for _, p := range c.pending {
+		if !p.wantsSlot() {
+			continue
+		}
+		if p.worker == nil || !p.worker.available() || p.started.IsZero() {
+			queued = append(queued, p)
+			continue
+		}
+		left := never
+		if d, ok := c.runTime[p.job.Func]; ok {
+			left = max(d-now.Sub(p.started), 0)
+		}
+		free = append(free, left)
+	}
+	if boot <= 0 {
+		return len(queued)
+	}
+	for len(free) < slots {
+		free = append(free, 0)
+	}
+	if len(free) == 0 {
+		return len(queued)
+	}
+	slices.SortFunc(queued, func(a, b *pendingJob) int { return a.since.Compare(b.since) })
+
+	started := 0
+	for _, p := range queued {
+		i := 0
+		for j, t := range free {
+			if t < free[i] {
+				i = j
+			}
+		}
+		if free[i] >= boot {
+			break
+		}
+		started++
+		if d, ok := c.runTime[p.job.Func]; ok {
+			free[i] += d
+		} else {
+			free[i] = never
+		}
+	}
+	return len(queued) - started
+}
+
+// noteRunTimeLocked folds one job's run time into its function's typical one.
+// Call with mu held.
+func (c *Cluster) noteRunTimeLocked(fn string, ran time.Duration) {
+	if c.runTime == nil {
+		c.runTime = map[string]time.Duration{}
+	}
+	if old, ok := c.runTime[fn]; ok {
+		ran = old + (ran-old)/4
+	}
+	c.runTime[fn] = ran
 }
 
 func (c *Cluster) scaleUp(n, outstanding int) {

@@ -54,6 +54,11 @@ type Cluster struct {
 	// scaleFails short scale-ups in a row. Only the autoscale goroutine uses them.
 	scaleUpAt  time.Time
 	scaleFails int
+	// bootTime is how long the last launch took to bring a worker up, and
+	// runTime each function's typical run time; both feed the scaling policy.
+	// Under mu.
+	bootTime time.Duration
+	runTime  map[string]time.Duration
 	// tearingDown is set once Stop starts taking the workers away; the
 	// coordinator's p2p node logs quietly from then.
 	tearingDown atomic.Bool
@@ -632,6 +637,17 @@ func (c *Cluster) placeHeld() {
 
 // launch brings up n workers for the configured target.
 func (c *Cluster) launch(ctx context.Context, n int) ([]*workerConn, error) {
+	began := time.Now()
+	workers, err := c.launchOn(ctx, n)
+	if len(workers) > 0 {
+		c.mu.Lock()
+		c.bootTime = time.Since(began)
+		c.mu.Unlock()
+	}
+	return workers, err
+}
+
+func (c *Cluster) launchOn(ctx context.Context, n int) ([]*workerConn, error) {
 	if c.cfg.P2P != nil {
 		switch c.cfg.Target.kind {
 		case targetInProcess:
@@ -1222,8 +1238,12 @@ func (c *Cluster) forget(p *pendingJob) {
 	}
 	c.unblockLocked(p)
 	delete(c.pending, p.job.ID)
-	if c.sched != nil && !p.started.IsZero() {
-		c.sched.finished(p.job.Func, time.Since(p.started))
+	if !p.started.IsZero() {
+		ran := time.Since(p.started)
+		c.noteRunTimeLocked(p.job.Func, ran)
+		if c.sched != nil {
+			c.sched.finished(p.job.Func, ran)
+		}
 	}
 	// The job has settled for good — its result is recorded in the caller, and a
 	// replay never re-enters a returned call — so its history is dead, along with any

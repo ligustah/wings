@@ -2,6 +2,7 @@ package wings
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -536,3 +537,130 @@ func eventually(t *testing.T, limit time.Duration, cond func() bool) bool {
 	}
 	return cond()
 }
+
+// THE POINT: a new worker is only worth what the live slots will not have
+// started by the time it is up. Slots are played forward by each function's
+// run time; one whose job has no known run time stays busy.
+func TestUnservedIsWhatTheLiveSlotsLeaveForANewWorker(t *testing.T) {
+	now := time.Now()
+	w := &workerConn{id: "w"}
+	running := func(fn string, for_ time.Duration) *pendingJob {
+		return &pendingJob{job: jobEnvelope{Func: fn}, worker: w, started: now.Add(-for_), done: make(chan struct{})}
+	}
+	queued := func(fn string, n int) []*pendingJob {
+		var out []*pendingJob
+		for i := range n {
+			out = append(out, &pendingJob{job: jobEnvelope{Func: fn}, worker: w, since: now.Add(time.Duration(i)), done: make(chan struct{})})
+		}
+		return out
+	}
+	cases := []struct {
+		name string
+		boot time.Duration
+		jobs []*pendingJob
+		want int
+	}{
+		{"no boot timed yet", 0, append(queued("a", 3), running("a", 0)), 3},
+		{"slots free before the boot take one job each", 80 * time.Second,
+			append(queued("a", 4), running("a", 30*time.Second), running("a", 30*time.Second)), 2},
+		{"short jobs all start before the boot", 80 * time.Second, queued("b", 10), 0},
+		{"an unknown run time keeps its slot", 80 * time.Second,
+			append(queued("a", 4), running("x", 0), running("x", 0)), 4},
+		{"a free slot takes one job of unknown run time", 80 * time.Second,
+			append(queued("x", 3), running("a", 75*time.Second)), 1},
+	}
+	for _, tc := range cases {
+		c := &Cluster{
+			cfg:      Config{Concurrency: 2},
+			workers:  []*workerConn{w},
+			pending:  map[string]*pendingJob{},
+			bootTime: tc.boot,
+			runTime:  map[string]time.Duration{"a": 60 * time.Second, "b": 10 * time.Second},
+		}
+		for i, p := range tc.jobs {
+			c.pending[strconv.Itoa(i)] = p
+		}
+		if got := c.unservedLocked(now); got != tc.want {
+			t.Errorf("%s: unserved = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+// THE POINT: unset, the idle timeout is what a replacement costs to boot, so a
+// worker is kept idle no longer than booting another would take.
+func TestIdleTimeoutDefaultsToTheBootTime(t *testing.T) {
+	cases := []struct {
+		set, boot, want time.Duration
+	}{
+		{0, 0, defaultIdleTimeout},
+		{0, 90 * time.Second, 90 * time.Second},
+		{0, time.Second, minIdleTimeout},
+		{15 * time.Minute, 90 * time.Second, 15 * time.Minute},
+	}
+	for _, tc := range cases {
+		c := &Cluster{cfg: Config{Scaling: Scaling{IdleTimeout: tc.set}}, bootTime: tc.boot}
+		if got := c.idleTimeoutLocked(); got != tc.want {
+			t.Errorf("IdleTimeout %s, boot %s: idle timeout %s, want %s", tc.set, tc.boot, got, tc.want)
+		}
+	}
+}
+
+// THE POINT: a backlog the live workers clear before a new one could boot does
+// not scale the fleet up; the new worker would arrive to nothing.
+func TestShortBacklogDoesNotOutlastABoot(t *testing.T) {
+	c := start(t, Config{
+		Target:      InProcess(),
+		Concurrency: 1,
+		Scaling: Scaling{
+			Min:           1,
+			Max:           4,
+			JobsPerWorker: 1,
+			Interval:      20 * time.Millisecond,
+			IdleTimeout:   time.Hour,
+		},
+	})
+	if _, err := mapOn(t.Context(), c, slow, []time.Duration{20 * time.Millisecond}); err != nil {
+		t.Fatalf("Map: %v", err)
+	}
+	c.mu.Lock()
+	c.bootTime = time.Minute
+	c.mu.Unlock()
+
+	in := make([]time.Duration, 8)
+	for i := range in {
+		in[i] = 20 * time.Millisecond
+	}
+	if _, err := mapOn(t.Context(), c, slow, in); err != nil {
+		t.Fatalf("Map: %v", err)
+	}
+	// A scale-up decided during the burst lands a little later.
+	if eventually(t, 2*time.Second, func() bool { return c.Workers() > 1 }) {
+		t.Fatalf("scaled to %d workers for a backlog one worker clears in well under a boot", c.Workers())
+	}
+}
+
+// THE POINT: the floor is kept with no work at all: a lost worker is replaced
+// even though no queued job would go to its replacement.
+func TestALostWorkerIsReplacedWithNothingQueued(t *testing.T) {
+	c := start(t, Config{
+		Target:  InProcess(),
+		Scaling: Scaling{Min: 2, Max: 2, Interval: 50 * time.Millisecond},
+	})
+	if _, err := mapOn(t.Context(), c, slow, []time.Duration{time.Millisecond}); err != nil {
+		t.Fatalf("Map: %v", err)
+	}
+	c.mu.Lock()
+	victim := c.workers[0]
+	c.mu.Unlock()
+	victim.dead.Store(true)
+
+	if !eventually(t, 20*time.Second, func() bool {
+		c.mu.Lock()
+		gone := !slices.Contains(c.workers, victim)
+		c.mu.Unlock()
+		return gone && c.Workers() == 2
+	}) {
+		t.Fatalf("the floor of 2 was not restored; %d live", c.Workers())
+	}
+}
+
