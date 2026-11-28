@@ -118,6 +118,43 @@ type gcpProvisioner struct {
 	once      sync.Once
 	client    *compute.InstancesClient
 	clientErr error
+
+	// refusal is why this zone is passed over without being asked, until
+	// refusedUntil, or for good when that is zero.
+	mu           sync.Mutex
+	refusal      error
+	refusedUntil time.Time
+}
+
+// refusedFor is how long a zone out of quota or capacity is passed over, so a
+// fallback chain does not pay a doomed create in it on every scale-up.
+const refusedFor = 2 * time.Minute
+
+func (p *gcpProvisioner) refused(now time.Time) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.refusal == nil || !p.refusedUntil.IsZero() && now.After(p.refusedUntil) {
+		return nil
+	}
+	return p.refusal
+}
+
+func (p *gcpProvisioner) noteRefusal(err error, now time.Time) {
+	gerr, ok := errors.AsType[*googleapi.Error](err)
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case gerr.Code == http.StatusBadRequest && strings.Contains(gerr.Message, "machineType"):
+		p.refusal = fmt.Errorf("wings: not asked again: %s is not offered in %s: %w", p.cfg.MachineType, p.cfg.Zone, gerr)
+		p.refusedUntil = time.Time{}
+	case strings.Contains(gerr.Message, "QUOTA_EXCEEDED"), strings.Contains(gerr.Message, "RESOURCE_POOL_EXHAUSTED"),
+		gerr.Code == http.StatusForbidden && strings.Contains(gerr.Message, "Quota"):
+		p.refusedUntil = now.Add(refusedFor)
+		p.refusal = fmt.Errorf("wings: not asked again until %s: %w", p.refusedUntil.Format(time.TimeOnly), gerr)
+	}
 }
 
 // String names where this provisioner creates machines, e.g. "gcp europe-west1-b/c3d-highcpu-8".
@@ -140,6 +177,10 @@ func (p *gcpProvisioner) instances(ctx context.Context) (*compute.InstancesClien
 func (p *gcpProvisioner) Provision(ctx context.Context, leases []string) ([]wings.Machine, error) {
 	if p.cfg.Project == "" || p.cfg.Zone == "" {
 		return nil, fmt.Errorf("gcp: Config needs both Project and Zone")
+	}
+
+	if err := p.refused(time.Now()); err != nil {
+		return nil, err
 	}
 
 	signer, authorizedKey, err := ephemeralKey()
@@ -171,6 +212,9 @@ func (p *gcpProvisioner) Provision(ctx context.Context, leases []string) ([]wing
 			got = append(got, m)
 		case m != nil:
 			_ = m.Close(context.WithoutCancel(ctx))
+		}
+		if errs[i] != nil {
+			p.noteRefusal(errs[i], time.Now())
 		}
 	}
 	return got, errors.Join(errs...)
