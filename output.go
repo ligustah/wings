@@ -143,10 +143,36 @@ func ensureStream(ctx context.Context, client *dsclient.Client, name string) err
 	if ok {
 		return nil
 	}
-	if err := client.CreateStream(ctx, name, streamConfig()); err != nil {
+	if err := createStream(ctx, client, name); err != nil {
 		return fmt.Errorf("wings: create %s: %w", name, err)
 	}
 	return nil
+}
+
+// createStream creates name with the cluster's settings.
+func createStream(ctx context.Context, client *dsclient.Client, name string) error {
+	return retryUnanswered(ctx, func() error { return client.CreateStream(ctx, name, streamConfig()) })
+}
+
+// unansweredRetries bounds how often a change the controller did not answer in
+// time is sent again.
+const unansweredRetries = 5
+
+// retryUnanswered runs op again while it fails with DeadlineExceeded and ctx
+// is still live: a stalled controller may or may not have applied the change,
+// and sending the same declaration again is a no-op once it has.
+func retryUnanswered(ctx context.Context, op func() error) error {
+	var err error
+	for try := range unansweredRetries {
+		err = op()
+		if status.Code(err) != codes.DeadlineExceeded || ctx.Err() != nil {
+			return err
+		}
+		if !sleepCtx(ctx, reconnectBackoff(try+1)) {
+			return err
+		}
+	}
+	return err
 }
 
 // awaitStream waits for a stream that is still expected to arrive — the handle

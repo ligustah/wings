@@ -56,7 +56,7 @@ func ensureLogStream(ctx context.Context, client *dsclient.Client, name string) 
 	if logBudgetBytes > 0 {
 		cfg.RetentionBytes = logBudgetBytes
 	}
-	if err := client.CreateStream(ctx, name, cfg); err != nil {
+	if err := retryUnanswered(ctx, func() error { return client.CreateStream(ctx, name, cfg) }); err != nil {
 		return fmt.Errorf("wings: create %s: %w", name, err)
 	}
 	return nil

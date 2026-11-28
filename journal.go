@@ -102,7 +102,7 @@ func openJournal(ctx context.Context, client *dsclient.Client, log *slog.Logger,
 		return nil, fmt.Errorf("wings: check %s: %w", journalStream, err)
 	}
 	if !ok {
-		if err := client.CreateStream(ctx, journalStream, streamConfig()); err != nil {
+		if err := createStream(ctx, client, journalStream); err != nil {
 			return nil, fmt.Errorf("wings: create %s: %w", journalStream, err)
 		}
 	}

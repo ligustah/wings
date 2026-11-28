@@ -109,7 +109,7 @@ func (n *workerNode) declareStreams(ctx context.Context) error {
 		if ok {
 			continue
 		}
-		if err := n.client.CreateStream(ctx, name, streamConfig()); err != nil {
+		if err := createStream(ctx, n.client, name); err != nil {
 			return fmt.Errorf("wings: create stream %s: %w", name, err)
 		}
 	}
