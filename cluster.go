@@ -1070,10 +1070,9 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 
 // deliver hands one result to whoever is waiting for it. An unknown id (a
 // restart replaying old results) is ignored. So is a result from a moved-away
-// attempt, unless it is a finished answer whose outputs the coordinator reads
-// where they were written: then it is kept and the current attempt stopped.
+// attempt, unless it is a finished answer: then it is kept and the current
+// attempt stopped.
 func (c *Cluster) deliver(res resultEnvelope) {
-	shared, _ := c.sharedClient()
 	c.mu.Lock()
 	p, ok := c.pending[res.ID]
 	var ranOn *workerConn
@@ -1081,7 +1080,7 @@ func (c *Cluster) deliver(res resultEnvelope) {
 		ranOn = p.worker
 	}
 	if ok && res.Attempt != p.job.Attempt {
-		if !c.adoptableLocked(p, res, shared) {
+		if !c.adoptableLocked(p, res) {
 			c.mu.Unlock()
 			c.log.Info("wings: ignoring a result from an attempt that was moved away",
 				"job", res.ID, "attempt", res.Attempt, "current", p.job.Attempt)
@@ -1141,16 +1140,13 @@ func (c *Cluster) deliver(res resultEnvelope) {
 }
 
 // adoptableLocked reports whether res, from an attempt p has moved past, can
-// settle p in place of the current one: a finished answer from an attempt whose
-// streams are on shared storage, so nothing of it waits on a pull the move
-// stopped. Call with mu held.
-func (c *Cluster) adoptableLocked(p *pendingJob, res resultEnvelope, shared *dsclient.Client) bool {
-	if shared == nil || res.Attempt > p.job.Attempt || res.Error != "" || res.Yield != nil ||
-		p.incomplete || p.finished() {
+// settle p in place of the current one: a finished answer from an attempt this
+// coordinator sent, whose writes the pull has kept copying. Call with mu held.
+func (c *Cluster) adoptableLocked(p *pendingJob, res resultEnvelope) bool {
+	if res.Attempt > p.job.Attempt || res.Error != "" || res.Yield != nil || p.incomplete || p.finished() {
 		return false
 	}
-	w := p.ran[res.Attempt]
-	return w != nil && w.client == shared
+	return p.ran[res.Attempt] != nil
 }
 
 // unblockLocked takes back a job's report that it is waiting: it woke, or

@@ -36,11 +36,17 @@ func TestAMovedAttemptThatFinishesFirstIsKept(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		cfg  Config
+		// seen says the retry runs in this process, where its stop is observable.
+		seen bool
 	}{
-		{"local", Config{Workers: 2}},
-		{"p2p", Config{Workers: 2, P2P: &P2P{ReplicationFactor: 2}, Logger: quietP2PLogger()}},
+		{"inprocess", Config{Workers: 2}, true},
+		{"p2p", Config{Workers: 2, P2P: &P2P{ReplicationFactor: 2}, Logger: quietP2PLogger()}, true},
+		{"local", Config{Target: LocalProcess(), Workers: 2}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if !tc.seen && testing.Short() {
+				t.Skip("spawns child processes")
+			}
 			slowFirst.retryStopped.Store(0)
 			c := start(t, tc.cfg)
 			began := time.Now()
@@ -53,6 +59,9 @@ func TestAMovedAttemptThatFinishesFirstIsKept(t *testing.T) {
 			}
 			if took := time.Since(began); took > 20*time.Second {
 				t.Fatalf("took %s; the job waited on its retry", took)
+			}
+			if !tc.seen {
+				return
 			}
 			deadline := time.Now().Add(10 * time.Second)
 			for slowFirst.retryStopped.Load() == 0 {
