@@ -76,3 +76,39 @@ func TestResolveProviderUnknownName(t *testing.T) {
 		t.Error("want an error naming the unknown provider")
 	}
 }
+
+type flaggedProvider struct {
+	fakeProvider
+	project *string
+	spot    *bool
+}
+
+func (p flaggedProvider) Flags(fs *flag.FlagSet) {
+	fs.StringVar(p.project, "project", "", "")
+	fs.BoolVar(p.spot, "spot", true, "")
+}
+
+func TestProviderFlagsAcceptHyphenSpelling(t *testing.T) {
+	var project string
+	var spot bool
+	RegisterProvider(flaggedProvider{fakeProvider{name: "flagged"}, &project, &spot})
+	t.Cleanup(func() {
+		providerMu.Lock()
+		delete(providers, "flagged")
+		providerMu.Unlock()
+	})
+	for _, args := range [][]string{
+		{"-flagged.project=p1", "-flagged.spot=false"},
+		{"-flagged-project", "p1", "-flagged-spot=false"},
+	} {
+		project, spot = "", true
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		registerProviderFlags(fs)
+		if err := fs.Parse(args); err != nil {
+			t.Fatalf("parse %v: %v", args, err)
+		}
+		if project != "p1" || spot {
+			t.Errorf("parse %v: project=%q spot=%v, want p1 and false", args, project, spot)
+		}
+	}
+}

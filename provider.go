@@ -17,7 +17,8 @@ import (
 //	func init() { wings.RegisterProvider(&provider{}) }
 //
 // Each provider's flags are prefixed with its name (a "project" flag becomes
-// -gcp.project), so several can be linked in at once.
+// -gcp.project, also accepted as -gcp-project for shells such as PowerShell that
+// split an unquoted argument at the dot), so several can be linked in at once.
 type Provider interface {
 	// Name is how -provider selects this one. Lowercase, no dots.
 	Name() string
@@ -80,6 +81,7 @@ func lookupProvider(name string) (Provider, bool) {
 
 // registerProviderFlags exposes every provider's flags on fs, prefixed with its
 // name — all of them, since which provider is selected is itself a parsed flag.
+// Each is registered under both spellings, sharing one value.
 func registerProviderFlags(fs *flag.FlagSet) {
 	providerMu.RLock()
 	defer providerMu.RUnlock()
@@ -89,7 +91,9 @@ func registerProviderFlags(fs *flag.FlagSet) {
 		sub := flag.NewFlagSet(name, flag.ContinueOnError)
 		p.Flags(sub)
 		sub.VisitAll(func(f *flag.Flag) {
-			fs.Var(f.Value, name+"."+f.Name, f.Usage)
+			dotted := name + "." + f.Name
+			fs.Var(f.Value, dotted, f.Usage)
+			fs.Var(f.Value, name+"-"+f.Name, "same as -"+dotted)
 		})
 	}
 }
