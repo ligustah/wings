@@ -196,6 +196,9 @@ type workerConn struct {
 	// consumePushes is the same for a channel's consume stream, copied onto the
 	// worker that writes the channel. Guarded by Cluster.mu.
 	consumePushes map[string]context.CancelFunc
+	// blobPushes names the blobs, by hash, copied onto this worker because it
+	// asked for them. Guarded by Cluster.mu.
+	blobPushes map[string]bool
 
 	// ctx bounds every goroutine of this worker, so retiring one while the
 	// cluster runs on releases its resources without a goroutine still reading

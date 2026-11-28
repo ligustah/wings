@@ -71,8 +71,9 @@ type outputName struct {
 }
 
 func (o outputName) String() string {
-	if o.Prefix == chanvalPrefix || o.Prefix == chanconsPrefix {
-		// A channel stream is named by its id alone: no job, no attempt.
+	if o.Prefix == chanvalPrefix || o.Prefix == chanconsPrefix || o.Prefix == blobPrefix {
+		// A channel stream is named by its id alone, and a blob by its hash: no job,
+		// no attempt.
 		return o.Prefix + streamPart(o.Name)
 	}
 	return o.Prefix + streamPart(o.Job) + "." + strconv.Itoa(o.Attempt) + "." + streamPart(o.Name)
@@ -83,7 +84,7 @@ func (o outputName) in(prefix string) outputName { o.Prefix = prefix; return o }
 
 // parseOutput takes a stream name apart and reports whether it is one of ours.
 func parseOutput(stream string) (outputName, bool) {
-	for _, prefix := range []string{chanvalPrefix, chanconsPrefix} {
+	for _, prefix := range []string{chanvalPrefix, chanconsPrefix, blobPrefix} {
 		if rest, ok := strings.CutPrefix(stream, prefix); ok {
 			// Stable channel stream: the id alone, with no job or attempt, so the
 			// job/attempt filters (dropOutputsOf, per-job pulledLevel) skip it — it is
@@ -208,6 +209,9 @@ func (c *Cluster) startOutputMirror() error {
 			// same values, would be a mirror loop.
 			if o, ok := parseOutput(cand.Stream); ok && o.Prefix == chanconsPrefix && !c.wasDropped(cand.Stream) {
 				c.subscribeChannel(cand.Source, o.Name)
+			}
+			if sum, ok := strings.CutPrefix(cand.Stream, blobWantPrefix); ok {
+				c.pushBlob(cand.Source, sum)
 			}
 			return dsclient.MirrorTarget{}, dsclient.ErrSkipStream
 		},

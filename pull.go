@@ -351,7 +351,8 @@ func (c *Cluster) logStuckPull(w *workerConn) {
 func (c *Cluster) neverPulled(w *workerConn, name string, o outputName) bool {
 	return c.wasDropped(name) ||
 		(o.Prefix == chanvalPrefix && c.pushedTo(w, o.Name)) ||
-		(o.Prefix == chanconsPrefix && c.consumesPushedTo(w, o.Name))
+		(o.Prefix == chanconsPrefix && c.consumesPushedTo(w, o.Name)) ||
+		(o.Prefix == blobPrefix && c.pushedBlobTo(w, o.Name))
 }
 
 // committedThrough is the offset of a stream's last committed record, or -1 when
