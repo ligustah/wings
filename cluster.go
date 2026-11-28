@@ -659,7 +659,7 @@ func (c *Cluster) workerID(prefix string) string {
 // startGrace bounds how long Start keeps trying when no worker comes up at all,
 // and startRetry how long it waits between tries. Vars so tests can shorten them.
 var (
-	startGrace = 10 * time.Minute
+	startGrace = 5 * time.Minute
 	startRetry = 15 * time.Second
 )
 
