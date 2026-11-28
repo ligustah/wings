@@ -1069,17 +1069,36 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 }
 
 // deliver hands one result to whoever is waiting for it. An unknown id (a
-// restart replaying old results) and a result from a moved-away attempt are both
-// ignored: the latter's outputs are being deleted, so delivering it would hand
-// the caller handles to streams on their way out.
+// restart replaying old results) is ignored. So is a result from a moved-away
+// attempt, unless it is a finished answer whose outputs the coordinator reads
+// where they were written: then it is kept and the current attempt stopped.
 func (c *Cluster) deliver(res resultEnvelope) {
+	shared, _ := c.sharedClient()
 	c.mu.Lock()
 	p, ok := c.pending[res.ID]
+	var ranOn *workerConn
+	if ok {
+		ranOn = p.worker
+	}
 	if ok && res.Attempt != p.job.Attempt {
-		c.mu.Unlock()
-		c.log.Info("wings: ignoring a result from an attempt that was moved away",
-			"job", res.ID, "attempt", res.Attempt, "current", p.job.Attempt)
-		return
+		if !c.adoptableLocked(p, res, shared) {
+			c.mu.Unlock()
+			c.log.Info("wings: ignoring a result from an attempt that was moved away",
+				"job", res.ID, "attempt", res.Attempt, "current", p.job.Attempt)
+			return
+		}
+		stop, stopped := p.worker, p.job.Attempt
+		c.unblockLocked(p)
+		c.release(stop)
+		// The adopted attempt's slot was given back when it was moved away.
+		p.worker = nil
+		p.job.Attempt = res.Attempt
+		ranOn = p.ran[res.Attempt]
+		defer func() {
+			c.log.Info("wings: keeping the result of an attempt that was moved away; it finished first",
+				"job", res.ID, "attempt", res.Attempt, "stopping", stopped)
+			c.stopOn(stop, res.ID, stopped, fmt.Sprintf("attempt %d finished first", res.Attempt))
+		}()
 	}
 	if ok && res.Yield != nil {
 		c.yieldLocked(p, res.Yield)
@@ -1116,9 +1135,22 @@ func (c *Cluster) deliver(res resultEnvelope) {
 	}
 	c.journal.record(journalEntry{
 		Kind: journalCompleted, Job: res.ID, Func: p.job.Func,
-		Worker: workerID(p.worker), Attempt: p.job.Attempt, Err: res.Error,
+		Worker: workerID(ranOn), Attempt: p.job.Attempt, Err: res.Error,
 	}.from(p.origin))
 	p.settle(res)
+}
+
+// adoptableLocked reports whether res, from an attempt p has moved past, can
+// settle p in place of the current one: a finished answer from an attempt whose
+// streams are on shared storage, so nothing of it waits on a pull the move
+// stopped. Call with mu held.
+func (c *Cluster) adoptableLocked(p *pendingJob, res resultEnvelope, shared *dsclient.Client) bool {
+	if shared == nil || res.Attempt > p.job.Attempt || res.Error != "" || res.Yield != nil ||
+		p.incomplete || p.finished() {
+		return false
+	}
+	w := p.ran[res.Attempt]
+	return w != nil && w.client == shared
 }
 
 // unblockLocked takes back a job's report that it is waiting: it woke, or
