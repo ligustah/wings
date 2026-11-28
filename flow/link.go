@@ -48,6 +48,7 @@ func (r *runState) encoding(encode func() ([]byte, error)) ([]byte, error) {
 // handle's role, deciding which of the channel's streams this run's pumps follow.
 func (r *runState) attach(ctx context.Context, id string, capacity int, mode handleMode) (*chanState, error) {
 	if cs := r.channel(id); cs != nil {
+		cs.activate(r.linkContext(), r.store, id, mode)
 		return cs, nil
 	}
 	cs := newChanState(capacity)
@@ -58,6 +59,7 @@ func (r *runState) attach(ctx context.Context, id string, capacity int, mode han
 	}
 	if existing, ok := r.channels[id]; ok {
 		r.mu.Unlock()
+		existing.activate(r.linkContext(), r.store, id, mode)
 		return existing, nil
 	}
 	r.channels[id] = cs
@@ -114,30 +116,34 @@ func (cs *chanState) awaitPrefetchRoom(ctx context.Context) bool {
 }
 
 // activate makes a channel stream-backed: it remembers the channel's id and store
-// and starts the pumps that follow its streams, once. mode is this run's role —
-// reader, writer, or both — deciding which streams it follows: a reader follows
-// the value stream (values and closes), a writer follows the consume stream (the
-// reader's reports that free a bounded buffer), a channel used both ways both.
+// and starts the pumps that follow its streams. mode is the role of the handle
+// being attached — reader, writer, or both — deciding which streams it follows: a
+// reader follows the value stream (values and closes), a writer follows the
+// consume stream (the reader's reports that free a bounded buffer). Each pump
+// starts once; a later handle with another role starts the one it adds, since
+// the reader and writer of one channel can share this run's state in either
+// order.
 func (cs *chanState) activate(ctx context.Context, store Store, id string, mode handleMode) {
 	cs.mu.Lock()
-	if cs.started {
-		cs.mu.Unlock()
-		return
+	if cs.pumpCtx == nil {
+		cs.store = store
+		cs.id = id
+		// A per-channel context under the run's, so retire can stop one channel's
+		// pumps without ending the run's others.
+		cs.pumpCtx, cs.stop = context.WithCancel(ctx)
 	}
-	cs.started = true
-	cs.store = store
-	cs.id = id
-	// A per-channel context under the run's, so retire can stop one channel's pumps
-	// without ending the run's others.
-	pctx, cancel := context.WithCancel(ctx)
-	cs.stop = cancel
+	pctx := cs.pumpCtx
+	values := mode != modeWrite && !cs.valuesOn
+	consumes := mode != modeRead && !cs.consumesOn
+	cs.valuesOn = cs.valuesOn || values
+	cs.consumesOn = cs.consumesOn || consumes
 	cs.mu.Unlock()
 
-	if mode != modeWrite {
-		go cs.pumpValues(pctx, store, id)
+	if values {
+		go cs.pumpValues(pctx, cs.store, cs.id)
 	}
-	if mode != modeRead {
-		go cs.pumpConsumes(pctx, store, id)
+	if consumes {
+		go cs.pumpConsumes(pctx, cs.store, cs.id)
 	}
 }
 

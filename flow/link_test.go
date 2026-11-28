@@ -374,3 +374,30 @@ func TestFanOutIsOneChannelPerReceiver(t *testing.T) {
 		t.Fatalf("the two receivers summed %d and %d, want a total of 21", totals[0], totals[1])
 	}
 }
+
+// THE POINT: a channel's reader and writer can attach to one run's state in
+// either order; when the writer's handle attaches first, the reader that follows
+// still gets the value pump, and so the writer's values.
+func TestReaderStartedBeforeWriterGetsValues(t *testing.T) {
+	store := flow.NewMemStore()
+	for range 5 {
+		var got int
+		err := flow.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+			ar, aw := ctx.NewChannel[int]()
+			sum := ctx.Go(consumer, feed{Values: ar})
+			fa := ctx.Go(writerProducer, writeFeed{Values: aw})
+			if _, err := fa.Await(ctx); err != nil {
+				return err
+			}
+			var err error
+			got, err = sum.Await(ctx)
+			return err
+		}, flow.WithStore(store), flow.WithExecutor(sharedRuns{store}))
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if got != 60 {
+			t.Fatalf("the reader received a total of %d, want 60 (10+20+30)", got)
+		}
+	}
+}

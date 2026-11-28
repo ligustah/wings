@@ -578,10 +578,13 @@ type chanState struct {
 	// state is kept here. stop ends this channel's pumps on retire, ahead of the
 	// run-wide teardown, so a run creating channels in a loop does not hold a pump
 	// per channel for its whole life (see [chanState.retire]).
-	started bool
-	store   Store
-	id      string
-	stop    context.CancelFunc
+	// pumpCtx is the pumps' context, set on first activation; valuesOn and
+	// consumesOn say which pumps run, since a later handle may add a role.
+	pumpCtx              context.Context
+	valuesOn, consumesOn bool
+	store                Store
+	id                   string
+	stop                 context.CancelFunc
 	// announced is set once the reader has written its consume stream's link marker,
 	// so the announce is made once (see [chanState.announceReader]).
 	announced bool
