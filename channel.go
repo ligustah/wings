@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/ligustah/durable_streams/dsclient"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/ligustah/wings/flow"
 	"github.com/ligustah/wings/flow/protos"
@@ -531,7 +529,7 @@ const watchRetry = 200 * time.Millisecond
 // awaitChannelValue blocks until a value the evicted receiver can take has
 // arrived on its channel, or the channel closed — read node-locally on this
 // worker, so the coordinator never follows it. A stream not yet created or
-// placed, or not yet held here, is waited for. Any other error, a deleted stream
+// placed, or whose partition is not yet built, is waited for. Any other error, a deleted stream
 // among them, is returned, and the worker hands the eviction back to the
 // coordinator as an ordinary yield. w.Seq is how many values the receiver had
 // already taken, so a value beyond it wakes it.
@@ -562,8 +560,8 @@ func (n *workerNode) awaitChannelValue(ctx context.Context, w flow.Wait) error {
 			if expired {
 				continue
 			}
-			// This node holds no copy yet; the broker asks for a retry.
-			if status.Code(err) == codes.Unavailable {
+			// The partition's leader has no log yet: nothing has been written.
+			if errors.Is(err, dsclient.ErrPartitionNotBuiltYet) {
 				if err := pause(ctx, watchRetry); err != nil {
 					return err
 				}
