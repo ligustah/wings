@@ -134,6 +134,8 @@ type workerView struct {
 	IdleSince *time.Time `json:"idleSince,omitempty"`
 	// Stats is the worker's latest report of its own resource use.
 	Stats *workerStats `json:"stats,omitempty"`
+	// Advice is set when its concurrency looks too high for the work.
+	Advice *concurrencyAdvice `json:"advice,omitempty"`
 }
 
 func (c *Cluster) handleWorkers(w http.ResponseWriter, _ *http.Request) {
@@ -152,6 +154,10 @@ func (c *Cluster) handleWorkers(w http.ResponseWriter, _ *http.Request) {
 		if wk.stats != nil {
 			st := *wk.stats
 			v.Stats = &st
+		}
+		if wk.advice != nil {
+			a := *wk.advice
+			v.Advice = &a
 		}
 		if !wk.idleSince.IsZero() {
 			t := wk.idleSince

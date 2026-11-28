@@ -457,6 +457,7 @@ function renderOverview() {
     tile("Yielded", byState.yielded || 0, "off every worker by choice"),
     tile("Outstanding", pending.length, "jobs the coordinator holds"),
     cpuTile(live),
+    concurrencyTile(live),
   ].join("");
 
   const wrows = workers.length ? workers.map(w => {
@@ -623,6 +624,14 @@ function cpuTile(live) {
     used / cores < 0.3 ? "warn" : "");
 }
 
+// concurrencyTile warns when a worker's slots outnumber what its CPUs can run.
+function concurrencyTile(live) {
+  const adv = live.map(w => w.advice).filter(Boolean);
+  if (!adv.length) return "";
+  const a = adv.reduce((m, x) => x.suggested < m.suggested ? x : m);
+  return tile("Concurrency", "too high", `${a.slots} slots on ${a.cpus} cores keep them saturated · try -concurrency ${a.suggested}`, "warn");
+}
+
 // resourcesHTML is a worker's latest CPU, memory and goroutines, with its CPU
 // over the window as a sparkline.
 function resourcesHTML(w) {
@@ -632,7 +641,8 @@ function resourcesHTML(w) {
   return `<div class="res">
       <span>${num(s.cpu)} / ${s.cpus} cores</span>${spark(hist.map(r => r.cpu / Math.max(1, r.cpus)))}
     </div>
-    <div class="slottxt">${Math.round(s.heapMB)} MB heap · ${Math.round(s.mappedMB)} MB mapped · ${s.goroutines} goroutines${s.waiting ? ` · <span style="color:var(--warn)">${s.waiting} ready, no slot</span>` : ""}</div>`;
+    <div class="slottxt">${Math.round(s.heapMB)} MB heap · ${Math.round(s.mappedMB)} MB mapped · ${s.goroutines} goroutines${s.waiting ? ` · <span style="color:var(--warn)">${s.waiting} ready, no slot</span>` : ""}</div>${w.advice ? `
+    <div class="slottxt" style="color:var(--warn)">${w.advice.slots} slots saturate ${w.advice.cpus} cores · try -concurrency ${w.advice.suggested}</div>` : ""}`;
 }
 
 function spark(vals) {

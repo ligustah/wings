@@ -57,6 +57,8 @@ type Cluster struct {
 	// tearingDown is set once Stop starts taking the workers away; the
 	// coordinator's p2p node logs quietly from then.
 	tearingDown atomic.Bool
+	// advisedAt is when the concurrency advice was last logged. Guarded by mu.
+	advisedAt time.Time
 	// engine is the instance itself, for what only the engine can do: pull
 	// a worker's transactions. See pull.go. Nil in p2p mode, where the coordinator
 	// runs a clustered node instead and store-and-forward is unused.
@@ -222,6 +224,10 @@ type workerConn struct {
 	idleSince time.Time
 	// stats is the worker's latest report of its own resource use; nil until one.
 	stats *workerStats
+	// reports are its reports within adviceWindow, and advice what they say of
+	// its concurrency; nil while it looks right.
+	reports []workerStats
+	advice  *concurrencyAdvice
 
 	// dead is set by the worker's tail goroutine, which does not hold Cluster.mu.
 	dead atomic.Bool
