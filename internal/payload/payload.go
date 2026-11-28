@@ -49,25 +49,26 @@ func Info() (Meta, bool) {
 	return meta, true
 }
 
-// Get decompresses the embedded worker and returns its bytes.
-func Get() ([]byte, Meta, error) {
+// Get decompresses the embedded worker and returns its bytes and the gzip
+// stream they came from.
+func Get() (worker, gz []byte, m Meta, err error) {
 	mu.RLock()
-	gz, m := compressed, meta
+	gz, m = compressed, meta
 	mu.RUnlock()
 
 	if len(gz) == 0 {
-		return nil, Meta{}, ErrNoPayload
+		return nil, nil, Meta{}, ErrNoPayload
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(gz))
 	if err != nil {
-		return nil, m, fmt.Errorf("wings: decompress embedded worker: %w", err)
+		return nil, nil, m, fmt.Errorf("wings: decompress embedded worker: %w", err)
 	}
 	defer zr.Close()
 
-	worker, err := io.ReadAll(zr)
+	worker, err = io.ReadAll(zr)
 	if err != nil {
-		return nil, m, fmt.Errorf("wings: decompress embedded worker: %w", err)
+		return nil, nil, m, fmt.Errorf("wings: decompress embedded worker: %w", err)
 	}
 	m.Size = int64(len(worker))
-	return worker, m, nil
+	return worker, gz, m, nil
 }

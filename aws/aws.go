@@ -550,6 +550,12 @@ func (m *awsMachine) Start(ctx context.Context, cmd string, env map[string]strin
 	return m.ssh.Start(ctx, cmd, env, "/tmp/wings-worker.log")
 }
 
+var _ wings.Runner = (*awsMachine)(nil)
+
+func (m *awsMachine) Run(ctx context.Context, cmd string) (string, error) {
+	return m.ssh.Run(ctx, cmd)
+}
+
 func (m *awsMachine) Forward(ctx context.Context, remotePort int) (string, error) {
 	return m.ssh.Forward(ctx, remotePort)
 }

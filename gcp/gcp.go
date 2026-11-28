@@ -476,6 +476,12 @@ func (m *gcpMachine) Start(ctx context.Context, cmd string, env map[string]strin
 // preemptionURL blocks until the instance is flagged for preemption.
 const preemptionURL = "http://metadata.google.internal/computeMetadata/v1/instance/preempted?wait_for_change=true"
 
+var _ wings.Runner = (*gcpMachine)(nil)
+
+func (m *gcpMachine) Run(ctx context.Context, cmd string) (string, error) {
+	return m.ssh.Run(ctx, cmd)
+}
+
 func (m *gcpMachine) Forward(ctx context.Context, remotePort int) (string, error) {
 	return m.ssh.Forward(ctx, remotePort)
 }

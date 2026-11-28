@@ -49,6 +49,17 @@ type Machine interface {
 	Close(ctx context.Context) error
 }
 
+// Runner is a [Machine] that can run a shell command and return its output.
+// Optional: with it, wings skips uploading a worker the machine already has and
+// sends a missing one gzip-compressed, which needs sha256sum and gunzip there.
+type Runner interface {
+	Machine
+
+	// Run executes cmd through the machine's shell, waits for it, and returns
+	// its combined output. A non-zero exit is an error.
+	Run(ctx context.Context, cmd string) (string, error)
+}
+
 // PreemptionURLEnv names an environment variable a [Machine] may set in
 // [Machine.Start]: a URL that answers "TRUE" once the cloud is reclaiming the
 // machine. A worker polls it and, on notice, moves its jobs and stops taking new

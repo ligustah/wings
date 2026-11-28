@@ -2,13 +2,18 @@ package wings
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -266,15 +271,8 @@ func (c *Cluster) workerIDFor(ctx context.Context, lease string) (string, error)
 func (c *Cluster) deploy(ctx context.Context, m Machine, image *workerImage, id string) (*workerConn, error) {
 	remoteBin := path.Join(remoteWorkDir, "worker")
 
-	c.log.Info("wings: uploading worker", "machine", m.ID(), "bytes", image.size)
-	src, err := image.open()
-	if err != nil {
+	if err := installWorker(ctx, m, image, remoteBin, c.log); err != nil {
 		return nil, err
-	}
-	err = m.Upload(ctx, src, image.size, remoteBin)
-	src.Close()
-	if err != nil {
-		return nil, fmt.Errorf("wings: upload to %s: %w", m.ID(), err)
 	}
 
 	if c.cfg.P2P != nil {
@@ -444,6 +442,9 @@ type workerImage struct {
 	blob []byte // embedded
 	path string // cross-compiled
 	size int64
+
+	gz     []byte
+	sha256 string
 }
 
 // open returns a fresh reader over the image, safe to call concurrently for the
@@ -462,10 +463,11 @@ func (w *workerImage) open() (io.ReadCloser, error) {
 // workerImage produces the worker to deploy: the embedded one from `wings build`,
 // or a cross-compiled fallback that needs a Go toolchain and the module source.
 func (c *Cluster) workerImage(ctx context.Context) (*workerImage, error) {
-	blob, meta, err := payload.Get()
+	blob, gz, meta, err := payload.Get()
 	if err == nil {
 		c.log.Info("wings: using embedded worker", "platform", meta.Platform(), "bytes", meta.Size)
-		return &workerImage{blob: blob, size: int64(len(blob))}, nil
+		sum := sha256.Sum256(blob)
+		return &workerImage{blob: blob, size: int64(len(blob)), gz: gz, sha256: hex.EncodeToString(sum[:])}, nil
 	}
 	if !errors.Is(err, payload.ErrNoPayload) {
 		return nil, err
@@ -477,11 +479,75 @@ func (c *Cluster) workerImage(ctx context.Context) (*workerImage, error) {
 	if err != nil {
 		return nil, err
 	}
-	fi, err := os.Stat(bin)
+	raw, err := os.ReadFile(bin)
 	if err != nil {
-		return nil, fmt.Errorf("wings: stat cross-compiled worker: %w", err)
+		return nil, fmt.Errorf("wings: read cross-compiled worker: %w", err)
 	}
-	return &workerImage{path: bin, size: fi.Size()}, nil
+	var packed bytes.Buffer
+	zw := gzip.NewWriter(&packed)
+	if _, err := zw.Write(raw); err != nil {
+		return nil, fmt.Errorf("wings: compress cross-compiled worker: %w", err)
+	}
+	if err := zw.Close(); err != nil {
+		return nil, fmt.Errorf("wings: compress cross-compiled worker: %w", err)
+	}
+	sum := sha256.Sum256(raw)
+	return &workerImage{path: bin, size: int64(len(raw)), gz: packed.Bytes(), sha256: hex.EncodeToString(sum[:])}, nil
+}
+
+// installWorker puts the image at remoteBin. A [Runner] machine that already
+// has it is left alone, and otherwise gets it compressed; any other machine,
+// or a Runner whose unpack fails, gets the raw bytes.
+func installWorker(ctx context.Context, m Machine, image *workerImage, remoteBin string, log *slog.Logger) error {
+	r, ok := m.(Runner)
+	if !ok || image.gz == nil {
+		return uploadRaw(ctx, m, image, remoteBin, log)
+	}
+	if out, err := r.Run(ctx, "sha256sum "+shellQuote(remoteBin)+" 2>/dev/null"); err == nil && firstField(out) == image.sha256 {
+		log.Info("wings: worker already on machine", "machine", m.ID())
+		return nil
+	}
+
+	log.Info("wings: uploading compressed worker", "machine", m.ID(), "bytes", len(image.gz))
+	gzPath := remoteBin + ".gz"
+	if err := m.Upload(ctx, bytes.NewReader(image.gz), int64(len(image.gz)), gzPath); err != nil {
+		return fmt.Errorf("wings: upload to %s: %w", m.ID(), err)
+	}
+	unpack := fmt.Sprintf("gunzip -f %s && chmod 755 %s && sha256sum %s",
+		shellQuote(gzPath), shellQuote(remoteBin), shellQuote(remoteBin))
+	out, err := r.Run(ctx, unpack)
+	if err == nil && firstField(out) == image.sha256 {
+		return nil
+	}
+	if err == nil {
+		err = fmt.Errorf("unpacked worker hashes to %q, want %s", firstField(out), image.sha256)
+	}
+	log.Warn("wings: compressed upload failed; sending the worker uncompressed", "machine", m.ID(), "err", err)
+	return uploadRaw(ctx, m, image, remoteBin, log)
+}
+
+func uploadRaw(ctx context.Context, m Machine, image *workerImage, remoteBin string, log *slog.Logger) error {
+	log.Info("wings: uploading worker", "machine", m.ID(), "bytes", image.size)
+	src, err := image.open()
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	if err := m.Upload(ctx, src, image.size, remoteBin); err != nil {
+		return fmt.Errorf("wings: upload to %s: %w", m.ID(), err)
+	}
+	return nil
+}
+
+func firstField(s string) string {
+	if f := strings.Fields(s); len(f) > 0 {
+		return f[0]
+	}
+	return ""
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (c *Cluster) buildDir() string {
