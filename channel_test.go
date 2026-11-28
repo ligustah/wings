@@ -1,6 +1,7 @@
 package wings
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -47,6 +48,81 @@ var counts = flow.Define(func(ctx flow.Context, in writeFeed) (int, error) {
 	}
 	return in.Count, in.Values.Close(ctx)
 }, flow.WithName("test.counts"))
+
+// spreadFeed hands a producer the send sides of several channels.
+type spreadFeed struct {
+	Outs  []flow.Writer[int] `json:"outs"`
+	Count int                `json:"count"`
+}
+
+// spreads sends 1..Count across its channels, each to whichever can take it
+// first, then closes them all.
+var spreads = flow.Define(func(ctx flow.Context, in spreadFeed) (int, error) {
+	for v := 1; v <= in.Count; v++ {
+		sel := ctx.Select()
+		for _, w := range in.Outs {
+			sel.Send(w, v, func(err error) error { return err })
+		}
+		if err := sel.Do(ctx); err != nil {
+			return 0, err
+		}
+	}
+	for _, w := range in.Outs {
+		if err := w.Close(ctx); err != nil {
+			return 0, err
+		}
+	}
+	return in.Count, nil
+}, flow.WithName("test.spreads"))
+
+// THE POINT: a sender on a worker, selecting over bounded channels read on
+// another machine, sees the reader's consume reports and keeps sending. A select
+// stays loaded, so without them it would wait forever once each channel held one.
+func TestABoundedSelectingSenderOnAWorkerSeesRemoteConsumes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	c := start(t, Config{Target: LocalProcess(), Workers: 1})
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+
+	const n = 20
+	got := 0
+	err := c.Run(ctx, flow.NewName(), func(ctx flow.Context) error {
+		r0, w0 := ctx.NewChannel[int](flow.WithCapacity(1))
+		r1, w1 := ctx.NewChannel[int](flow.WithCapacity(1))
+		fut := ctx.Go(spreads, spreadFeed{Outs: []flow.Writer[int]{w0, w1}, Count: n})
+		open := []flow.Reader[int]{r0, r1}
+		for len(open) > 0 {
+			sel := ctx.Select()
+			shut := -1
+			for i, r := range open {
+				sel.Recv(r, func(v int, more bool, err error) error {
+					if more {
+						got += v
+					} else {
+						shut = i
+					}
+					return err
+				})
+			}
+			if err := sel.Do(ctx); err != nil {
+				return err
+			}
+			if shut >= 0 {
+				open = append(open[:shut], open[shut+1:]...)
+			}
+		}
+		_, err := fut.Await(ctx)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := n * (n + 1) / 2; got != want {
+		t.Fatalf("the workflow summed %d, want %d", got, want)
+	}
+}
 
 // THE POINT: a bounded channel whose sender is the coordinator — the channel's
 // host — frees its buffer as the reader consumes, so the sender keeps going well
@@ -176,14 +252,14 @@ func foldingSizes(c *Cluster) (folded, folding int) {
 	return len(r.folded), len(r.folding)
 }
 
-// pushesTotal is how many channel pushes are set up across every worker, under
+// pushesTotal is how many channel pushes, values and consumes, are set up across every worker, under
 // Cluster.mu.
 func pushesTotal(c *Cluster) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := 0
 	for _, w := range c.workers {
-		n += len(w.pushes)
+		n += len(w.pushes) + len(w.consumePushes)
 	}
 	return n
 }

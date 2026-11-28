@@ -63,9 +63,15 @@ func (c *Cluster) pull(w *workerConn) {
 				},
 				// One incarnation per writer: a moved job is a new attempt under a
 				// new id, so no writer is superseded under the same name.
-				Epoch:   func(string) (uint16, error) { return 1, nil },
-				Only:    c.pullWanted,
-				Stream:  c.pulledStream,
+				Epoch: func(string) (uint16, error) { return 1, nil },
+				Only:  c.pullWanted,
+				Stream: func(log string) (string, bool) {
+					name, ok := c.pulledStream(log)
+					if o, isOut := parseOutput(name); ok && isOut && o.Prefix == chanvalPrefix {
+						c.subscribeConsumes(w.id, o.Name)
+					}
+					return name, ok
+				},
 				Options: c.pulledOptions,
 			})
 		}()
@@ -340,9 +346,12 @@ func (c *Cluster) logStuckPull(w *workerConn) {
 // neverPulled reports a worker stream the pull will never bring level, so its
 // offsets are no measure of the pull's progress: a retired channel's (the pull
 // declines a dropped name), or a channel's value stream pushed to the worker as
-// a reader (the pull declines the push).
+// a reader or its consume stream pushed to the worker as the writer (the pull
+// declines a push).
 func (c *Cluster) neverPulled(w *workerConn, name string, o outputName) bool {
-	return c.wasDropped(name) || (o.Prefix == chanvalPrefix && c.pushedTo(w, o.Name))
+	return c.wasDropped(name) ||
+		(o.Prefix == chanvalPrefix && c.pushedTo(w, o.Name)) ||
+		(o.Prefix == chanconsPrefix && c.consumesPushedTo(w, o.Name))
 }
 
 // committedThrough is the offset of a stream's last committed record, or -1 when

@@ -75,6 +75,19 @@ func (c *Cluster) pushedTo(w *workerConn, idMangled string) bool {
 	return w.pushes[idMangled] != nil
 }
 
+// consumesPushedTo is pushedTo for a channel's consume stream.
+func (c *Cluster) consumesPushedTo(w *workerConn, idMangled string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return w.consumePushes[idMangled] != nil
+}
+
+// pushConsumeGroup names the mirror that pushes a channel's consume stream to the
+// worker that writes the channel.
+func pushConsumeGroup(workerID, id string) string {
+	return pushPrefix + workerID + ".consumes." + streamPart(id)
+}
+
 // --- relay, on the coordinator ---
 
 // relayChannel is the relay's counts for one channel — how many values have
@@ -507,6 +520,10 @@ func (c *Cluster) dropChannelData(key string) {
 			cancel()
 			delete(w.pushes, suffix)
 		}
+		if cancel := w.consumePushes[suffix]; cancel != nil {
+			cancel()
+			delete(w.consumePushes, suffix)
+		}
 	}
 	c.mu.Unlock()
 	r := c.relay
@@ -634,6 +651,51 @@ func (c *Cluster) subscribeChannel(workerID, id string) {
 	})
 }
 
+// subscribeConsumes starts pushing a channel's consume stream onto a worker that
+// writes it, once, so a bounded writer there learns what readers on other
+// workers took. Called by the pull as it brings home the worker's first value
+// on the channel, which only the writer appends.
+func (c *Cluster) subscribeConsumes(workerID, id string) {
+	shared, err := c.sharedClient()
+	if err != nil {
+		return
+	}
+	part := streamPart(id)
+	c.mu.Lock()
+	var w *workerConn
+	for _, cand := range c.workers {
+		if cand.id == workerID {
+			w = cand
+		}
+	}
+	if w == nil || w.client == shared || w.consumePushes[part] != nil || c.closed {
+		c.mu.Unlock()
+		return
+	}
+	if w.consumePushes == nil {
+		w.consumePushes = map[string]context.CancelFunc{}
+	}
+	pctx, pcancel := context.WithCancel(w.ctx)
+	w.consumePushes[part] = pcancel
+	c.mu.Unlock()
+
+	consumes := chanconsPrefix + part
+	w.wg.Go(func() {
+		if err := ensureStream(pctx, shared, consumes); err != nil {
+			return
+		}
+		err := w.client.RunMirror(pctx, pushConsumeGroup(w.id, id), dsclient.MirrorSpec{
+			From:   shared,
+			Source: consumes,
+			Dest:   consumes,
+			Create: true,
+			Batch:  recordBatch,
+		})
+		if err != nil && pctx.Err() == nil && !errors.Is(err, context.Canceled) {
+			c.log.Warn("wings: stopped pushing a channel's consume reports to its writer", "worker", w.id, "channel", id, "err", err)
+		}
+	})
+}
 
 // threadOrMain is the id of the thread running on ctx, falling back to the main
 // thread when ctx is not inside a run body — so a channel write always routes to
@@ -644,7 +706,6 @@ func threadOrMain(ctx context.Context) string {
 	}
 	return flow.MainThread
 }
-
 
 func pause(ctx context.Context, d time.Duration) error {
 	select {

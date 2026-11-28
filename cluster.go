@@ -193,6 +193,9 @@ type workerConn struct {
 	// life. Keyed by the suffix, not the raw id, so the two push callers dedupe and
 	// dropChannelData can find it. Guarded by Cluster.mu.
 	pushes map[string]context.CancelFunc
+	// consumePushes is the same for a channel's consume stream, copied onto the
+	// worker that writes the channel. Guarded by Cluster.mu.
+	consumePushes map[string]context.CancelFunc
 
 	// ctx bounds every goroutine of this worker, so retiring one while the
 	// cluster runs on releases its resources without a goroutine still reading
