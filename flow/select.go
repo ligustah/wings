@@ -183,16 +183,18 @@ func (s *Selector) waitReady(ctx Context, t *threadState) (int, error) {
 	parked := false
 	resume := noResume
 	for {
-		for i, c := range s.cases {
-			if c.ready() {
-				return i, resume(ctx)
-			}
-		}
-
+		// The wait channels before the readiness checks: a change landing between
+		// the two then closes a channel already in hand, rather than one replaced
+		// before it was taken.
 		cases := make([]reflect.SelectCase, 0, len(s.cases)+1)
 		for _, c := range s.cases {
 			if ch := c.waitCh(); ch.IsValid() {
 				cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: ch})
+			}
+		}
+		for i, c := range s.cases {
+			if c.ready() {
+				return i, resume(ctx)
 			}
 		}
 		done := len(cases)
