@@ -253,8 +253,8 @@ github.com/ligustah/commitlog/compress v0.1.0 h1:FsoTkPSLmBVcxw8YGYmlYIslU6I3lIK
 github.com/ligustah/commitlog/compress v0.1.0/go.mod h1:xn0HE0vbEuSfivJJZfs5+e9HpdH+oKD5S5YlyTn5JF0=
 github.com/ligustah/durable_streams v0.175.0 h1:lOsOKXeNmDyea+XRXxJi5hRvkqSCdHoeLqlUjHA3DOI=
 github.com/ligustah/durable_streams v0.175.0/go.mod h1:Ir53//QaUVZhM+3g4fJfdMfZ5noeeCfbF03sRtTd8O4=
-github.com/ligustah/durable_streams/broker v0.290.1 h1:itDrDefPqtXHGk4FRMY25Ml/8/+bR3yk8vrb5T1ssRY=
-github.com/ligustah/durable_streams/broker v0.290.1/go.mod h1:8cAVO90BomTIjBz3cZN8GvAUtfZIC8oqi+iGkPelvtc=
+github.com/ligustah/durable_streams/broker v0.291.0 h1:4LzYTOocdBZWdeD26qgnT9+u4Cj/4wcFmPQII9VNSPE=
+github.com/ligustah/durable_streams/broker v0.291.0/go.mod h1:8cAVO90BomTIjBz3cZN8GvAUtfZIC8oqi+iGkPelvtc=
 github.com/ligustah/durable_streams/broker/client v0.74.0 h1:cfXZSoyXBRfrgPB2uhESD3uJPjxbOzcqat93rfqvb+I=
 github.com/ligustah/durable_streams/broker/client v0.74.0/go.mod h1:9Rij9otR9t5xDhaXt+linCCyUYlNWB6LciePOZVwCu0=
 github.com/ligustah/durable_streams/broker/protos v0.54.0 h1:kotjwg9Tai2XIovscCbrnfXCqtI1WFlk4IDjOv4GQ9I=

@@ -15,7 +15,7 @@ require (
 	github.com/ligustah/commitlog/blockv3 v0.1.0
 	github.com/ligustah/commitlog/compress v0.1.0
 	github.com/ligustah/durable_streams v0.175.0
-	github.com/ligustah/durable_streams/broker v0.290.1
+	github.com/ligustah/durable_streams/broker v0.291.0
 	github.com/ligustah/durable_streams/broker/client v0.74.0
 	github.com/ligustah/durable_streams/broker/protos v0.54.0
 	github.com/ligustah/durable_streams/dsclient v0.60.0
