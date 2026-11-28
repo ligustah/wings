@@ -8,6 +8,8 @@ import (
 	"net/http/pprof"
 	"runtime"
 	"time"
+
+	"github.com/ligustah/wings/flow"
 )
 
 // statsInterval is how often the inspection server logs runtime stats.
@@ -93,6 +95,8 @@ type statusView struct {
 	Outstanding int    `json:"outstanding"`
 	MinWorkers  int    `json:"minWorkers"`
 	MaxWorkers  int    `json:"maxWorkers"`
+	// Concurrency is the configured slots per worker; 0 lets each worker decide.
+	Concurrency int `json:"concurrency"`
 }
 
 func (c *Cluster) handleStatus(w http.ResponseWriter, _ *http.Request) {
@@ -110,6 +114,7 @@ func (c *Cluster) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		Outstanding: len(c.pending),
 		MinWorkers:  c.cfg.Scaling.Min,
 		MaxWorkers:  c.cfg.Scaling.Max,
+		Concurrency: c.cfg.Concurrency,
 	}
 	c.mu.Unlock()
 	writeJSON(w, out)
@@ -150,16 +155,23 @@ func (c *Cluster) handleWorkers(w http.ResponseWriter, _ *http.Request) {
 }
 
 type pendingView struct {
-	ID      string    `json:"id"`
-	Func    string    `json:"fn,omitempty"`
-	Run     string    `json:"run,omitempty"`
-	Thread  string    `json:"thread,omitempty"`
-	Attempt int       `json:"attempt"`
-	Worker  string    `json:"worker,omitempty"`
-	Blocked bool      `json:"blocked"`
-	Placed  bool      `json:"placed"`
-	Yielded bool      `json:"yielded"`
+	ID      string `json:"id"`
+	Func    string `json:"fn,omitempty"`
+	Run     string `json:"run,omitempty"`
+	Thread  string `json:"thread,omitempty"`
+	Attempt int    `json:"attempt"`
+	Worker  string `json:"worker,omitempty"`
+	Blocked bool   `json:"blocked"`
+	Placed  bool   `json:"placed"`
+	Yielded bool   `json:"yielded"`
+	// State is one of queued, requeued, dispatched, running, blocked, evicted
+	// or yielded.
+	State   string    `json:"state"`
 	Since   time.Time `json:"since"`
+	Started time.Time `json:"started,omitzero"`
+	Beat    time.Time `json:"beat,omitzero"`
+	// Progress is the latest checkpoint the job heartbeated, formatted for display.
+	Progress string `json:"progress,omitempty"`
 }
 
 func (c *Cluster) handlePending(w http.ResponseWriter, _ *http.Request) {
@@ -167,15 +179,19 @@ func (c *Cluster) handlePending(w http.ResponseWriter, _ *http.Request) {
 	out := make([]pendingView, 0, len(c.pending))
 	for _, p := range c.pending {
 		v := pendingView{
-			ID:      p.job.ID,
-			Func:    p.job.Func,
-			Run:     p.job.Run,
-			Thread:  p.job.Thread,
-			Attempt: p.job.Attempt,
-			Blocked: p.blocked,
-			Placed:  p.placed,
-			Yielded: p.yield != nil,
-			Since:   p.since,
+			ID:       p.job.ID,
+			Func:     p.job.Func,
+			Run:      p.job.Run,
+			Thread:   p.job.Thread,
+			Attempt:  p.job.Attempt,
+			Blocked:  p.blocked,
+			Placed:   p.placed,
+			Yielded:  p.yield != nil,
+			State:    p.state(),
+			Since:    p.since,
+			Started:  p.started,
+			Beat:     p.beat,
+			Progress: flow.FormatProgress(p.checkpoint),
 		}
 		if p.worker != nil {
 			v.Worker = p.worker.id
@@ -184,6 +200,26 @@ func (c *Cluster) handlePending(w http.ResponseWriter, _ *http.Request) {
 	}
 	c.mu.Unlock()
 	writeJSON(w, out)
+}
+
+// state names where a job stands, for the UI. Call with Cluster.mu.
+func (p *pendingJob) state() string {
+	switch {
+	case p.yield != nil:
+		return "yielded"
+	case p.worker == nil && p.placed:
+		return "requeued"
+	case p.worker == nil:
+		return "queued"
+	case p.started.IsZero():
+		return "dispatched"
+	case p.blocked && p.evicted:
+		return "evicted"
+	case p.blocked:
+		return "blocked"
+	default:
+		return "running"
+	}
 }
 
 // workerKind names how a worker runs, for the UI.

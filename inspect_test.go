@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ligustah/wings/flow"
 )
@@ -250,5 +251,28 @@ func TestInspectModeServesStoppedRun(t *testing.T) {
 	}
 	if !completed {
 		t.Fatalf("post-mortem did not recover a completed main thread: %+v", detail.Threads)
+	}
+}
+
+func TestPendingJobState(t *testing.T) {
+	w := &workerConn{id: "w"}
+	now := time.Now()
+	cases := []struct {
+		name string
+		p    pendingJob
+		want string
+	}{
+		{"never placed", pendingJob{}, "queued"},
+		{"taken back off a worker", pendingJob{placed: true}, "requeued"},
+		{"on a worker, not begun", pendingJob{worker: w, placed: true}, "dispatched"},
+		{"begun", pendingJob{worker: w, placed: true, started: now}, "running"},
+		{"waiting", pendingJob{worker: w, placed: true, started: now, blocked: true}, "blocked"},
+		{"waiting, unloaded", pendingJob{worker: w, placed: true, started: now, blocked: true, evicted: true}, "evicted"},
+		{"off every worker by choice", pendingJob{worker: w, placed: true, started: now, yield: &yieldEnvelope{}}, "yielded"},
+	}
+	for _, c := range cases {
+		if got := c.p.state(); got != c.want {
+			t.Errorf("%s: state %q, want %q", c.name, got, c.want)
+		}
 	}
 }

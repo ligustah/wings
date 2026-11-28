@@ -103,6 +103,10 @@ type ThreadInfo struct {
 	Fn       string `json:"fn,omitempty"`
 	Status   string `json:"status"`
 	Attempts uint64 `json:"attempts"`
+	// Start is when the thread's history begins and Last its latest recorded
+	// event: when it ended, for a thread that has.
+	Start time.Time `json:"start,omitzero"`
+	Last  time.Time `json:"last,omitzero"`
 }
 
 // EventPage is a window of a thread's decoded events, with a cursor to the next.
@@ -127,6 +131,9 @@ func InspectThread(ctx context.Context, store Store, run, thread string) (Thread
 	if err != nil {
 		return ThreadInfo{}, err
 	}
+	if len(head) > 0 {
+		info.Start = head[0].GetTimestamp().AsTime()
+	}
 	for _, ev := range head {
 		if start := ev.GetRunStart(); start != nil && start.GetFunction() != "" {
 			info.Fn = start.GetFunction()
@@ -138,6 +145,9 @@ func InspectThread(ctx context.Context, store Store, run, thread string) (Thread
 		return ThreadInfo{}, err
 	}
 	info.Status = statusFromEvents(tail)
+	if len(tail) > 0 {
+		info.Last = tail[len(tail)-1].GetTimestamp().AsTime()
+	}
 	for _, ev := range tail {
 		if a := ev.GetAttempt(); a > info.Attempts {
 			info.Attempts = a
@@ -408,6 +418,15 @@ const valueCap = 2048
 // formatValue renders a recorded value for display: printable UTF-8 as text,
 // anything else as hex, each truncated near valueCap bytes with a "… (+N bytes)"
 // marker.
+// FormatProgress renders a checkpoint [Context.Heartbeat] recorded, for display
+// the way [EventView] renders a recorded value.
+func FormatProgress(b []byte) string {
+	if len(b) >= 2 && b[0] == 0xFF { // the record's raw framing: marker, encoding, payload
+		return formatValue(b[2:])
+	}
+	return formatValue(b)
+}
+
 func formatValue(b []byte) string {
 	if len(b) == 0 {
 		return ""

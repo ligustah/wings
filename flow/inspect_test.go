@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ligustah/durable_streams/dswire"
 	"github.com/ligustah/wings/flow/protos"
 )
 
@@ -284,4 +285,20 @@ func hasEvent(t *ThreadView, kind string) bool {
 		}
 	}
 	return false
+}
+
+func TestFormatProgressShowsHeartbeatPayload(t *testing.T) {
+	type beat struct {
+		Step int `json:"step"`
+	}
+	b, err := dswire.EncodeRecord(dswire.ReflectCodec[beat]{New: allocator[beat]()}, beat{Step: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := FormatProgress(b); got != `{"step":7}` {
+		t.Fatalf("FormatProgress = %q, want the beat as JSON", got)
+	}
+	if got := FormatProgress(nil); got != "" {
+		t.Fatalf("FormatProgress(nil) = %q, want empty", got)
+	}
 }

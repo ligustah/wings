@@ -12,6 +12,7 @@
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; background: var(--bg); color: var(--fg);
     font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; }
   header { display: flex; align-items: center; gap: 16px; padding: 10px 16px;
@@ -69,7 +70,7 @@
   .tree > li { padding-top: 0; }
   .tree > li::before, .tree > li::after { display: none; }
 
-  .box { border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+  .box { color: var(--fg); font: inherit; border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
     padding: 7px 11px; min-width: 130px; cursor: pointer; text-align: left;
     border-top: 3px solid var(--border); transition: border-color .1s, background .1s; }
   .box:hover { background: #1c2330; }
@@ -189,11 +190,79 @@
     font-size: 11.5px; color: var(--muted); background: var(--bg); border: 1px solid var(--border);
     border-radius: 5px; padding: 6px 8px; max-height: 14em; overflow: auto; }
   .insp .close { float: right; color: var(--muted); cursor: pointer; background: none; border: 0; font-size: 15px; }
+
+  /* Tabs in the header. */
+  .tabs { display: flex; gap: 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .tabs button { background: var(--bg); color: var(--muted); border: 0; padding: 4px 14px;
+    font: inherit; font-size: 13px; cursor: pointer; }
+  .tabs button + button { border-left: 1px solid var(--border); }
+  .tabs button.on { background: #1c2530; color: var(--fg); }
+
+  /* Overview. */
+  .overview { overflow-y: auto; padding: 14px 16px 32px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .tile { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; }
+  .tile .k { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
+  .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .s { font-size: 11.5px; color: var(--muted); }
+  .tile.warn .v { color: var(--warn); }
+  .tile.bad .v { color: var(--bad); }
+  .ov-sec { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin: 18px 0 6px; }
+  .grid-t { width: 100%; border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+    border-collapse: separate; border-spacing: 0; overflow: hidden; }
+  .grid-t td, .grid-t th { padding: 6px 12px; vertical-align: top; }
+  .grid-t tr:last-child td { border-bottom: 0; }
+  .grid-t .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .grp-row { cursor: pointer; }
+  .grp-row:hover td { background: #1c2330; }
+  .sub-row td { background: var(--bg); font-size: 12.5px; }
+  .slotbar { display: flex; width: 120px; height: 8px; border-radius: 4px; background: var(--bg);
+    border: 1px solid var(--border); overflow: hidden; margin-top: 5px; }
+  .slotbar span { height: 100%; }
+  .slotbar .run { background: var(--accent); }
+  .slotbar .blk { background: var(--warn); }
+  .slottxt { font-size: 11.5px; color: var(--muted); }
+  .tchips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .tchip { font-family: var(--mono); font-size: 11.5px; border: 1px solid var(--border); border-radius: 4px;
+    padding: 0 6px; cursor: pointer; background: var(--bg); white-space: nowrap; }
+  .tchip:hover { border-color: var(--accent); }
+  .st { font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border); white-space: nowrap; }
+  .st.running { color: var(--accent); border-color: #1f3a5f; }
+  .st.blocked, .st.evicted { color: var(--warn); border-color: #5a4620; }
+  .st.queued, .st.dispatched, .st.yielded { color: var(--muted); }
+  .st.requeued { color: var(--fork); border-color: #4a2d55; }
+  .tchip.blocked, .tchip.evicted { color: var(--warn); }
+  .tchip.queued, .tchip.dispatched, .tchip.requeued { color: var(--muted); }
+  .states { display: flex; flex-wrap: wrap; gap: 4px; }
+
+  /* Timeline additions: a thread's lifespan behind its events, and bursts of
+     events too close to tell apart. */
+  .life { position: absolute; top: 4px; height: 18px; border-radius: 3px; background: #1f3a5f; opacity: .55; }
+  .life.completed { background: #1f4428; }
+  .life.failed { background: #5a2321; }
+  .life.live, .life.running { background: repeating-linear-gradient(90deg, #1f3a5f 0 8px, #182c47 8px 14px); }
+  .life.blocked, .life.evicted, .life.suspended { background: repeating-linear-gradient(90deg, #5a4620 0 8px, #3d3016 8px 14px); }
+  .life.queued, .life.dispatched, .life.requeued { background: repeating-linear-gradient(90deg, #30363d 0 8px, #22272e 8px 14px); }
+  .burst { position: absolute; top: 8px; height: 9px; border-radius: 2px; min-width: 6px; cursor: pointer;
+    opacity: .9; border: 1px solid var(--bg); }
+  .burst.send, .burst.recv, .burst.select { background: var(--good); }
+  .burst.fork, .burst.join { background: var(--fork); }
+  .burst.effect, .burst.call { background: var(--accent); }
+  .burst.interrupted, .burst.sleep { background: var(--warn); }
+  .burst:hover { box-shadow: 0 0 0 1px var(--fg); }
+  .lane .label .dur { color: var(--muted); font-size: 11px; margin-left: 6px; }
+  .prog { font-family: var(--mono); font-size: 11px; color: var(--good); max-width: 260px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .box .meta { color: var(--muted); font-size: 11px; font-family: var(--mono); margin-top: 2px; }
 </style>
 </head>
 <body>
 <header>
   <h1>wings</h1>
+  <div class="tabs" id="tabs">
+    <button data-tab="overview" class="on">Overview</button>
+    <button data-tab="run">Run</button>
+  </div>
   <div class="chips" id="chips"></div>
 </header>
 <main>
@@ -202,16 +271,9 @@
       <div class="sec-title">Runs</div>
       <table><tbody id="runs"></tbody></table>
     </section>
-    <section>
-      <div class="sec-title">Workers</div>
-      <table><tbody id="workers"></tbody></table>
-    </section>
-    <section>
-      <div class="sec-title">Pending</div>
-      <table><tbody id="pending"></tbody></table>
-    </section>
   </div>
-  <div class="detail" id="detail">
+  <div class="detail overview" id="overview"></div>
+  <div class="detail" id="detail" hidden>
     <p class="hint" style="padding:16px">Select a run to see its fork tree and thread timelines.</p>
   </div>
 </main>
@@ -245,27 +307,161 @@ function esc(s) {
 function statusEl(s) { return `<span class="status ${esc(s)}">${esc(s)}</span>`; }
 function isTerminal(s) { return s === "completed" || s === "failed"; }
 
+let tab = "overview";      // "overview" | "run"
+let status = null, workers = [], pending = [];
+let pendByThread = {};    // "run|thread" -> pending job
+const openGroups = new Set();     // pending groups expanded in the overview
+
+const WAITING = new Set(["queued", "requeued", "dispatched"]);
+const STATE_ORDER = ["running", "blocked", "evicted", "dispatched", "queued", "requeued", "yielded"];
+
+function setTab(t) {
+  tab = t;
+  for (const b of $("tabs").querySelectorAll("button")) b.classList.toggle("on", b.dataset.tab === t);
+  $("overview").hidden = t !== "overview";
+  $("detail").hidden = t !== "run";
+  if (t === "overview") renderOverview();
+  writeHash();
+}
+for (const b of $("tabs").querySelectorAll("button")) b.onclick = () => setTab(b.dataset.tab);
+
 async function refreshCluster() {
-  try {
-    const st = await getJSON("api/status");
-    $("chips").innerHTML = [
-      ["target", st.target], ["workers", st.workers], ["outstanding", st.outstanding], ["dir", st.dir],
-    ].map(([k, v]) => `<span class="chip">${k} <b>${esc(v)}</b></span>`).join("");
-  } catch (e) {}
-  try {
-    const ws = await getJSON("api/workers");
-    $("workers").innerHTML = ws.length ? ws.map(w => `<tr>
-      <td class="mono">${esc(w.id)}</td><td>${esc(w.kind)}</td>
-      <td>${w.dead ? '<span class="dead">dead</span>' : w.draining ? '<span class="draining">draining</span>' : "load " + w.load}</td>
-    </tr>`).join("") : `<tr><td class="empty" colspan="3">none</td></tr>`;
-  } catch (e) {}
-  try {
-    const ps = await getJSON("api/pending");
-    $("pending").innerHTML = ps.length ? ps.map(p => `<tr>
-      <td class="mono">${esc(p.run || p.id)}</td><td>${esc(p.fn || "")}</td>
-      <td>${p.blocked ? "blocked" : p.placed ? "placed" : "queued"}</td>
-    </tr>`).join("") : `<tr><td class="empty" colspan="3">none</td></tr>`;
-  } catch (e) {}
+  const [st, ws, ps] = await Promise.all([
+    getJSON("api/status").catch(() => null),
+    getJSON("api/workers").catch(() => null),
+    getJSON("api/pending").catch(() => null),
+  ]);
+  if (st) status = st;
+  if (ws) workers = ws;
+  if (ps) {
+    pending = ps;
+    pendByThread = {};
+    for (const p of ps) if (p.thread) pendByThread[p.run + "|" + p.thread] = p;
+  }
+  if (status) {
+    $("chips").innerHTML = [["target", status.target], ["dir", status.dir]]
+      .map(([k, v]) => `<span class="chip">${k} <b>${esc(v)}</b></span>`).join("");
+  }
+  if (tab === "overview") renderOverview();
+}
+
+function ago(t) { return t ? fmtOffset(Math.max(0, Date.now() - Date.parse(t))) : ""; }
+
+function stateEl(s) { return `<span class="st ${esc(s)}">${esc(s)}</span>`; }
+
+function tile(k, v, s, cls) {
+  return `<div class="tile ${cls || ""}"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>${s ? `<div class="s">${esc(s)}</div>` : ""}</div>`;
+}
+
+function threadChip(p) {
+  const label = p.thread || p.id;
+  return `<span class="tchip ${esc(p.state)}" data-run="${esc(p.run || "")}" data-thread="${esc(p.thread || "")}"
+    title="${esc((p.fn || "") + " · " + p.state + (p.progress ? "\n" + p.progress : ""))}">${esc(label)}</span>`;
+}
+
+function renderOverview() {
+  const el = $("overview");
+  if (!el || el.hidden) return;
+  const live = workers.filter(w => !w.dead);
+  const avail = live.filter(w => !w.draining);
+  const per = status && status.concurrency > 0 ? status.concurrency : 0;
+  const byState = {};
+  for (const p of pending) byState[p.state] = (byState[p.state] || 0) + 1;
+  const running = byState.running || 0;
+  const blocked = (byState.blocked || 0) + (byState.evicted || 0);
+  const queuedHere = byState.dispatched || 0;
+  const waiting = pending.filter(p => WAITING.has(p.state));
+  const oldest = waiting.reduce((m, p) => Math.max(m, Date.now() - Date.parse(p.since)), 0);
+  const cap = per ? avail.length * per : 0;
+
+  const range = status ? `min ${status.minWorkers} · max ${status.maxWorkers}` : "";
+  const tiles = [
+    tile("Workers", `${avail.length}${live.length !== avail.length ? " +" + (live.length - avail.length) : ""}`,
+      (live.length !== avail.length ? "draining included · " : "") + range),
+    tile("Slots busy", cap ? `${running} / ${cap}` : `${running}`,
+      cap ? `${Math.round(100 * running / cap)}% now · ${per} per worker` : "slots per worker chosen by each worker"),
+    tile("Blocked", blocked, "holding no slot, waiting on a channel or call", blocked ? "warn" : ""),
+    tile("Waiting", waiting.length, waiting.length
+      ? `${queuedHere} on a worker · ${waiting.length - queuedHere} unplaced · oldest ${fmtOffset(oldest)}` : "nothing queued",
+      oldest > 30000 ? "warn" : ""),
+    tile("Yielded", byState.yielded || 0, "off every worker by choice"),
+    tile("Outstanding", pending.length, "jobs the coordinator holds"),
+  ].join("");
+
+  const wrows = workers.length ? workers.map(w => {
+    const mine = pending.filter(p => p.worker === w.id);
+    mine.sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || (a.thread || "").localeCompare(b.thread || "", undefined, { numeric: true }));
+    const n = s => mine.filter(p => p.state === s).length;
+    const run = n("running"), blk = n("blocked") + n("evicted"), queued = n("dispatched");
+    const slots = per || Math.max(run, 1);
+    const pctRun = Math.min(100, 100 * run / slots);
+    const state = w.dead ? '<span class="dead">dead</span>' : w.draining ? '<span class="draining">draining</span>'
+      : w.inflight === 0 && w.idleSince ? `<span class="hint">idle ${ago(w.idleSince)}</span>` : "live";
+    return `<tr>
+      <td class="mono">${esc(w.id)}<div class="slottxt">${esc(w.kind)}</div></td>
+      <td>${state}</td>
+      <td><div class="slottxt">${run}${per ? " / " + per : ""} running${queued ? ` · <span style="color:var(--warn)">${queued} queued here</span>` : ""}${blk ? ` · ${blk} blocked` : ""}</div>
+        <div class="slotbar"><span class="run" style="width:${pctRun}%"></span></div></td>
+      <td><div class="tchips">${mine.map(threadChip).join("") || '<span class="hint">—</span>'}</div></td>
+    </tr>`;
+  }).join("") : `<tr><td class="empty" colspan="4">no workers</td></tr>`;
+
+  const groups = {};
+  for (const p of pending) {
+    const k = p.fn || "(run code)";
+    (groups[k] = groups[k] || []).push(p);
+  }
+  const gkeys = Object.keys(groups).sort((a, b) => groups[b].length - groups[a].length || a.localeCompare(b));
+  const prow = gkeys.length ? gkeys.map(k => {
+    const ps = groups[k];
+    const counts = {};
+    for (const p of ps) counts[p.state] = (counts[p.state] || 0) + 1;
+    const states = STATE_ORDER.filter(s => counts[s]).map(s => `${stateEl(s)} <b>${counts[s]}</b>`).join(" ");
+    const runFor = ps.filter(p => p.started).map(p => Date.now() - Date.parse(p.started));
+    const waitFor = ps.filter(p => WAITING.has(p.state)).map(p => Date.now() - Date.parse(p.since));
+    const open = openGroups.has(k);
+    let rows = "";
+    if (open) {
+      const sorted = ps.slice().sort((a, b) => (a.thread || a.id).localeCompare(b.thread || b.id, undefined, { numeric: true }));
+      rows = sorted.map(p => {
+        const t = p.started ? `running ${ago(p.started)}` : `waiting ${ago(p.since)}`;
+        return `<tr class="sub-row">
+          <td style="padding-left:28px">${threadChip(p)} <span class="hint">${esc(p.run || "")}</span></td>
+          <td>${stateEl(p.state)}${p.attempt ? ` <span class="att" style="color:var(--warn)">⟳${p.attempt + 1}</span>` : ""}</td>
+          <td class="mono">${esc(p.worker || "—")}${p.progress ? `<div class="prog" title="${esc(p.progress)}">${esc(p.progress)}</div>` : ""}</td>
+          <td class="num">${t}${p.beat ? `<div class="slottxt">beat ${ago(p.beat)} ago</div>` : ""}</td>
+        </tr>`;
+      }).join("");
+    }
+    return `<tr class="grp-row" data-group="${esc(k)}">
+        <td>${open ? "▾" : "▸"} <b>${esc(k)}</b> <span class="hint">×${ps.length}</span></td>
+        <td colspan="2"><div class="states">${states}</div></td>
+        <td class="num">${runFor.length ? "longest run " + fmtOffset(Math.max(...runFor)) : ""}
+          ${waitFor.length ? `<div class="slottxt">oldest wait ${fmtOffset(Math.max(...waitFor))}</div>` : ""}</td>
+      </tr>${rows}`;
+  }).join("") : `<tr><td class="empty" colspan="4">nothing outstanding</td></tr>`;
+
+  el.innerHTML = `<div class="tiles">${tiles}</div>
+    <div class="ov-sec">Workers</div>
+    <table class="grid-t"><thead><tr><th>worker</th><th>state</th><th>slots</th><th>threads here</th></tr></thead><tbody>${wrows}</tbody></table>
+    <div class="ov-sec">Outstanding by function</div>
+    <table class="grid-t"><thead><tr><th>function</th><th colspan="2">states</th><th class="num">time</th></tr></thead><tbody>${prow}</tbody></table>`;
+
+  for (const r of el.querySelectorAll(".grp-row")) r.onclick = () => {
+    const k = r.dataset.group;
+    if (openGroups.has(k)) openGroups.delete(k); else openGroups.add(k);
+    renderOverview();
+  };
+  for (const c of el.querySelectorAll(".tchip[data-thread]")) c.onclick = ev => {
+    ev.stopPropagation();
+    if (c.dataset.run && c.dataset.thread) openThread(c.dataset.run, c.dataset.thread);
+  };
+}
+
+async function openThread(run, thread) {
+  setTab("run");
+  if (selected !== run) await selectRun(run);
+  if (infos.some(t => t.id === thread)) { revealInTree(thread); selectThread(thread); }
 }
 
 async function refreshRuns() {
@@ -274,7 +470,7 @@ async function refreshRuns() {
     $("runs").innerHTML = runs.length ? runs.map(r => `<tr class="run ${r.run === selected ? "sel" : ""}" data-run="${esc(r.run)}">
       <td class="mono">${esc(r.run)}</td><td>${statusEl(r.status)}</td>
     </tr>`).join("") : `<tr><td class="empty" colspan="2">no runs recorded</td></tr>`;
-    for (const tr of $("runs").querySelectorAll("tr.run")) tr.onclick = () => selectRun(tr.dataset.run);
+    for (const tr of $("runs").querySelectorAll("tr.run")) tr.onclick = () => { setTab("run"); selectRun(tr.dataset.run); };
   } catch (e) {}
 }
 
@@ -295,11 +491,27 @@ async function selectRun(run) {
 async function loadHeaders() {
   try {
     const detail = await getJSON("api/runs/" + encodeURIComponent(selected));
-    infos = detail.threads || [];
+    infos = withLive(detail.threads || []);
   } catch (e) {
     infos = [];
     $("detail").innerHTML = `<p class="hint" style="padding:16px">Could not load ${esc(selected)}: ${esc(e.message)}</p>`;
   }
+}
+
+// withLive adds the run's outstanding threads whose history this coordinator
+// does not hold — they ran on a worker that keeps its own data — so the tree
+// still shows what is live, from what the coordinator knows of each job.
+function withLive(threads) {
+  const have = new Set(threads.map(t => t.id));
+  const out = threads.slice();
+  for (const p of pending) {
+    if (p.run !== selected || !p.thread || have.has(p.thread)) continue;
+    const i = p.thread.lastIndexOf(".");
+    out.push({ id: p.thread, parent: i >= 0 ? p.thread.slice(0, i) : "", fn: p.fn, status: "running",
+      attempts: p.attempt + 1, start: p.started || p.since, live: true });
+    have.add(p.thread);
+  }
+  return out;
 }
 
 // --- fork tree ---
@@ -379,25 +591,47 @@ function box(id) {
   const t = infos.find(x => x.id === id) || { id, status: "running" };
   const sel = id === selThread ? " sel" : "";
   const att = t.attempts > 1 ? `<span class="att">⟳${t.attempts}</span>` : "";
+  const p = pendByThread[selected + "|" + id];
+  const live = p && !isTerminal(t.status) ? stateEl(p.state) : statusEl(t.status);
+  const dur = lifeMs(t);
+  const meta = [dur != null ? fmtOffset(dur) : "", p && p.worker ? p.worker : ""].filter(Boolean).join(" · ");
   return `<button class="box ${esc(t.status)}${sel}" data-thread="${esc(id)}">
     <div class="id">${esc(id)}</div>
     ${t.fn ? `<div class="fn">${esc(t.fn)}</div>` : ""}
-    <div class="row2"><span class="dot"></span>${statusEl(t.status)}${att}</div>
+    <div class="row2"><span class="dot"></span>${live}${att}</div>
+    ${meta ? `<div class="meta">${esc(meta)}</div>` : ""}
+    ${p && p.progress ? `<div class="prog" title="${esc(p.progress)}">${esc(p.progress)}</div>` : ""}
   </button>`;
+}
+
+// lifeMs is how long a thread has lived: start to end once finished, start to
+// now while it runs.
+function lifeMs(t) {
+  if (!t || !t.start) return null;
+  const end = isTerminal(t.status) && t.last ? Date.parse(t.last) : Date.now();
+  return Math.max(0, end - Date.parse(t.start));
 }
 
 function clusterBox(key, fn, ids) {
   let good = 0, bad = 0, warn = 0;
+  const done = [], live = [];
   for (const id of ids) {
-    const s = (infos.find(t => t.id === id) || {}).status;
+    const t = infos.find(t => t.id === id) || {};
+    const s = t.status;
     if (s === "completed") good++; else if (s === "failed") bad++; else warn++;
+    const d = lifeMs(t);
+    if (d != null) (isTerminal(s) ? done : live).push(d);
   }
   const bar = (n, cls) => n ? `<span class="bar ${cls}" style="flex:${n}"></span>` : "";
   const parts = [good && good + " ✓", bad && bad + " ✗", warn && warn + " …"].filter(Boolean).join("  ");
+  const avg = xs => xs.reduce((a, b) => a + b, 0) / xs.length;
+  const meta = [done.length ? "avg " + fmtOffset(avg(done)) : "", live.length ? "longest live " + fmtOffset(Math.max(...live)) : ""]
+    .filter(Boolean).join(" · ");
   return `<button class="box cluster" data-cluster="${esc(key)}">
     <div class="id"><span class="count">×${ids.length}</span> ${esc(fn || "threads")}</div>
     <div class="fn">${esc(parts)}</div>
     <div class="bars">${bar(good, "good")}${bar(warn, "warn")}${bar(bad, "bad")}</div>
+    ${meta ? `<div class="meta">${esc(meta)}</div>` : ""}
     <div class="fn" style="margin-top:3px">▸ expand</div>
   </button>`;
 }
@@ -425,6 +659,7 @@ function selectThread(id) {
   selEvent = null;
   if (!cursor[id]) cursor[id] = newCursor(id);
   renderDetail();
+  writeHash();
   if (view === "list" && cursor[id].loaded === 0 && !cursor[id].done) loadMore(id);
 }
 
@@ -446,6 +681,7 @@ async function loadMore(id) {
 async function fetchAll(id) {
   const c = cursor[id] || (cursor[id] = newCursor(id));
   if (c.fetching) return;
+  if ((infos.find(t => t.id === id) || {}).live) { c.done = true; return; }
   c.fetching = true;
   try {
     for (;;) {
@@ -625,6 +861,11 @@ function renderTrace() {
   for (const p of per) {
     for (const s of p.items.spans) { lo = Math.min(lo, s.start); hi = Math.max(hi, s.end || s.start); }
     for (const m of p.items.marks) { lo = Math.min(lo, m.at); hi = Math.max(hi, m.at); }
+    if (p.t.start) {
+      p.life = { start: Date.parse(p.t.start),
+        end: isTerminal(p.t.status) && p.t.last ? Date.parse(p.t.last) : Date.now() };
+      lo = Math.min(lo, p.life.start); hi = Math.max(hi, p.life.end);
+    }
   }
   const loading = per.some(p => !p.c || p.c.fetching || !p.c.done);
   if (!isFinite(lo)) {
@@ -650,21 +891,37 @@ function renderTrace() {
       return `<div class="${cls}" style="left:${l.toFixed(3)}%;width:${Math.max(0.3, r - l).toFixed(3)}%"
         data-thread="${esc(p.id)}" data-seq="${s.ev.seq}" title="${title}"></div>`;
     }).join("");
-    const marks = p.items.marks.map(m => {
-      const cls = "mark " + esc(m.kind) + (m.ev.error ? " err" : "");
-      return `<div class="${cls}" style="left:${pct(m.at).toFixed(3)}%"
-        data-thread="${esc(p.id)}" data-seq="${m.ev.seq}" title="${esc(m.ev.detail || m.kind)}"></div>`;
+    const marks = bursts(p.items.marks, span).map(b => {
+      if (b.items.length === 1) {
+        const m = b.items[0];
+        const cls = "mark " + esc(m.kind) + (m.ev.error ? " err" : "");
+        return `<div class="${cls}" style="left:${pct(m.at).toFixed(3)}%"
+          data-thread="${esc(p.id)}" data-seq="${m.ev.seq}" title="${esc(m.ev.detail || m.kind)}"></div>`;
+      }
+      const l = pct(b.items[0].at), r = pct(b.items[b.items.length - 1].at);
+      const last = b.items[b.items.length - 1];
+      const title = `${b.items.length}× ${b.kind} over ${fmtDur(last.at - b.items[0].at)}`;
+      return `<div class="burst ${esc(b.kind)}" style="left:${l.toFixed(3)}%;width:${Math.max(0.4, r - l).toFixed(3)}%"
+        data-thread="${esc(p.id)}" data-seq="${last.ev.seq}" title="${esc(title)}"></div>`;
     }).join("");
+    const pj = pendByThread[selected + "|" + p.id];
+    const liveState = !isTerminal(p.t.status) ? (pj ? pj.state : (p.t.status === "suspended" ? "suspended" : "live")) : "";
+    let life = "";
+    if (p.life) {
+      const l = pct(p.life.start), r = pct(p.life.end);
+      const ttl = `${p.id} · ${isTerminal(p.t.status) ? p.t.status : liveState} · ${fmtDur(p.life.end - p.life.start)}${pj && pj.worker ? " on " + pj.worker : ""}`;
+      life = `<div class="life ${esc(p.t.status)} ${esc(liveState)}" style="left:${l.toFixed(3)}%;width:${Math.max(0.3, r - l).toFixed(3)}%" title="${esc(ttl)}"></div>`;
+    }
     const selCls = p.id === selThread ? " sel" : "";
     return `<div class="lane ${esc(p.t.status)}">
       <div class="label${selCls}" data-thread="${esc(p.id)}" title="${esc(p.id)}${p.t.fn ? " — " + esc(p.t.fn) : ""}">
-        <span class="dot"></span>${esc(p.id)}
+        <span class="dot"></span>${esc(p.id)}${p.life ? `<span class="dur">${fmtOffset(p.life.end - p.life.start)}</span>` : ""}
       </div>
-      <div class="track">${spans}${marks}</div>
+      <div class="track">${life}${spans}${marks}</div>
     </div>`;
   }).join("");
 
-  el.innerHTML = `<div class="trace" style="--lane-label:150px">
+  el.innerHTML = `<div class="trace" style="--lane-label:190px">
       <div class="ruler">${ticks.join("")}</div>
       ${laneHTML}
     </div>
@@ -683,6 +940,22 @@ function renderTrace() {
   };
   const cl = el.querySelector(".insp .close");
   if (cl) cl.onclick = () => { selEvent = null; renderTrace(); };
+}
+
+// bursts groups a lane's markers that sit too close to tell apart — within
+// BURST_FRAC of the visible span and of one kind — so a thread sending in a tight
+// loop reads as one bar with a count rather than a wall of diamonds.
+const BURST_FRAC = 0.006;
+function bursts(marks, span) {
+  const gap = span * BURST_FRAC;
+  const sorted = marks.slice().sort((a, b) => a.at - b.at);
+  const out = [];
+  for (const m of sorted) {
+    const cur = out[out.length - 1];
+    if (cur && cur.kind === m.kind && !m.ev.error && !cur.items[0].ev.error && m.at - cur.items[cur.items.length - 1].at <= gap) cur.items.push(m);
+    else out.push({ kind: m.kind, items: [m] });
+  }
+  return out;
 }
 
 function renderInspect() {
@@ -726,7 +999,7 @@ async function tick() {
   let fresh = [];
   try {
     const detail = await getJSON("api/runs/" + encodeURIComponent(selected));
-    fresh = detail.threads || [];
+    fresh = withLive(detail.threads || []);
   } catch (e) { return; }
   const ids = fresh.map(t => t.id), old = infos.map(t => t.id);
   const changed = ids.length !== old.length || ids.some((v, i) => v !== old[i]);
@@ -742,7 +1015,22 @@ async function tick() {
     if (view === "trace" && selThread) ensureLanes();
   }
 }
-tick();
+// The hash names the open run and thread, so a view can be linked to.
+function writeHash() {
+  const h = tab === "run" && selected
+    ? "#run=" + encodeURIComponent(selected) + (selThread ? "&thread=" + encodeURIComponent(selThread) : "") : "";
+  if (location.hash !== h) history.replaceState(null, "", h || location.pathname);
+}
+async function readHash() {
+  const q = new URLSearchParams(location.hash.slice(1));
+  const run = q.get("run");
+  if (!run) return;
+  const thread = q.get("thread");
+  if (thread) await openThread(run, thread);
+  else { setTab("run"); await selectRun(run); }
+}
+
+tick().then(readHash);
 setInterval(tick, 2000);
 </script>
 </body>
