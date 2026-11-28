@@ -278,6 +278,7 @@
   <div class="tabs" id="tabs">
     <button data-tab="overview" class="on">Overview</button>
     <button data-tab="run">Run</button>
+    <button data-tab="streams">Streams</button>
   </div>
   <div class="chips" id="chips"></div>
 </header>
@@ -289,6 +290,7 @@
     </section>
   </div>
   <div class="detail overview" id="overview"></div>
+  <div class="detail overview" id="streams" hidden></div>
   <div class="detail" id="detail" hidden>
     <p class="hint" style="padding:16px">Select a run to see its fork tree and thread timelines.</p>
   </div>
@@ -336,7 +338,9 @@ function setTab(t) {
   for (const b of $("tabs").querySelectorAll("button")) b.classList.toggle("on", b.dataset.tab === t);
   $("overview").hidden = t !== "overview";
   $("detail").hidden = t !== "run";
+  $("streams").hidden = t !== "streams";
   if (t === "overview") renderOverview();
+  if (t === "streams") refreshStreams();
   writeHash();
 }
 for (const b of $("tabs").querySelectorAll("button")) b.onclick = () => setTab(b.dataset.tab);
@@ -361,6 +365,54 @@ async function refreshCluster() {
       .map(([k, v]) => `<span class="chip">${k} <b>${esc(v)}</b></span>`).join("");
   }
   if (tab === "overview") renderOverview();
+  if (tab === "streams") refreshStreams();
+}
+
+function fmtBytes(b) {
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return (i ? b.toFixed(b >= 100 ? 0 : 1) : Math.round(b)) + " " + u[i];
+}
+function fmtRate(x, unit) { return x >= 0.05 ? num(x) + " " + unit : "—"; }
+
+async function refreshStreams() {
+  const el = $("streams");
+  let v;
+  try { v = await getJSON("api/streams"); } catch (e) { el.innerHTML = `<p class="hint">Could not load stream metrics: ${esc(e.message)}</p>`; return; }
+  if (!v.enabled) { el.innerHTML = `<p class="hint">Stream metrics are recorded by a live coordinator serving the UI.</p>`; return; }
+  const sum = f => v.groups.reduce((a, g) => a + f(g), 0);
+  const rate = sum(g => g.rate.appendBytes), recs = sum(g => g.rate.appendRecords), reads = sum(g => g.rate.readRecords);
+  const total = sum(g => g.totals.appendBytes), below = sum(g => g.totals.belowFloor || 0);
+  const tiles = [
+    tile("Streams held", v.count, "on the coordinator's engine"),
+    tile("Writing", fmtBytes(rate) + "/s", `${num(recs)} records/s · ${fmtBytes(total)} since start`),
+    tile("Reading", num(reads) + " rec/s", "records read off these streams"),
+    tile("Commits", num(v.txRate) + "/s", `${v.txCommit} committed · ${v.txAbort} aborted · mean ${num(v.txMeanMs)} ms open`,
+      v.txAbort > v.txCommit / 10 ? "warn" : ""),
+    tile("Reads below floor", below, "reads that asked for reclaimed records and skipped them", below ? "bad" : ""),
+  ].join("");
+  const groups = v.groups.map(g => `<tr>
+      <td class="mono">${esc(g.group)}</td><td class="num">${g.streams}</td>
+      <td class="num">${fmtBytes(g.totals.appendBytes)}</td><td class="num">${g.rate.appendBytes ? fmtBytes(g.rate.appendBytes) + "/s" : "—"}</td>
+      <td class="num">${fmtRate(g.rate.appendRecords, "/s")}</td><td class="num">${fmtRate(g.rate.readRecords, "/s")}</td>
+      <td class="num">${g.totals.openTx || ""}</td>
+    </tr>`).join("") || `<tr><td class="empty" colspan="7">no streams</td></tr>`;
+  const top = v.top.map(s => `<tr>
+      <td class="mono" style="word-break:break-all">${esc(s.name)}</td>
+      <td class="num">${fmtBytes(s.totals.appendBytes)}</td><td class="num">${s.rate.appendBytes ? fmtBytes(s.rate.appendBytes) + "/s" : "—"}</td>
+      <td class="num">${s.totals.appendRecords}</td><td class="num">${fmtRate(s.rate.readRecords, "/s")}</td>
+      <td class="num">${s.totals.hw}${s.totals.lso !== s.totals.hw ? ` <span class="hint">lso ${s.totals.lso}</span>` : ""}</td>
+      <td class="num">${s.totals.openTx || ""}</td>
+    </tr>`).join("");
+  el.innerHTML = `<div class="tiles">${tiles}</div>
+    <div class="ov-sec">By kind</div>
+    <table class="grid-t"><thead><tr><th>kind</th><th class="num">streams</th><th class="num">written</th><th class="num">write rate</th>
+      <th class="num">records/s</th><th class="num">reads/s</th><th class="num">open tx</th></tr></thead><tbody>${groups}</tbody></table>
+    <div class="ov-sec">Busiest streams${v.count > v.top.length ? ` · top ${v.top.length} of ${v.count}` : ""}</div>
+    <table class="grid-t"><thead><tr><th>stream</th><th class="num">written</th><th class="num">write rate</th><th class="num">records</th>
+      <th class="num">reads/s</th><th class="num">high watermark</th><th class="num">open tx</th></tr></thead><tbody>${top}</tbody></table>
+    <p class="hint" style="margin-top:10px">Streams on the coordinator's own engine. Where workers keep their own data, their streams are not counted here.</p>`;
 }
 
 function ago(t) { return t ? fmtOffset(Math.max(0, Date.now() - Date.parse(t))) : ""; }
@@ -1170,11 +1222,12 @@ async function tick() {
 }
 // The hash names the open run and thread, so a view can be linked to.
 function writeHash() {
-  const h = tab === "run" && selected
+  const h = tab === "streams" ? "#streams" : tab === "run" && selected
     ? "#run=" + encodeURIComponent(selected) + (selThread ? "&thread=" + encodeURIComponent(selThread) : "") : "";
   if (location.hash !== h) history.replaceState(null, "", h || location.pathname);
 }
 async function readHash() {
+  if (location.hash === "#streams") { setTab("streams"); return; }
   const q = new URLSearchParams(location.hash.slice(1));
   const run = q.get("run");
   if (!run) return;

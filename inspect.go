@@ -71,6 +71,7 @@ func (c *Cluster) uiHandler() http.Handler {
 	mux.HandleFunc("GET /api/workers", c.handleWorkers)
 	mux.HandleFunc("GET /api/pending", c.handlePending)
 	mux.HandleFunc("GET /api/sched", c.handleSched)
+	mux.HandleFunc("GET /api/streams", c.handleStreams)
 	runAPI{store: c.inspectStore}.register(mux)
 	// pprof on the same local endpoint: /debug/pprof/goroutine for a live
 	// goroutine profile by call site, /debug/pprof/trace for goroutine churn.

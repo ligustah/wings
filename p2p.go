@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	streams "github.com/ligustah/durable_streams"
 	"github.com/ligustah/durable_streams/broker/affinity"
 	"github.com/ligustah/durable_streams/broker/cluster"
 	"github.com/ligustah/durable_streams/broker/daemon"
@@ -72,6 +73,7 @@ type p2pNodeConfig struct {
 	replicationFactor int
 	reconcile         time.Duration
 	log               *slog.Logger
+	metrics           streams.Metrics // nil keeps the engine's default
 
 	// listen creates the peer+client endpoint's listener; nil binds plain TCP.
 	// A node wiring a userspace overlay supplies one that listens on it, so peers
@@ -136,7 +138,7 @@ func startP2PNode(ctx context.Context, cfg p2pNodeConfig) (_ *p2pNode, err error
 		}
 	}
 
-	engine, err := embed.StartEngine(embed.CoordinatorConfig{Dir: cfg.dir, Logger: streamLogger(log)})
+	engine, err := embed.StartEngine(embed.CoordinatorConfig{Dir: cfg.dir, Logger: streamLogger(log), Metrics: cfg.metrics})
 	if err != nil {
 		return nil, fmt.Errorf("wings: start p2p engine in %s: %w", cfg.dir, err)
 	}

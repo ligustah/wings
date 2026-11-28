@@ -149,6 +149,9 @@ func (c *Cluster) sampleSched() {
 			return
 		case now := <-t.C:
 			c.sched.add(c.schedSample(now))
+			if c.streamMetrics != nil {
+				c.streamMetrics.sample(now)
+			}
 		}
 	}
 }

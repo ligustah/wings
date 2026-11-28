@@ -78,6 +78,9 @@ type Cluster struct {
 	// sched is the UI's slot-use picture (sched.go); nil without Config.UI. Set
 	// at construction and never replaced, so it is read without mu.
 	sched *schedStats
+	// streamMetrics is the coordinator engine's stream metrics
+	// (stream_metrics.go); nil without Config.UI, set like sched.
+	streamMetrics *streamMetrics
 
 	// journal is the coordinator's own durable record, on that same instance.
 	// It is the one thing the coordinator keeps for itself rather than for a
@@ -365,6 +368,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	}
 	if cfg.UI != "" {
 		c.sched = newSchedStats()
+		c.streamMetrics = newStreamMetrics()
 	}
 
 	c.dir = cfg.Dir
@@ -738,6 +742,9 @@ func (c *Cluster) sharedClient() (*dsclient.Client, error) {
 				replaceFencedAfter: c.cfg.reconnect(),
 				log:                c.log,
 			}
+			if c.streamMetrics != nil {
+				cfg.metrics = c.streamMetrics
+			}
 			if c.cfg.P2P.OverlayControl != "" {
 				if err := c.joinOverlay(dir, &cfg); err != nil {
 					c.sharedErr = err
@@ -772,7 +779,11 @@ func (c *Cluster) sharedClient() (*dsclient.Client, error) {
 			c.sharedUp.Store(true)
 			return
 		}
-		b, err := embed.StartInProcess(embed.InProcessConfig{Dir: dir, Logger: streamLogger(c.log)})
+		inproc := embed.InProcessConfig{Dir: dir, Logger: streamLogger(c.log)}
+		if c.streamMetrics != nil {
+			inproc.Metrics = c.streamMetrics
+		}
+		b, err := embed.StartInProcess(inproc)
 		if err != nil {
 			c.sharedErr = fmt.Errorf("wings: start embedded streams in %s: %w", dir, err)
 			return
