@@ -128,15 +128,31 @@ func (c *Cluster) recoverJobs(ctx context.Context, workers []*workerConn) error 
 		}.from(p.origin))
 	}
 	// Nested depends on the parent being recovered, so it is set once all are.
+	var lineages []*pendingJob
 	for _, p := range c.pending {
 		if p.recovered {
 			p.job.Nested = c.parentJobLocked(p.origin) != nil
 			if p.worker != nil {
 				c.followHistory(p, p.job.Attempt)
 			}
+			if !p.incomplete && !p.finished() && len(p.job.Lineage) > 1 {
+				lineages = append(lineages, p)
+			}
 		}
 	}
 	c.mu.Unlock()
+
+	// A thread of run code is reached by replaying its ancestors to its fork. One
+	// forked just before the predecessor died may have no fork on record yet; it
+	// waits, as a journal-recovered job does, for the resumed run to fork it again.
+	for _, p := range lineages {
+		if c.forkRecorded(ctx, p.job) {
+			continue
+		}
+		c.mu.Lock()
+		p.incomplete = true
+		c.mu.Unlock()
+	}
 
 	for _, e := range entries {
 		c.journal.record(e)
@@ -320,4 +336,22 @@ func (p *pendingJob) complete(job jobEnvelope) (place bool) {
 	p.job.Root, p.job.Lineage = job.Root, job.Lineage
 	p.incomplete = false
 	return p.worker == nil && p.yield == nil && !p.finished()
+}
+
+// forkRecorded reports whether every ancestor on a job's lineage has the fork of
+// the next one on record, so the job can be reached by replaying them.
+func (c *Cluster) forkRecorded(ctx context.Context, job jobEnvelope) bool {
+	run := runOf(job)
+	for i := 0; i+1 < len(job.Lineage); i++ {
+		evs, err := c.threadHistory(ctx, run, job.Lineage[i])
+		if err != nil {
+			c.log.Warn("wings: could not read a recovered thread's ancestor; waiting for it to be forked again",
+				"job", job.ID, "ancestor", job.Lineage[i], "err", err)
+			return false
+		}
+		if !forkReaches(evs, job.Lineage[i+1]) {
+			return false
+		}
+	}
+	return true
 }

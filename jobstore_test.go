@@ -2,6 +2,7 @@ package wings
 
 import (
 	"context"
+	"github.com/ligustah/wings/flow"
 	"testing"
 	"time"
 )
@@ -50,5 +51,50 @@ func TestARecoveredJobRunsWithoutBeingForkedAgain(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("the recovered job never finished: it was not placed again")
+	}
+}
+
+// THE POINT: a recovered thread of run code whose fork never reached its
+// parent's history cannot be reached by replaying it, so it is not placed; it
+// waits for the resumed run to fork it again, rather than failing its replay.
+func TestARecoveredThreadWhoseForkIsNotOnRecordWaitsToBeForkedAgain(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{Target: InProcess(), Workers: 1, Dir: dir}
+	first, err := Start(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	job := jobEnvelope{
+		ID: "lost-fork", Run: "test.spawnsASlowChild", Thread: "main.0",
+		Root: flow.Root{Workflow: "test.spawnsASlowChild"}, Lineage: []string{"main", "main.0"},
+	}
+	origin := flow.Origin{Run: job.Run, Thread: job.Thread}
+	if err := <-first.openJobs.put(jobRecord{Job: job, Origin: origin}); err != nil {
+		t.Fatal(err)
+	}
+	abandon(t, first)
+
+	second, err := Start(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	defer func() {
+		if err := second.Stop(context.Background()); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	}()
+	second.mu.Lock()
+	p := second.pending[job.ID]
+	var incomplete bool
+	var on *workerConn
+	if p != nil {
+		incomplete, on = p.incomplete, p.worker
+	}
+	second.mu.Unlock()
+	if p == nil {
+		t.Fatal("the job was not recovered")
+	}
+	if !incomplete || on != nil {
+		t.Fatalf("incomplete %v, on %v: want it held for the fork", incomplete, on)
 	}
 }
