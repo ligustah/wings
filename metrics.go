@@ -201,11 +201,18 @@ type workerMetrics struct {
 
 func newWorkerMetrics(interval time.Duration) (*workerMetrics, error) {
 	exp := &beatExporter{}
+	// The runtime's readings are cached for the minimum interval, 15s when zero;
+	// any longer than a collection's and two collections read the same values.
+	fresh := runtime.WithMinimumReadMemStatsInterval(time.Nanosecond)
+	var producerOpts []runtime.ProducerOption
+	if o, ok := fresh.(runtime.ProducerOption); ok {
+		producerOpts = append(producerOpts, o)
+	}
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp,
-		sdkmetric.WithInterval(interval), sdkmetric.WithProducer(runtime.NewProducer()))))
+		sdkmetric.WithInterval(interval), sdkmetric.WithProducer(runtime.NewProducer(producerOpts...)))))
 	m := &workerMetrics{provider: provider, exporter: exp}
 	var err error
-	if err = runtime.Start(runtime.WithMeterProvider(provider), runtime.WithMinimumReadMemStatsInterval(interval)); err != nil {
+	if err = runtime.Start(runtime.WithMeterProvider(provider), fresh); err != nil {
 		return nil, err
 	}
 	if m.streams, err = newOTelStreamMetrics(provider.Meter("durable_streams")); err != nil {

@@ -2,6 +2,7 @@ package wings
 
 import (
 	"context"
+	"runtime"
 	"testing"
 	"time"
 
@@ -123,5 +124,39 @@ func TestWorkerProcessMetricsReachTheCoordinator(t *testing.T) {
 	}
 	if _, ok := batch.point(metricSchedule); !ok {
 		t.Fatal("no scheduler latency histogram in the batch")
+	}
+}
+
+// THE POINT: each collection reads the Go runtime afresh, so two collections
+// in quick succession do not report the same values and a rate of zero.
+func TestEachCollectionReadsTheRuntimeAfresh(t *testing.T) {
+	m, err := newWorkerMetrics(time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.shutdown(context.Background())
+	var batches []*metricsBatch
+	send := func(_ context.Context, b *metricsBatch) error {
+		batches = append(batches, b)
+		return nil
+	}
+	m.exporter.send.Store(&send)
+
+	var sink [][]byte
+	for range 2 {
+		for range 1000 {
+			sink = append(sink, make([]byte, 1024))
+		}
+		runtime.GC()
+		if err := m.provider.ForceFlush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = sink
+	if len(batches) != 2 {
+		t.Fatalf("%d collections; want 2", len(batches))
+	}
+	if a, b := batches[0].total(metricAllocated), batches[1].total(metricAllocated); b <= a {
+		t.Fatalf("%s went from %v to %v across a megabyte allocated", metricAllocated, a, b)
 	}
 }
