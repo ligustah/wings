@@ -155,17 +155,18 @@ func createStream(ctx context.Context, client *dsclient.Client, name string) err
 }
 
 // unansweredRetries bounds how often a change the controller did not answer in
-// time is sent again.
+// time, or turned away unsubmitted, is sent again.
 const unansweredRetries = 5
 
-// retryUnanswered runs op again while it fails with DeadlineExceeded and ctx
-// is still live: a stalled controller may or may not have applied the change,
+// retryUnanswered runs op again while ctx is live and op fails with
+// DeadlineExceeded or Unavailable: a stalled controller may or may not have
+// applied the change, one without a leader to take it (Unavailable) did not,
 // and sending the same declaration again is a no-op once it has.
 func retryUnanswered(ctx context.Context, op func() error) error {
 	var err error
 	for try := range unansweredRetries {
 		err = op()
-		if status.Code(err) != codes.DeadlineExceeded || ctx.Err() != nil {
+		if c := status.Code(err); c != codes.DeadlineExceeded && c != codes.Unavailable || ctx.Err() != nil {
 			return err
 		}
 		if !sleepCtx(ctx, reconnectBackoff(try+1)) {

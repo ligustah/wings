@@ -94,7 +94,9 @@ func TestP2PChaosKillAndRecover(t *testing.T) {
 	for i := range names {
 		s := fmt.Sprintf("wings.chaos.%d", i)
 		names[i] = s
-		if err := coord.client.CreateStream(ctx, s, &dsclient.StreamConfig{Partitions: 1}); err != nil {
+		if err := retryUnanswered(ctx, func() error {
+			return coord.client.CreateStream(ctx, s, &dsclient.StreamConfig{Partitions: 1})
+		}); err != nil {
 			t.Fatalf("create %s: %v", s, err)
 		}
 		st, err := coord.client.OpenStream[string](s)
