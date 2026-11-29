@@ -94,6 +94,20 @@ func (s Scaling) initialWorkers(configured int) int {
 	return s.Min
 }
 
+// largestWorkerLocked is the most slots a live worker has reported, at least
+// one: what a new worker is taken to carry when each sizes itself by its
+// machine. The largest, so a scale-up launches too few rather than too many,
+// and the next decision adds what is still short. Call with mu held.
+func (c *Cluster) largestWorkerLocked() int {
+	n := 1
+	for _, w := range c.workers {
+		if w.available() && w.stats != nil {
+			n = max(n, w.stats.Slots)
+		}
+	}
+	return n
+}
+
 // want is how many workers the backlog calls for, rounded up and clamped to the
 // bounds.
 func (s Scaling) want(outstanding int) int {
@@ -136,6 +150,9 @@ func (c *Cluster) scaleOnce() {
 	}
 	unserved := c.unservedLocked(now)
 	idleAfter := c.idleTimeoutLocked()
+	if c.slotsPerWorkerVary {
+		s.JobsPerWorker = c.largestWorkerLocked()
+	}
 	live, idle, emptied := 0, []*workerConn(nil), []*workerConn(nil)
 	for _, w := range c.workers {
 		if !w.available() {

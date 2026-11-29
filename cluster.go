@@ -97,6 +97,9 @@ type Cluster struct {
 	streamMetrics *streamMetrics
 	// metrics is the coordinator's own: how threads move and wait.
 	metrics *coordMetrics
+	// slotsPerWorkerVary says each worker sizes itself, so how much one carries
+	// is read off the live ones rather than configured.
+	slotsPerWorkerVary bool
 	// packCandidate is the worker pack would empty, emptiable since packSince.
 	// Guarded by mu.
 	packCandidate *workerConn
@@ -403,6 +406,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	if !cfg.Scaling.enabled() {
 		cfg.Scaling = fixedFleet(cfg.workers())
 	}
+	slotsPerWorkerVary := cfg.Concurrency == 0 && cfg.Scaling.JobsPerWorker < 1
 	cfg.Scaling = cfg.Scaling.withDefaults(cfg.Concurrency)
 
 	streamCompression = cfg.Compression.resolve()
@@ -411,14 +415,15 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	c := &Cluster{
-		cfg:      cfg,
-		log:      log,
-		ctx:      runCtx,
-		cancel:   cancel,
-		pending:  map[string]*pendingJob{},
-		byOrigin: map[string]*pendingJob{},
-		ranAs:    map[string]string{},
-		epoch:    newEpoch(),
+		cfg:                cfg,
+		slotsPerWorkerVary: slotsPerWorkerVary,
+		log:                log,
+		ctx:                runCtx,
+		cancel:             cancel,
+		pending:            map[string]*pendingJob{},
+		byOrigin:           map[string]*pendingJob{},
+		ranAs:              map[string]string{},
+		epoch:              newEpoch(),
 	}
 	if cfg.UI != "" {
 		c.sched = newSchedStats()

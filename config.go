@@ -2,6 +2,9 @@ package wings
 
 import (
 	"log/slog"
+	"math"
+	"runtime"
+	"strconv"
 	"time"
 )
 
@@ -13,6 +16,7 @@ const (
 	envDir            = "WINGS_DIR"
 	envBroker         = "WINGS_BROKER"
 	envConcurrency    = "WINGS_CONCURRENCY"
+	envJobsPerCPU     = "WINGS_JOBS_PER_CPU"
 	envJobTimeout     = "WINGS_JOB_TIMEOUT"
 	envWorkerID       = "WINGS_WORKER_ID"
 	envCompression    = "WINGS_COMPRESSION"
@@ -119,8 +123,14 @@ type Config struct {
 	Scaling Scaling
 
 	// Concurrency is how many threads one worker runs at once; a waiting thread
-	// does not count. Zero lets each worker decide from its own CPU count.
+	// does not count. Zero lets each worker decide from its own CPU count; see
+	// JobsPerCPU.
 	Concurrency int
+
+	// JobsPerCPU is how many threads a worker runs per CPU of its own machine
+	// when Concurrency is zero, so a fleet of mixed machine types fills each by
+	// its size. Fractions are fine; every worker runs at least one. Zero means 1.
+	JobsPerCPU float64
 
 	// Dir is where the coordinator keeps its durable data. Empty uses
 	// ./wings-data in the working directory, kept across restarts so a run
@@ -314,3 +324,27 @@ func (c *Config) workers() int {
 	}
 	return 2
 }
+
+// workerSlots is how many threads a worker on a machine with cpus CPUs runs.
+func workerSlots(concurrency int, perCPU float64, cpus int) int {
+	if concurrency > 0 {
+		return concurrency
+	}
+	if perCPU <= 0 {
+		perCPU = 1
+	}
+	return max(1, int(math.Round(perCPU*float64(cpus))))
+}
+
+// setSlotsEnv tells a worker on another machine how to size itself.
+func (c Config) setSlotsEnv(env map[string]string) {
+	switch {
+	case c.Concurrency > 0:
+		env[envConcurrency] = strconv.Itoa(c.Concurrency)
+	case c.JobsPerCPU > 0:
+		env[envJobsPerCPU] = strconv.FormatFloat(c.JobsPerCPU, 'g', -1, 64)
+	}
+}
+
+// localSlots is workerSlots for a worker on this machine.
+func (c Config) localSlots() int { return workerSlots(c.Concurrency, c.JobsPerCPU, runtime.NumCPU()) }

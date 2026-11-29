@@ -298,9 +298,7 @@ func (c *Cluster) deploy(ctx context.Context, m Machine, image *workerImage, id 
 		envLogLevel:    fmt.Sprint(int(logLevel)),
 		envLogBytes:    fmt.Sprint(logBudgetBytes),
 	}
-	if c.cfg.Concurrency > 0 {
-		env[envConcurrency] = fmt.Sprint(c.cfg.Concurrency)
-	}
+	c.cfg.setSlotsEnv(env)
 	if c.cfg.JobTimeout > 0 {
 		env[envJobTimeout] = c.cfg.JobTimeout.String()
 	}
@@ -359,9 +357,7 @@ func (c *Cluster) deployP2P(ctx context.Context, m Machine, id, remoteBin string
 		env[envP2POverlayControl] = c.overlayControl
 		env[envP2POverlayAuthKey] = c.overlayAuthKey
 	}
-	if c.cfg.Concurrency > 0 {
-		env[envConcurrency] = fmt.Sprint(c.cfg.Concurrency)
-	}
+	c.cfg.setSlotsEnv(env)
 	if c.cfg.JobTimeout > 0 {
 		env[envJobTimeout] = c.cfg.JobTimeout.String()
 	}

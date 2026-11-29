@@ -230,10 +230,19 @@ goroutines, child processes, or VMs depending only on `-target`.
 |---|---|
 | `-max-workers` | ceiling; setting it turns autoscaling on |
 | `-min-workers` | floor, held even with an empty queue (at least 1) |
-| `-jobs-per-worker` | backlog one worker should carry (default: `-concurrency`, else 1) |
+| `-jobs-per-worker` | backlog one worker should carry (default: `-concurrency`, else the most slots a live worker has) |
 | `-idle-timeout` | how long a worker must sit idle before retirement (default 60s) |
 | `-scale-interval` | how often the policy runs (default 2s) |
 | `-max-scale-step` | most workers one decision may add |
+
+For a fleet of mixed machine types, leave `-concurrency` unset and give
+`-jobs-per-cpu` (default 1, fractions fine): each worker then runs that many threads
+per CPU of its own machine.
+
+While the fleet is above its floor, wings also packs it: when one worker's threads
+fit in the room the others have, and moving them is cheap, that worker is emptied
+and retired at once, without waiting out `-idle-timeout`. These moves show as
+"packed" on the Overview.
 
 A plain `-workers N` is the same policy with floor and ceiling at N — a fixed fleet is
 *maintained*, so a worker that dies or is preempted is replaced.

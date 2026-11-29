@@ -30,7 +30,7 @@ func (c *Cluster) launchInProcess(ctx context.Context, n int) ([]*workerConn, er
 	var out []*workerConn
 	for range n {
 		id := c.workerID("inproc")
-		node, err := newWorkerNode(ctx, client, id, c.cfg.Concurrency, c.cfg.JobTimeout, c.cfg.commitInterval(), c.log)
+		node, err := newWorkerNode(ctx, client, id, c.cfg.localSlots(), c.cfg.JobTimeout, c.cfg.commitInterval(), c.log)
 		if err != nil {
 			return nil, closePartial(ctx, out, err)
 		}
@@ -90,7 +90,7 @@ func (c *Cluster) launchP2P(ctx context.Context, n int) ([]*workerConn, error) {
 		// The worker runs on its own node's client, so its reads and writes
 		// participate in the cluster; the coordinator reaches the same streams
 		// through the shared routing client.
-		node, err := newWorkerNode(ctx, wn.client, id, c.cfg.Concurrency, c.cfg.JobTimeout, c.cfg.commitInterval(), c.log)
+		node, err := newWorkerNode(ctx, wn.client, id, c.cfg.localSlots(), c.cfg.JobTimeout, c.cfg.commitInterval(), c.log)
 		if err != nil {
 			wn.close()
 			return nil, closePartial(ctx, out, err)
@@ -150,7 +150,7 @@ func (c *Cluster) launchP2PLocal(ctx context.Context, n int) ([]*workerConn, err
 func (c *Cluster) spawnLocalP2P(ctx context.Context, exe, id, dir string) (*workerConn, error) {
 	cmd := exec.Command(exe)
 	cmd.Env = append(os.Environ(), p2pWorkerEnv(id, dir, c.p2p.peerAddr, c.cfg.P2P.ReplicationFactor,
-		c.cfg.Concurrency, c.cfg.JobTimeout, c.cfg.commitInterval(), c.overlayControl, c.overlayAuthKey)...)
+		c.cfg.localSlots(), c.cfg.JobTimeout, c.cfg.commitInterval(), c.overlayControl, c.overlayAuthKey)...)
 	cmd.Env = c.withPreemptEnv(cmd.Env)
 	cmd.Stderr = os.Stderr
 
@@ -236,7 +236,7 @@ func (c *Cluster) launchLocalProcess(ctx context.Context, n int) ([]*workerConn,
 // worker — and copies nothing.
 func (c *Cluster) spawnLocalShared(ctx context.Context, exe, id, broker string) (*workerConn, error) {
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), sharedWorkerEnv(id, broker, c.cfg.Concurrency, c.cfg.JobTimeout, c.cfg.commitInterval())...)
+	cmd.Env = append(os.Environ(), sharedWorkerEnv(id, broker, c.cfg.localSlots(), c.cfg.JobTimeout, c.cfg.commitInterval())...)
 	cmd.Env = c.withPreemptEnv(cmd.Env)
 	cmd.Stderr = os.Stderr
 
@@ -282,7 +282,7 @@ func (c *Cluster) spawnLocalShared(ctx context.Context, exe, id, broker string) 
 
 func (c *Cluster) spawnLocal(ctx context.Context, exe, id, dir string) (*workerConn, error) {
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), workerEnv(id, "127.0.0.1:0", dir, c.cfg.Concurrency, c.cfg.JobTimeout, c.cfg.commitInterval())...)
+	cmd.Env = append(os.Environ(), workerEnv(id, "127.0.0.1:0", dir, c.cfg.localSlots(), c.cfg.JobTimeout, c.cfg.commitInterval())...)
 	cmd.Env = c.withPreemptEnv(cmd.Env)
 	cmd.Stderr = os.Stderr
 

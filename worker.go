@@ -775,10 +775,18 @@ func (s *servedBroker) close() error {
 // isWorkerProcess reports whether wings started this process as a worker.
 func isWorkerProcess() bool { return os.Getenv(envMode) == modeWorker }
 
+// slotsFromEnv is how many threads this worker process runs, as its coordinator
+// set it.
+func slotsFromEnv() int {
+	concurrency, _ := strconv.Atoi(os.Getenv(envConcurrency))
+	perCPU, _ := strconv.ParseFloat(os.Getenv(envJobsPerCPU), 64)
+	return workerSlots(concurrency, perCPU, runtime.NumCPU())
+}
+
 // runWorkerProcess is what a worker binary does instead of returning from
 // [Start]: it serves until the process is killed.
 func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
-	concurrency, _ := strconv.Atoi(os.Getenv(envConcurrency))
+	concurrency := slotsFromEnv()
 	jobTimeout, _ := time.ParseDuration(os.Getenv(envJobTimeout))
 	commitInterval, _ := time.ParseDuration(os.Getenv(envCommitInterval))
 	preemptAfter, _ := time.ParseDuration(os.Getenv(envPreemptAfter))

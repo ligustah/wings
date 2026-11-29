@@ -66,7 +66,8 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		target           = flag.String("target", "inprocess", "where workers run: inprocess | local | remote")
 		provider         = flag.String("provider", "", providerUsage())
 		workers          = flag.Int("workers", 0, "number of workers; 0 uses the default for the target")
-		concurrency      = flag.Int("concurrency", 0, "jobs in flight per worker; 0 lets each worker decide")
+		concurrency      = flag.Int("concurrency", 0, "jobs in flight per worker; 0 lets each worker decide by -jobs-per-cpu")
+		jobsPerCPU       = flag.Float64("jobs-per-cpu", 0, "when -concurrency is 0, jobs in flight per CPU of each worker's own machine (fractions fine, at least one per worker); 0 means 1, so a mixed fleet fills each machine by its size")
 		dir              = flag.String("dir", "", "data directory; empty uses ./wings-data")
 		localShared      = flag.Bool("local-shared-broker", false, "for -target local: workers share the coordinator's broker instead of each keeping its own data")
 		ui               = flag.String("ui", "", "serve a read-only inspection UI and API at this address; a bare port or :PORT or 0.0.0.0:PORT binds every interface (reachable over e.g. Tailscale), 127.0.0.1:PORT stays local; empty is off")
@@ -88,7 +89,7 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		// Autoscaling, off unless -max-workers is set.
 		maxWorkers    = flag.Int("max-workers", 0, "autoscale up to this many workers; 0 keeps the count fixed")
 		minWorkers    = flag.Int("min-workers", 0, "when autoscaling, never drop below this many workers")
-		jobsPerWorker = flag.Int("jobs-per-worker", 0, "when autoscaling, how much backlog one worker should carry; 0 means -concurrency, or 1 if that is unset")
+		jobsPerWorker = flag.Int("jobs-per-worker", 0, "when autoscaling, how much backlog one worker should carry; 0 means -concurrency, or if that is unset the most slots a live worker has")
 		idleTimeout   = flag.Duration("idle-timeout", 0, "when autoscaling, how long a worker must be idle before it is retired; 0 means as long as the last worker took to boot")
 		scaleInterval = flag.Duration("scale-interval", 0, "when autoscaling, how often the policy is evaluated")
 		maxScaleStep  = flag.Int("max-scale-step", 0, "when autoscaling, the most workers one decision may add")
@@ -147,6 +148,7 @@ func CoordinatorMain(opts CoordinatorOptions) {
 	cfg := Config{
 		Workers:           *workers,
 		Concurrency:       *concurrency,
+		JobsPerCPU:        *jobsPerCPU,
 		Dir:               *dir,
 		LocalSharedBroker: *localShared,
 		UI:                listenAddr(*ui),
