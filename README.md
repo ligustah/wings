@@ -236,8 +236,8 @@ goroutines, child processes, or VMs depending only on `-target`.
 | `-max-scale-step` | most workers one decision may add |
 
 For a fleet of mixed machine types, leave `-concurrency` unset and give
-`-jobs-per-cpu` (default 1, fractions fine): each worker then runs that many threads
-per CPU of its own machine.
+`-cpus-per-job` (default 1, fractions fine): each worker then runs one thread per that
+many CPUs of its own machine, rounded down and at least one.
 
 While the fleet is above its floor, wings also packs it: when one worker's threads
 fit in the room the others have, and moving them is cheap, that worker is emptied

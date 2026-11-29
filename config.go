@@ -16,7 +16,7 @@ const (
 	envDir            = "WINGS_DIR"
 	envBroker         = "WINGS_BROKER"
 	envConcurrency    = "WINGS_CONCURRENCY"
-	envJobsPerCPU     = "WINGS_JOBS_PER_CPU"
+	envCPUsPerJob     = "WINGS_CPUS_PER_JOB"
 	envJobTimeout     = "WINGS_JOB_TIMEOUT"
 	envWorkerID       = "WINGS_WORKER_ID"
 	envCompression    = "WINGS_COMPRESSION"
@@ -124,13 +124,14 @@ type Config struct {
 
 	// Concurrency is how many threads one worker runs at once; a waiting thread
 	// does not count. Zero lets each worker decide from its own CPU count; see
-	// JobsPerCPU.
+	// CPUsPerJob.
 	Concurrency int
 
-	// JobsPerCPU is how many threads a worker runs per CPU of its own machine
+	// CPUsPerJob is how many CPUs of its own machine a worker gives each thread
 	// when Concurrency is zero, so a fleet of mixed machine types fills each by
-	// its size. Fractions are fine; every worker runs at least one. Zero means 1.
-	JobsPerCPU float64
+	// its size: 2 on an 8-CPU machine runs 4 threads. Rounded down, at least one
+	// per worker; fractions are fine. Zero means 1.
+	CPUsPerJob float64
 
 	// Dir is where the coordinator keeps its durable data. Empty uses
 	// ./wings-data in the working directory, kept across restarts so a run
@@ -326,14 +327,14 @@ func (c *Config) workers() int {
 }
 
 // workerSlots is how many threads a worker on a machine with cpus CPUs runs.
-func workerSlots(concurrency int, perCPU float64, cpus int) int {
+func workerSlots(concurrency int, cpusPerJob float64, cpus int) int {
 	if concurrency > 0 {
 		return concurrency
 	}
-	if perCPU <= 0 {
-		perCPU = 1
+	if cpusPerJob <= 0 {
+		cpusPerJob = 1
 	}
-	return max(1, int(math.Round(perCPU*float64(cpus))))
+	return max(1, int(math.Floor(float64(cpus)/cpusPerJob+1e-9)))
 }
 
 // setSlotsEnv tells a worker on another machine how to size itself.
@@ -341,10 +342,10 @@ func (c Config) setSlotsEnv(env map[string]string) {
 	switch {
 	case c.Concurrency > 0:
 		env[envConcurrency] = strconv.Itoa(c.Concurrency)
-	case c.JobsPerCPU > 0:
-		env[envJobsPerCPU] = strconv.FormatFloat(c.JobsPerCPU, 'g', -1, 64)
+	case c.CPUsPerJob > 0:
+		env[envCPUsPerJob] = strconv.FormatFloat(c.CPUsPerJob, 'g', -1, 64)
 	}
 }
 
 // localSlots is workerSlots for a worker on this machine.
-func (c Config) localSlots() int { return workerSlots(c.Concurrency, c.JobsPerCPU, runtime.NumCPU()) }
+func (c Config) localSlots() int { return workerSlots(c.Concurrency, c.CPUsPerJob, runtime.NumCPU()) }

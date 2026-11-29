@@ -5,32 +5,34 @@ import (
 	"testing"
 )
 
-// THE POINT: with no fixed concurrency, each worker runs JobsPerCPU threads per
-// CPU of its own machine — at least one — so a mixed fleet fills each by its size.
-func TestJobsPerCPUSizesEachWorkerByItsMachine(t *testing.T) {
+// THE POINT: with no fixed concurrency, each worker gives every thread
+// CPUsPerJob CPUs of its own machine — rounded down, at least one thread — so a
+// mixed fleet fills each by its size.
+func TestCPUsPerJobSizesEachWorkerByItsMachine(t *testing.T) {
 	for _, tc := range []struct {
 		concurrency int
-		perCPU      float64
+		cpusPerJob  float64
 		cpus, want  int
 	}{
 		{0, 0, 8, 8},
-		{0, 2, 8, 16},
-		{0, 0.5, 8, 4},
-		{0, 0.25, 2, 1},
-		{0, 2, 32, 64},
+		{0, 2, 8, 4},
+		{0, 0.5, 8, 16},
+		{0, 2, 3, 1},
+		{0, 4, 2, 1},
+		{0, 1.5, 6, 4},
 		{3, 2, 32, 3},
 	} {
-		if got := workerSlots(tc.concurrency, tc.perCPU, tc.cpus); got != tc.want {
-			t.Errorf("workerSlots(%d, %g, %d) = %d, want %d", tc.concurrency, tc.perCPU, tc.cpus, got, tc.want)
+		if got := workerSlots(tc.concurrency, tc.cpusPerJob, tc.cpus); got != tc.want {
+			t.Errorf("workerSlots(%d, %g, %d) = %d, want %d", tc.concurrency, tc.cpusPerJob, tc.cpus, got, tc.want)
 		}
 	}
 
 	env := map[string]string{}
-	Config{JobsPerCPU: 1.5}.setSlotsEnv(env)
+	Config{CPUsPerJob: 2}.setSlotsEnv(env)
 	for k, v := range env {
 		t.Setenv(k, v)
 	}
-	if got, want := slotsFromEnv(), workerSlots(0, 1.5, runtime.NumCPU()); got != want {
+	if got, want := slotsFromEnv(), workerSlots(0, 2, runtime.NumCPU()); got != want {
 		t.Fatalf("a remote worker told %v runs %d; want %d", env, got, want)
 	}
 }

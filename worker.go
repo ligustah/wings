@@ -779,8 +779,8 @@ func isWorkerProcess() bool { return os.Getenv(envMode) == modeWorker }
 // set it.
 func slotsFromEnv() int {
 	concurrency, _ := strconv.Atoi(os.Getenv(envConcurrency))
-	perCPU, _ := strconv.ParseFloat(os.Getenv(envJobsPerCPU), 64)
-	return workerSlots(concurrency, perCPU, runtime.NumCPU())
+	cpusPerJob, _ := strconv.ParseFloat(os.Getenv(envCPUsPerJob), 64)
+	return workerSlots(concurrency, cpusPerJob, runtime.NumCPU())
 }
 
 // runWorkerProcess is what a worker binary does instead of returning from
