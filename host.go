@@ -22,7 +22,9 @@ func (c *Cluster) Run(ctx context.Context, name string, body func(ctx flow.Conte
 	}
 	ctx, done := c.hosting(ctx)
 	defer done()
+	end := c.beginRun(ctx, name, "")
 	err = flow.Run(ctx, name, body, all...)
+	end(err)
 	c.finishRun(ctx, name, err == nil)
 	if err == nil {
 		c.forgetRun(name)
@@ -38,15 +40,18 @@ func (c *Cluster) RunWorkflow[In, Out any](ctx context.Context, f flow.Func[In, 
 	if err != nil {
 		return err
 	}
-	name, nameErr := flow.NameOf(f)
+	name, err := flow.NameOf(f)
+	if err != nil {
+		return err
+	}
 	ctx, done := c.hosting(ctx)
 	defer done()
+	end := c.beginRun(ctx, name, name)
 	err = flow.RunMain(ctx, f, in, all...)
-	if nameErr == nil {
-		c.finishRun(ctx, name, err == nil)
-		if err == nil {
-			c.forgetRun(name)
-		}
+	end(err)
+	c.finishRun(ctx, name, err == nil)
+	if err == nil {
+		c.forgetRun(name)
 	}
 	return err
 }
@@ -69,7 +74,9 @@ func (c *Cluster) runWorkflow(ctx context.Context, name string, input []byte) er
 	}
 	ctx, done := c.hosting(ctx)
 	defer done()
+	end := c.beginRun(ctx, name, name)
 	err = flow.RunWorkflow(ctx, name, input, all...)
+	end(err)
 	c.finishRun(ctx, name, err == nil)
 	if err == nil {
 		c.forgetRun(name)

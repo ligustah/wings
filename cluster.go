@@ -109,8 +109,10 @@ type Cluster struct {
 	// It is the one thing the coordinator keeps for itself rather than for a
 	// worker, which is why it is here and not on a workerConn.
 	journal *journal
-	// state is every open job's record, which recovery reads (jobstore.go).
-	state *jobStore
+	// openJobs and openRuns are the coordinator's state in DS: every open job's
+	// record, which recovery reads (jobstore.go), and every unfinished run (runs.go).
+	openJobs *stateStore[jobRecord]
+	openRuns *stateStore[runRecord]
 
 	// machines is the write-ahead record of provisioned machines, so a
 	// coordinator that restarts knows what it left running.
@@ -137,6 +139,8 @@ type Cluster struct {
 	// byOrigin indexes outstanding jobs by the workflow call they belong to, so
 	// a replayed call rejoins its job rather than starting a second.
 	byOrigin map[string]*pendingJob
+	// hosted counts the runs this coordinator is running, by name.
+	hosted map[string]int
 	// ranAs remembers, per workflow call, the last job that ran it, kept past the
 	// job being forgotten: a thread of run code dispatched later needs that
 	// ancestor's history to replay through. Recorded only under RetainHistory, since
@@ -424,6 +428,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		cancel:             cancel,
 		pending:            map[string]*pendingJob{},
 		byOrigin:           map[string]*pendingJob{},
+		hosted:             map[string]int{},
 		ranAs:              map[string]string{},
 		epoch:              newEpoch(),
 	}
@@ -463,9 +468,13 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		_ = c.closeShared()
 		return nil, err
 	}
-	if c.state, err = openJobStore(ctx, client, log); err != nil {
+	if c.openJobs, err = openStateStore(ctx, client, log, jobStateStream, settledJob); err == nil {
+		c.openRuns, err = openStateStore(ctx, client, log, runStateStream, endedRun)
+	}
+	if err != nil {
 		cancel()
 		c.journal.close()
+		c.openJobs.close()
 		_ = c.closeShared()
 		return nil, err
 	}
@@ -484,7 +493,8 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		}
 		c.wg.Wait()
 		c.journal.close()
-		c.state.close()
+		c.openJobs.close()
+		c.openRuns.close()
 		_ = c.closeShared()
 		if c.uiSrv != nil {
 			_ = c.uiSrv.Close()
@@ -1290,7 +1300,7 @@ func (c *Cluster) forget(p *pendingJob) {
 	}
 	c.unblockLocked(p)
 	delete(c.pending, p.job.ID)
-	c.state.settle(p.job.ID)
+	c.openJobs.remove(p.job.ID)
 	c.metrics.settled(p.moves)
 	if !p.started.IsZero() {
 		ran := time.Since(p.started)
@@ -1526,7 +1536,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 		p.worker = nil
 		p.since, p.started, p.beat = time.Time{}, time.Time{}, time.Time{}
 		job := p.job
-		c.state.put(p.recordLocked())
+		c.openJobs.put(p.recordLocked())
 		c.mu.Unlock()
 		c.log.Warn("wings: a recovered job has nothing to run it on; holding it until it is forked again",
 			"job", job.ID, "fn", job.Func, "why", why)
@@ -1560,7 +1570,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 		// Copied under the lock: adopt may place this job (rewriting p.job)
 		// before the lines below run.
 		job := p.job
-		c.state.put(p.recordLocked())
+		c.openJobs.put(p.recordLocked())
 		c.mu.Unlock()
 		c.log.Warn("wings: no live worker for a job; holding it until one arrives",
 			"job", job.ID, "fn", job.Func, "why", why)
@@ -1595,7 +1605,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 	p.started = time.Time{}
 	p.beat = time.Time{}
 	c.charge(w)
-	recorded := c.state.put(p.recordLocked())
+	recorded := c.openJobs.put(p.recordLocked())
 	c.mu.Unlock()
 
 	c.journal.record(journalEntry{
@@ -2046,7 +2056,7 @@ func (c *Cluster) submitJob(ctx context.Context, job jobEnvelope) (*pendingJob, 
 		if key != "" {
 			c.byOrigin[key] = p
 		}
-		c.state.put(p.recordLocked())
+		c.openJobs.put(p.recordLocked())
 		c.mu.Unlock()
 		c.log.Warn("wings: no live worker for a new job; holding it until one arrives",
 			"job", job.ID, "fn", job.Func)
@@ -2065,7 +2075,7 @@ func (c *Cluster) submitJob(ctx context.Context, job jobEnvelope) (*pendingJob, 
 		c.byOrigin[key] = p
 	}
 	c.charge(w)
-	recorded := c.state.put(p.recordLocked())
+	recorded := c.openJobs.put(p.recordLocked())
 	c.mu.Unlock()
 
 	// A thread of run code is reached through its ancestors, whose histories the
@@ -2191,7 +2201,8 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	c.mu.Unlock()
 
 	// While the workers still hold its replicas in p2p.
-	c.state.flush()
+	c.openJobs.flush()
+	c.openRuns.flush()
 	c.cancel()
 	c.wg.Wait()
 
@@ -2199,7 +2210,8 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	// workers go: in p2p they hold the journal's replicas, so a write after them
 	// can never commit and would wait out its timeout only to be dropped.
 	c.journal.close()
-	c.state.close()
+	c.openJobs.close()
+	c.openRuns.close()
 
 	// From here the workers go on purpose. In p2p they are the coordinator's
 	// peers, so every replication and raft failure that follows is expected, and

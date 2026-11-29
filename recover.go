@@ -30,7 +30,7 @@ type recoveredJob struct {
 
 // outstandingInStore is the jobs the job store holds open.
 func (c *Cluster) outstandingInStore(ctx context.Context) ([]*recoveredJob, error) {
-	recs, err := c.state.outstanding(ctx)
+	recs, err := c.openJobs.latest(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func (c *Cluster) outstandingInStore(ctx context.Context) ([]*recoveredJob, erro
 // worker is adopted, so an arriving result finds its job.
 func (c *Cluster) recoverJobs(ctx context.Context, workers []*workerConn) error {
 	read := c.outstandingInJournal
-	if c.state != nil && c.state.inherited {
+	if c.openJobs != nil && c.openJobs.inherited {
 		read = c.outstandingInStore
 	}
 	left, err := read(ctx)

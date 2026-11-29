@@ -126,14 +126,19 @@ func CoordinatorMain(opts CoordinatorOptions) {
 	var (
 		w       flow.WorkflowInfo
 		payload []byte
+		// unchosen is why no workflow was picked when nothing asked for one; the
+		// unfinished runs are resumed instead, if there are any.
+		unchosen error
 	)
 	if !isWorkerProcess() {
 		var err error
 		if w, err = chooseWorkflow(*workflow, flow.Workflows()); err != nil {
-			fmt.Fprintf(os.Stderr, "wings: %v\n", err)
-			os.Exit(2)
-		}
-		if payload, err = readInput(*input, w); err != nil {
+			if *workflow != "" || *input != "" || len(flow.Workflows()) == 0 {
+				fmt.Fprintf(os.Stderr, "wings: %v\n", err)
+				os.Exit(2)
+			}
+			unchosen = err
+		} else if payload, err = readInput(*input, w); err != nil {
 			fmt.Fprintf(os.Stderr, "wings: %v\n", err)
 			os.Exit(2)
 		}
@@ -203,7 +208,25 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		os.Exit(1)
 	}
 
-	runErr := c.runWorkflow(ctx, w.Name, payload)
+	var runErr error
+	if unchosen != nil {
+		var resumed int
+		resumed, runErr = c.resumeRuns(ctx, "")
+		if resumed == 0 && runErr == nil {
+			_ = c.Stop(context.Background())
+			fmt.Fprintf(os.Stderr, "wings: %v\n", unchosen)
+			os.Exit(2)
+		}
+	} else {
+		// The runs a previous coordinator left are carried on beside the chosen one.
+		resumed := make(chan error, 1)
+		go func() {
+			_, err := c.resumeRuns(ctx, w.Name)
+			resumed <- err
+		}()
+		runErr = c.runWorkflow(ctx, w.Name, payload)
+		runErr = errors.Join(runErr, <-resumed)
+	}
 	stopErr := c.Stop(context.Background())
 
 	if runErr != nil && ctx.Err() != nil && errors.Is(runErr, context.Canceled) {
