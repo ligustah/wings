@@ -519,6 +519,7 @@ function renderOverview() {
     ${efficiencyHTML()}
     <div class="ov-sec">Workers</div>
     <table class="grid-t"><thead><tr><th>worker</th><th>state</th><th>slots</th><th class="num">last 10 min</th><th>resources</th><th>threads here</th></tr></thead><tbody>${wrows}</tbody></table>
+    ${workerMetricsHTML(live)}
     <div class="ov-sec">Outstanding by function</div>
     <table class="grid-t"><thead><tr><th>function</th><th colspan="2">states</th><th class="num">time</th></tr></thead><tbody>${prow}</tbody></table>
     ${funcStatsHTML()}`;
@@ -641,8 +642,33 @@ function resourcesHTML(w) {
   return `<div class="res">
       <span>${num(s.cpu)} / ${s.cpus} cores</span>${spark(hist.map(r => r.cpu / Math.max(1, r.cpus)))}
     </div>
-    <div class="slottxt">${Math.round(s.heapMB)} MB heap · ${Math.round(s.mappedMB)} MB mapped · ${s.goroutines} goroutines${s.waiting ? ` · <span style="color:var(--warn)">${s.waiting} ready, no slot</span>` : ""}</div>${w.advice ? `
+    <div class="slottxt">${Math.round(s.heapMB)} MB heap · ${Math.round(s.mappedMB)} MB mapped · ${s.goroutines} goroutines${s.waiting ? ` · <span style="color:var(--warn)">${s.waiting} waiting for a slot</span>` : ""}</div>${w.advice ? `
     <div class="slottxt" style="color:var(--warn)">${w.advice.slots} slots saturate ${w.advice.cpus} cores · try -concurrency ${w.advice.suggested}</div>` : ""}`;
+}
+
+// workerMetricsHTML is what each worker's latest metrics say: its slot queue,
+// how long threads waited for a slot, the Go scheduler and GC, and its broker.
+// Quantiles are bucket upper bounds.
+function workerMetricsHTML(ws) {
+  const sec = s => fmtDur(1000 * s);
+  const warnIf = (c, s) => c ? `<span style="color:var(--warn)">${s}</span>` : s;
+  const rows = ws.filter(w => w.metrics).map(w => {
+    const m = w.metrics;
+    return `<tr>
+      <td class="mono">${esc(w.id)}</td>
+      <td class="num">${warnIf(m.queued + m.ready > 0, `${m.queued} / ${m.ready}`)}${m.oldestWait ? `<div class="slottxt">oldest ${sec(m.oldestWait)}</div>` : ""}</td>
+      <td class="num">${m.slotTakes ? `≤${sec(m.slotWaitP50)} / ${warnIf(m.slotWaitP95 > 1, "≤" + sec(m.slotWaitP95))}<div class="slottxt">${num(m.slotTakes)} takes/s</div>` : "—"}</td>
+      <td class="num">${m.schedP99 ? warnIf(m.schedP99 > 0.01, "≤" + sec(m.schedP99)) : "—"}</td>
+      <td class="num">${warnIf(m.gcShare > 0.25, pct(m.gcShare))}<div class="slottxt">${fmtBytes(m.allocRate)}/s allocated</div></td>
+      <td class="num">${m.appendRate ? fmtBytes(m.appendRate) + "/s" : "—"}<div class="slottxt">${fmtRate(m.readRate, "reads/s")}</div></td>
+      <td class="num">${m.txRate ? `${num(m.txRate)}/s · p95 ≤${sec(m.txP95)}` : "—"}${m.txAbortRate ? ` · ${warnIf(true, num(m.txAbortRate) + "/s aborted")}` : ""}<div class="slottxt">${m.openTx} open</div></td>
+    </tr>`;
+  });
+  if (!rows.length) return "";
+  return `<div class="ov-sec">Worker metrics · latest 5s</div>
+    <table class="grid-t"><thead><tr><th>worker</th><th class="num">waiting for a slot<div class="slottxt">not started / woken</div></th>
+      <th class="num">slot wait p50 / p95</th><th class="num">CPU wait p99<div class="slottxt">Go scheduler</div></th><th class="num">GC CPU</th>
+      <th class="num">stream writes</th><th class="num">transactions</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
 
 function spark(vals) {
