@@ -54,5 +54,6 @@ func coordinatorLeads(stream string) bool {
 	}
 	return strings.HasPrefix(stream, historyPrefix) ||
 		strings.HasPrefix(stream, coordPrefix) ||
+		strings.HasPrefix(stream, statePrefix) ||
 		strings.HasPrefix(stream, flow.ThreadStreamPrefix)
 }

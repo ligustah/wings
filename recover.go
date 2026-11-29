@@ -10,24 +10,53 @@ import (
 	"github.com/ligustah/wings/flow"
 )
 
-// recoveredJob is what the journal says about one job left outstanding. Its
-// input is not recorded there; the workflow's replay brings it at the fork,
-// which rejoins the job by origin. Until then the job is incomplete: waitable,
-// but not dispatchable.
+// recoveredJob is one job a previous coordinator left outstanding. One read from
+// the job store is complete: it has its input and can be placed at once. One
+// read from the journal (a coordinator from before the store) has no input; the
+// workflow's replay brings it at the fork, which rejoins the job by origin, and
+// until then it is waitable but not dispatchable.
 type recoveredJob struct {
-	job    jobEnvelope
-	origin flow.Origin
-	worker string         // where its current attempt was sent, or empty
-	ran    map[int]string // where each attempt was sent
-	yield  *yieldEnvelope
-	held   bool
+	job         jobEnvelope
+	origin      flow.Origin
+	worker      string         // where its current attempt was sent, or empty
+	ran         map[int]string // where each attempt was sent
+	yield       *yieldEnvelope
+	held        bool
+	complete    bool
+	placed      bool
+	consumeBase uint64
+	infraMoves  int
+}
+
+// outstandingInStore is the jobs the job store holds open.
+func (c *Cluster) outstandingInStore(ctx context.Context) ([]*recoveredJob, error) {
+	recs, err := c.state.outstanding(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*recoveredJob, len(recs))
+	for i, r := range recs {
+		out[i] = &recoveredJob{
+			job: r.Job, origin: r.Origin, worker: r.Worker, ran: r.Ran, yield: r.Yield,
+			held: r.Worker == "" && r.Yield == nil, complete: true, placed: r.Placed,
+			consumeBase: r.ConsumeBase, infraMoves: r.InfraMoves,
+		}
+		if out[i].ran == nil {
+			out[i].ran = map[int]string{}
+		}
+	}
+	return out, nil
 }
 
 // recoverJobs rebuilds the jobs previous coordinators left outstanding from the
 // journal and attaches them to the workers still running them. Call before any
 // worker is adopted, so an arriving result finds its job.
 func (c *Cluster) recoverJobs(ctx context.Context, workers []*workerConn) error {
-	left, err := c.outstandingInJournal(ctx)
+	read := c.outstandingInJournal
+	if c.state != nil && c.state.inherited {
+		read = c.outstandingInStore
+	}
+	left, err := read(ctx)
 	if err != nil {
 		return err
 	}
@@ -48,15 +77,17 @@ func (c *Cluster) recoverJobs(ctx context.Context, workers []*workerConn) error 
 	c.mu.Lock()
 	for _, r := range left {
 		p := &pendingJob{
-			job:        r.job,
-			done:       make(chan struct{}),
-			bounds:     boundsOf(r.job.Func),
-			origin:     r.origin,
-			placed:     !r.held || r.worker != "",
-			yield:      r.yield,
-			ran:        map[int]*workerConn{},
-			recovered:  true,
-			incomplete: true,
+			job:         r.job,
+			done:        make(chan struct{}),
+			bounds:      boundsOf(r.job.Func),
+			origin:      r.origin,
+			placed:      r.placed || !r.held || r.worker != "",
+			yield:       r.yield,
+			ran:         map[int]*workerConn{},
+			recovered:   true,
+			incomplete:  !r.complete,
+			consumeBase: r.consumeBase,
+			infraMoves:  r.infraMoves,
 		}
 		for attempt, id := range r.ran {
 			if w := byID[id]; w != nil {

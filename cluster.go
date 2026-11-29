@@ -109,6 +109,8 @@ type Cluster struct {
 	// It is the one thing the coordinator keeps for itself rather than for a
 	// worker, which is why it is here and not on a workerConn.
 	journal *journal
+	// state is every open job's record, which recovery reads (jobstore.go).
+	state *jobStore
 
 	// machines is the write-ahead record of provisioned machines, so a
 	// coordinator that restarts knows what it left running.
@@ -461,6 +463,12 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		_ = c.closeShared()
 		return nil, err
 	}
+	if c.state, err = openJobStore(ctx, client, log); err != nil {
+		cancel()
+		c.journal.close()
+		_ = c.closeShared()
+		return nil, err
+	}
 
 	c.journal.record(journalEntry{Kind: journalClusterStart})
 
@@ -476,6 +484,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		}
 		c.wg.Wait()
 		c.journal.close()
+		c.state.close()
 		_ = c.closeShared()
 		if c.uiSrv != nil {
 			_ = c.uiSrv.Close()
@@ -1281,6 +1290,7 @@ func (c *Cluster) forget(p *pendingJob) {
 	}
 	c.unblockLocked(p)
 	delete(c.pending, p.job.ID)
+	c.state.settle(p.job.ID)
 	c.metrics.settled(p.moves)
 	if !p.started.IsZero() {
 		ran := time.Since(p.started)
@@ -1516,6 +1526,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 		p.worker = nil
 		p.since, p.started, p.beat = time.Time{}, time.Time{}, time.Time{}
 		job := p.job
+		c.state.put(p.recordLocked())
 		c.mu.Unlock()
 		c.log.Warn("wings: a recovered job has nothing to run it on; holding it until it is forked again",
 			"job", job.ID, "fn", job.Func, "why", why)
@@ -1549,6 +1560,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 		// Copied under the lock: adopt may place this job (rewriting p.job)
 		// before the lines below run.
 		job := p.job
+		c.state.put(p.recordLocked())
 		c.mu.Unlock()
 		c.log.Warn("wings: no live worker for a job; holding it until one arrives",
 			"job", job.ID, "fn", job.Func, "why", why)
@@ -1583,6 +1595,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 	p.started = time.Time{}
 	p.beat = time.Time{}
 	c.charge(w)
+	recorded := c.state.put(p.recordLocked())
 	c.mu.Unlock()
 
 	c.journal.record(journalEntry{
@@ -1632,6 +1645,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 			c.log.Warn("wings: could not give a thread of run code its ancestors' histories",
 				"job", job.ID, "worker", w.id, "err", err)
 		}
+		<-recorded
 		if err := c.send(c.ctx, w, job); err != nil {
 			c.log.Warn("wings: could not hand a moved job to a worker; moving it again",
 				"job", job.ID, "worker", w.id, "err", err)
@@ -2032,6 +2046,7 @@ func (c *Cluster) submitJob(ctx context.Context, job jobEnvelope) (*pendingJob, 
 		if key != "" {
 			c.byOrigin[key] = p
 		}
+		c.state.put(p.recordLocked())
 		c.mu.Unlock()
 		c.log.Warn("wings: no live worker for a new job; holding it until one arrives",
 			"job", job.ID, "fn", job.Func)
@@ -2050,12 +2065,15 @@ func (c *Cluster) submitJob(ctx context.Context, job jobEnvelope) (*pendingJob, 
 		c.byOrigin[key] = p
 	}
 	c.charge(w)
+	recorded := c.state.put(p.recordLocked())
 	c.mu.Unlock()
 
 	// A thread of run code is reached through its ancestors, whose histories the
-	// worker must have before the job: see lineage.go.
+	// worker must have before the job: see lineage.go. Recorded before it is sent,
+	// so no worker runs a job a coordinator taking over would not know of.
 	err := c.hydrateLineage(ctx, w, job)
 	if err == nil {
+		<-recorded
 		err = c.send(ctx, w, job)
 	}
 	if err != nil {
@@ -2172,6 +2190,8 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	c.workers = nil
 	c.mu.Unlock()
 
+	// While the workers still hold its replicas in p2p.
+	c.state.flush()
 	c.cancel()
 	c.wg.Wait()
 
@@ -2179,6 +2199,7 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	// workers go: in p2p they hold the journal's replicas, so a write after them
 	// can never commit and would wait out its timeout only to be dropped.
 	c.journal.close()
+	c.state.close()
 
 	// From here the workers go on purpose. In p2p they are the coordinator's
 	// peers, so every replication and raft failure that follows is expected, and

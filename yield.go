@@ -239,6 +239,7 @@ func (c *Cluster) yieldLocked(p *pendingJob, y *yieldEnvelope) {
 	if y.Wait == flow.WaitSend {
 		p.consumeBase = c.channelConsumed(y.Channel)
 	}
+	c.state.put(p.recordLocked())
 	c.log.Info("wings: a job yielded its worker", "job", p.job.ID, "fn", p.job.Func, "why", y.describe())
 }
 
