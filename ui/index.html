@@ -426,7 +426,7 @@ function tile(k, v, s, cls) {
 function threadChip(p) {
   const label = p.thread || p.id;
   return `<span class="tchip ${esc(p.state)}" data-run="${esc(p.run || "")}" data-thread="${esc(p.thread || "")}"
-    title="${esc((p.fn || "") + " · " + p.state + (p.progress ? "\n" + p.progress : ""))}">${esc(label)}</span>`;
+    title="${esc((p.fn || "") + " · " + p.state + (p.moves ? ` · moved ${p.moves}×` : "") + (p.progress ? "\n" + p.progress : ""))}">${esc(label)}${p.moves ? ` ⇄${p.moves}` : ""}</span>`;
 }
 
 function renderOverview() {
@@ -517,6 +517,7 @@ function renderOverview() {
 
   el.innerHTML = `<div class="tiles">${tiles}</div>
     ${efficiencyHTML()}
+    ${threadsHTML()}
     <div class="ov-sec">Workers</div>
     <table class="grid-t"><thead><tr><th>worker</th><th>state</th><th>slots</th><th class="num">last 10 min</th><th>resources</th><th>threads here</th></tr></thead><tbody>${wrows}</tbody></table>
     ${workerMetricsHTML(live)}
@@ -646,6 +647,37 @@ function resourcesHTML(w) {
     <div class="slottxt" style="color:var(--warn)">${w.advice.slots} slots saturate ${w.advice.cpus} cores · try -concurrency ${w.advice.suggested}</div>` : ""}`;
 }
 
+// waitCell shows a wait summary's p50 / p95, as bucket upper bounds.
+function waitCell(w) {
+  if (!w || !w.n) return "—";
+  return `${upTo(w.p50)} / ${w.p95 > 1 ? `<span style="color:var(--warn)">${upTo(w.p95)}</span>` : upTo(w.p95)}`;
+}
+
+// upTo shows a histogram quantile, the upper bound of its bucket, in seconds.
+function upTo(s) { return s < 0.001 ? "<1ms" : "≤" + fmtDur(1000 * s); }
+
+// threadsHTML is how threads moved between machines and how long they waited
+// to start over the window, by what placed them, and the threads that moved most.
+function threadsHTML() {
+  const t = sched && sched.threads;
+  if (!t) return "";
+  const moves = Object.entries(t.moves || {}).sort((a, b) => b[1] - a[1]);
+  const total = moves.reduce((a, [, n]) => a + n, 0);
+  const span = t.windowMs ? fmtOffset(t.windowMs) : "";
+  const waits = Object.entries(t.startWaits || {}).sort((a, b) => b[1].n - a[1].n);
+  const movers = pending.filter(p => p.moves).sort((a, b) => b.moves - a.moves).slice(0, 12);
+  const per = t.movesPerJob || {};
+  const rows = waits.map(([after, w]) => `<tr><td>${after === "first" ? "first dispatch" : "after a move: " + esc(after)}</td>
+      <td class="num">${w.n}</td><td class="num">${waitCell(w)}</td><td class="num">${(t.moves || {})[after] || "—"}</td></tr>`).join("");
+  return `<div class="ov-sec">Threads${span ? " · last " + span : ""}</div>
+    <div class="tiles">
+      ${tile("Moves", total, total ? moves.map(([r, n]) => `${n} ${r}`).join(" · ") : "no thread changed machines", total ? "warn" : "")}
+      ${tile("Moves per thread", per.n ? `≤${Math.round(per.p95)}` : "—", per.n ? `p95 of ${per.n} settled · p50 ≤${Math.round(per.p50)} · max ≤${Math.round(per.max)}` : "no thread settled yet")}
+    </div>
+    ${rows ? `<table class="grid-t"><thead><tr><th>placed on a worker</th><th class="num">starts</th><th class="num">wait to start<div class="slottxt">p50 / p95</div></th><th class="num">moves</th></tr></thead><tbody>${rows}</tbody></table>` : ""}
+    ${movers.length ? `<div class="slottxt" style="margin:6px 0">moved most: ${movers.map(threadChip).join(" ")}</div>` : ""}`;
+}
+
 // workerMetricsHTML is what each worker's latest metrics say: its slot queue,
 // how long threads waited for a slot, the Go scheduler and GC, and its broker.
 // Quantiles are bucket upper bounds.
@@ -657,8 +689,9 @@ function workerMetricsHTML(ws) {
     return `<tr>
       <td class="mono">${esc(w.id)}</td>
       <td class="num">${warnIf(m.queued + m.ready > 0, `${m.queued} / ${m.ready}`)}${m.oldestWait ? `<div class="slottxt">oldest ${sec(m.oldestWait)}</div>` : ""}</td>
-      <td class="num">${m.slotTakes ? `≤${sec(m.slotWaitP50)} / ${warnIf(m.slotWaitP95 > 1, "≤" + sec(m.slotWaitP95))}<div class="slottxt">${num(m.slotTakes)} takes/s</div>` : "—"}</td>
-      <td class="num">${m.schedP99 ? warnIf(m.schedP99 > 0.01, "≤" + sec(m.schedP99)) : "—"}</td>
+      <td class="num">${waitCell(m.slotWait)}<div class="slottxt">${num(m.slotTakes)} takes/s</div></td>
+      <td class="num">${waitCell(m.resumeWait)}</td>
+      <td class="num">${m.schedP99 ? warnIf(m.schedP99 > 0.01, upTo(m.schedP99)) : "—"}</td>
       <td class="num">${warnIf(m.gcShare > 0.25, pct(m.gcShare))}<div class="slottxt">${fmtBytes(m.allocRate)}/s allocated</div></td>
       <td class="num">${m.appendRate ? fmtBytes(m.appendRate) + "/s" : "—"}<div class="slottxt">${fmtRate(m.readRate, "reads/s")}</div></td>
       <td class="num">${m.txRate ? `${num(m.txRate)}/s · p95 ≤${sec(m.txP95)}` : "—"}${m.txAbortRate ? ` · ${warnIf(true, num(m.txAbortRate) + "/s aborted")}` : ""}<div class="slottxt">${m.openTx} open</div></td>
@@ -667,7 +700,7 @@ function workerMetricsHTML(ws) {
   if (!rows.length) return "";
   return `<div class="ov-sec">Worker metrics · latest 5s</div>
     <table class="grid-t"><thead><tr><th>worker</th><th class="num">waiting for a slot<div class="slottxt">not started / woken</div></th>
-      <th class="num">slot wait p50 / p95</th><th class="num">CPU wait p99<div class="slottxt">Go scheduler</div></th><th class="num">GC CPU</th>
+      <th class="num">slot wait to start<div class="slottxt">p50 / p95</div></th><th class="num">slot wait to resume<div class="slottxt">p50 / p95</div></th><th class="num">CPU wait p99<div class="slottxt">Go scheduler</div></th><th class="num">GC CPU</th>
       <th class="num">stream writes</th><th class="num">transactions</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
 
