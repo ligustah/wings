@@ -287,7 +287,7 @@ func (s *inspectionStore) ListThreads(ctx context.Context, run string) ([]string
 // per thread; paging by the last offset plus one carries on scanning. Mirrors
 // historyStore.Read.
 func (s *inspectionStore) readJobThread(ctx context.Context, name, thread string, offset int64, n int) ([]flow.EventAt, error) {
-	ok, err := s.client.StreamExists(ctx, name)
+	ok, err := flow.StreamExists(ctx, s.client, name)
 	if err != nil {
 		return nil, fmt.Errorf("wings: look for history %s: %w", name, err)
 	}
@@ -325,7 +325,7 @@ func (s *inspectionStore) readJobThread(ctx context.Context, name, thread string
 }
 
 func (s *inspectionStore) eventsAtJobThread(ctx context.Context, name, thread string) ([]flow.EventAt, error) {
-	ok, err := s.client.StreamExists(ctx, name)
+	ok, err := flow.StreamExists(ctx, s.client, name)
 	if err != nil {
 		return nil, fmt.Errorf("wings: look for history %s: %w", name, err)
 	}

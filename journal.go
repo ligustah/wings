@@ -97,7 +97,7 @@ type journal struct {
 
 // openJournal declares the stream and starts the writer.
 func openJournal(ctx context.Context, client *dsclient.Client, log *slog.Logger, epoch string) (*journal, error) {
-	ok, err := client.StreamExists(ctx, journalStream)
+	ok, err := flow.StreamExists(ctx, client, journalStream)
 	if err != nil {
 		return nil, fmt.Errorf("wings: check %s: %w", journalStream, err)
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -163,7 +162,9 @@ func (a *coordOutputs) appendLog(ctx context.Context, name string, rec *protos.L
 		}
 		a.logStream = st
 	}
-	if _, err := dsclient.Output(a.tx, a.logStream).Append(ctx, []*protos.LogRecord{rec}); err != nil {
+	if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) {
+		return dsclient.Output(a.tx, a.logStream).Append(ctx, []*protos.LogRecord{rec})
+	}); err != nil {
 		a.err = fmt.Errorf("wings: write log of %s: %w", a.id, err)
 		return a.err
 	}
@@ -179,7 +180,7 @@ func (a *coordOutputs) appendEvent(ctx context.Context, s *dsclient.Stream[*prot
 	if err := a.begin(ctx); err != nil {
 		return err
 	}
-	if _, err := dsclient.Output(a.tx, s).Append(ctx, []*protos.Event{ev}); err != nil {
+	if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) { return dsclient.Output(a.tx, s).Append(ctx, []*protos.Event{ev}) }); err != nil {
 		a.err = fmt.Errorf("wings: write output of %s: %w", a.id, err)
 		return a.err
 	}
@@ -515,9 +516,7 @@ func patiently[T any](ctx context.Context, retry func(error) bool, op func() (T,
 // whatever happened, such as a read.
 func unavailable(err error) bool { return status.Code(err) == codes.Unavailable }
 
-// notCaughtUp is a broker turning a write away unexecuted because it has not
-// caught up with the cluster: the retry for a write that must not land twice.
-func notCaughtUp(err error) bool {
-	return status.Code(err) == codes.Unavailable &&
-		strings.Contains(status.Convert(err).Message(), "has not caught up with the cluster")
-}
+// notCaughtUp is a broker turning a call away unexecuted because it has not
+// caught up with the cluster: the retry for a write that must not land twice,
+// a transactional one included, which is resent in the same transaction.
+func notCaughtUp(err error) bool { return errors.Is(err, dswire.ErrNotCaughtUp) }

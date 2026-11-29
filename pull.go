@@ -10,6 +10,7 @@ import (
 	streams "github.com/ligustah/durable_streams"
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
+	"github.com/ligustah/wings/flow"
 )
 
 // The coordinator copies what an attempt commits (its history, recordings, byte
@@ -328,7 +329,7 @@ func (c *Cluster) neverPulled(w *workerConn, name string, o outputName) bool {
 // committedThrough is the offset of a stream's last committed record, or -1 when
 // it is empty or absent.
 func committedThrough(ctx context.Context, client *dsclient.Client, name string) (int64, error) {
-	ok, err := client.StreamExists(ctx, name)
+	ok, err := flow.StreamExists(ctx, client, name)
 	if err != nil || !ok {
 		return -1, err
 	}

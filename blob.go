@@ -119,7 +119,7 @@ func writeBlob(ctx context.Context, client *dsclient.Client, producerID string, 
 		if len(batch) == 0 {
 			return nil
 		}
-		_, err := out.Append(ctx, batch)
+		_, err := patiently(ctx, notCaughtUp, func() ([]int64, error) { return out.Append(ctx, batch) })
 		batch = batch[:0]
 		return err
 	}

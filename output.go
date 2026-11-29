@@ -136,7 +136,7 @@ func jobOutput(ctx context.Context, prefix, name string) (*dsclient.Client, stri
 
 // ensureStream creates a stream if it is not already there.
 func ensureStream(ctx context.Context, client *dsclient.Client, name string) error {
-	ok, err := client.StreamExists(ctx, name)
+	ok, err := flow.StreamExists(ctx, client, name)
 	if err != nil {
 		return fmt.Errorf("wings: check %s: %w", name, err)
 	}
@@ -394,7 +394,7 @@ func (c *Cluster) hydrateChannels(ctx context.Context, w *workerConn, job jobEnv
 	}
 	for _, id := range ids {
 		values := chanValues(id)
-		ok, err := client.StreamExists(ctx, values)
+		ok, err := flow.StreamExists(ctx, client, values)
 		if err != nil {
 			return fmt.Errorf("wings: look for channel stream %s: %w", values, err)
 		}
@@ -707,7 +707,7 @@ const dropStreamRetries = 6
 // that out and retry rather than treat the refusal as gone.
 func dropStream(ctx context.Context, client *dsclient.Client, name string) error {
 	for attempt := 0; ; attempt++ {
-		ok, err := client.StreamExists(ctx, name)
+		ok, err := flow.StreamExists(ctx, client, name)
 		if err != nil {
 			if status.Code(err) == codes.Unavailable && attempt < dropStreamRetries &&
 				sleepCtx(ctx, reconnectBackoff(attempt+1)) {

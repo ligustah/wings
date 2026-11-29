@@ -53,7 +53,7 @@ func (c *Cluster) hydrateLineage(ctx context.Context, w *workerConn, job jobEnve
 	// Idempotency: the ancestors' streams commit together in one transaction, so any
 	// one being present means the whole set is.
 	first := historyName(job.ID, job.Attempt, ancestors[0])
-	ok, err := w.client.StreamExists(ctx, first)
+	ok, err := flow.StreamExists(ctx, w.client, first)
 	if err != nil {
 		return fmt.Errorf("wings: look for the history of job %s on worker %s: %w", job.ID, w.id, err)
 	}
@@ -92,7 +92,7 @@ func (c *Cluster) hydrateLineage(ctx context.Context, w *workerConn, job jobEnve
 			_ = tx.Abort(ctx)
 			return err
 		}
-		if _, err := dsclient.Output(tx, st).Append(ctx, evs); err != nil {
+		if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) { return dsclient.Output(tx, st).Append(ctx, evs) }); err != nil {
 			_ = tx.Abort(ctx)
 			return fmt.Errorf("wings: put the ancestors of job %s on worker %s: %w", job.ID, w.id, err)
 		}
@@ -176,7 +176,7 @@ func (c *Cluster) threadHistory(ctx context.Context, run, thread string) ([]*pro
 		return flow.NewStore(client).Events(ctx, run, thread)
 	}
 	name := historyName(jobID, attempt, thread)
-	exists, err := client.StreamExists(ctx, name)
+	exists, err := flow.StreamExists(ctx, client, name)
 	if err != nil {
 		return nil, fmt.Errorf("wings: look for history %s: %w", name, err)
 	}

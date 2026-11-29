@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ligustah/durable_streams/dsclient"
+	"github.com/ligustah/wings/flow"
 )
 
 // machineStream is the coordinator's record of every machine it has asked for.
@@ -41,7 +42,7 @@ func (c *Cluster) openMachineLog(ctx context.Context) (*machineLog, error) {
 	if err != nil {
 		return nil, err
 	}
-	ok, err := client.StreamExists(ctx, machineStream)
+	ok, err := flow.StreamExists(ctx, client, machineStream)
 	if err != nil {
 		return nil, fmt.Errorf("wings: check %s: %w", machineStream, err)
 	}

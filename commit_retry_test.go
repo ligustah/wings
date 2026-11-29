@@ -58,7 +58,7 @@ func TestACommitTurnedAwayForNowIsSentAgain(t *testing.T) {
 // unexecuted for not having caught up; a bare Unavailable may have landed, so it
 // is returned, as is any other failure.
 func TestAWriteIsResentOnlyWhileRefusedUnexecuted(t *testing.T) {
-	behind := status.Error(codes.Unavailable, "this broker has not caught up with the cluster yet, so it cannot say how many copies of x/0 are in sync; retry")
+	behind := fmt.Errorf("append x/0: %w", dswire.ErrNotCaughtUp)
 	lost := status.Error(codes.Unavailable, "connection reset")
 	script := func(errs ...error) func() (int, error) {
 		return func() (int, error) {

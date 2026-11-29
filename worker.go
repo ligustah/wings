@@ -107,7 +107,7 @@ func newWorkerNode(ctx context.Context, client *dsclient.Client, id string, conc
 // declareStreams creates this worker's streams if they are not already there.
 func (n *workerNode) declareStreams(ctx context.Context) error {
 	for _, name := range []string{jobStreamFor(n.id), resultStreamFor(n.id), beatStreamFor(n.id), controlStreamFor(n.id), nestedStreamFor(n.id)} {
-		ok, err := n.client.StreamExists(ctx, name)
+		ok, err := flow.StreamExists(ctx, n.client, name)
 		if err != nil {
 			return fmt.Errorf("wings: check stream %s: %w", name, err)
 		}

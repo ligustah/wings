@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/ligustah/durable_streams/dsclient"
+	"github.com/ligustah/wings/flow"
 )
 
 // mirrorPrefix is where a worker's results are copied on the coordinator's own streams.
@@ -42,7 +43,7 @@ func (c *Cluster) openMirror(ctx context.Context, workerID string) (*mirror, err
 	}
 	name := mirrorStreamFor(workerID)
 
-	ok, err := client.StreamExists(ctx, name)
+	ok, err := flow.StreamExists(ctx, client, name)
 	if err != nil {
 		return nil, fmt.Errorf("wings: check %s: %w", name, err)
 	}

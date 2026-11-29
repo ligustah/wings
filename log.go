@@ -41,7 +41,7 @@ func logStreamName(run, thread string) string {
 // ensureLogStream creates a thread's log stream if absent, with a byte budget so
 // it self-bounds. A later opener that supplies no config gets what was declared here.
 func ensureLogStream(ctx context.Context, client *dsclient.Client, name string) error {
-	ok, err := client.StreamExists(ctx, name)
+	ok, err := flow.StreamExists(ctx, client, name)
 	if err != nil {
 		return fmt.Errorf("wings: check %s: %w", name, err)
 	}
@@ -137,7 +137,7 @@ func (c *Cluster) RunLogs(ctx context.Context, run string) ([]LogLine, error) {
 }
 
 func readLog(ctx context.Context, client *dsclient.Client, name, thread string) ([]LogLine, error) {
-	ok, err := client.StreamExists(ctx, name)
+	ok, err := flow.StreamExists(ctx, client, name)
 	if err != nil {
 		return nil, fmt.Errorf("wings: check %s: %w", name, err)
 	}

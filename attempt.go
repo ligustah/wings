@@ -119,7 +119,7 @@ func (a *attemptOutputs) append[T any](ctx context.Context, s *dsclient.Stream[T
 	if err := a.begin(ctx); err != nil {
 		return err
 	}
-	if _, err := dsclient.Output(a.tx, s).Append(ctx, values); err != nil {
+	if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) { return dsclient.Output(a.tx, s).Append(ctx, values) }); err != nil {
 		return a.fail(fmt.Errorf("wings: write output of job %s: %w", a.job, err))
 	}
 	return nil
@@ -147,7 +147,9 @@ func (a *attemptOutputs) appendLog(ctx context.Context, name string, rec *protos
 		}
 		a.logStream = st
 	}
-	if _, err := dsclient.Output(a.tx, a.logStream).Append(ctx, []*protos.LogRecord{rec}); err != nil {
+	if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) {
+		return dsclient.Output(a.tx, a.logStream).Append(ctx, []*protos.LogRecord{rec})
+	}); err != nil {
 		return a.fail(fmt.Errorf("wings: write log of job %s: %w", a.job, err))
 	}
 	return nil
@@ -163,7 +165,7 @@ func (a *attemptOutputs) appendEvents(ctx context.Context, s *dsclient.Stream[*p
 	if err := a.begin(ctx); err != nil {
 		return err
 	}
-	if _, err := dsclient.Output(a.tx, s).Append(ctx, values); err != nil {
+	if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) { return dsclient.Output(a.tx, s).Append(ctx, values) }); err != nil {
 		return a.fail(fmt.Errorf("wings: write output of job %s: %w", a.job, err))
 	}
 	return nil
@@ -323,7 +325,7 @@ type historyStore struct {
 // open returns the thread's history stream, or ok=false when it does not exist.
 func (h *historyStore) open(ctx context.Context, thread string) (*dsclient.Stream[*protos.Event], bool, error) {
 	name := historyName(h.job, h.attempt, thread)
-	exists, err := h.txns.node.client.StreamExists(ctx, name)
+	exists, err := flow.StreamExists(ctx, h.txns.node.client, name)
 	if err != nil {
 		return nil, false, fmt.Errorf("wings: look for history %s: %w", name, err)
 	}

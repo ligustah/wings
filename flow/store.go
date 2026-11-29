@@ -17,6 +17,28 @@ import (
 	"github.com/ligustah/wings/flow/protos"
 )
 
+// StreamExists is [dsclient.Client.StreamExists], asked again for up to some 30s
+// while a broker that has not caught up with the cluster turns the question
+// away, as it does for a moment after a restart.
+func StreamExists(ctx context.Context, client *dsclient.Client, name string) (bool, error) {
+	for try := 0; ; try++ {
+		ok, err := client.StreamExists(ctx, name)
+		if err == nil || !errors.Is(err, dswire.ErrNotCaughtUp) || try >= notCaughtUpTries {
+			return ok, err
+		}
+		select {
+		case <-ctx.Done():
+			return ok, err
+		case <-time.After(notCaughtUpBackoff):
+		}
+	}
+}
+
+const (
+	notCaughtUpTries   = 200
+	notCaughtUpBackoff = 150 * time.Millisecond
+)
+
 // StreamAvailable reports whether a stream can be opened for reading. On a
 // clustered backend it asks the agreed catalog ([dsclient.Client.StreamPlaced]),
 // so a node sees a stream led elsewhere rather than only the ones on its own
@@ -29,7 +51,7 @@ func StreamAvailable(ctx context.Context, client *dsclient.Client, name string) 
 		return placed, nil
 	}
 	if errors.Is(err, dswire.ErrPlacementUnknown) {
-		return client.StreamExists(ctx, name)
+		return StreamExists(ctx, client, name)
 	}
 	return false, err
 }
@@ -311,7 +333,7 @@ func (s *streamStore) Events(ctx context.Context, run, thread string) ([]*protos
 
 func (s *streamStore) Drop(ctx context.Context, run, thread string) error {
 	name := streamName(run, thread)
-	ok, err := s.client.StreamExists(ctx, name)
+	ok, err := StreamExists(ctx, s.client, name)
 	if err != nil {
 		return fmt.Errorf("flow: check %s: %w", name, err)
 	}
