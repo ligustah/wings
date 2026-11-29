@@ -411,7 +411,7 @@ func (c *Cluster) joinOverlay(dir string, cfg *p2pNodeConfig) error {
 // an observer that joins the coordinator at WINGS_P2P_JOIN and holds replicas,
 // so the worker's streams live on more than the coordinator. It waits until the
 // node has joined and caught up before returning.
-func startWorkerP2PNode(ctx context.Context, id string, log *slog.Logger) (*p2pNode, error) {
+func startWorkerP2PNode(ctx context.Context, id string, log *slog.Logger, metrics streams.Metrics) (*p2pNode, error) {
 	dir := os.Getenv(envDir)
 	if dir == "" {
 		dir = defaultWorkerDataDir
@@ -428,6 +428,7 @@ func startWorkerP2PNode(ctx context.Context, id string, log *slog.Logger) (*p2pN
 		replicationFactor: rf,
 		placementFor:      streamPlacement,
 		log:               log,
+		metrics:           metrics,
 	}
 
 	// On an overlay the worker serves and dials over its own tsnet node rather

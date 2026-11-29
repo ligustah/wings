@@ -67,7 +67,8 @@ func (n *workerNode) reportStats(ctx context.Context) {
 			MappedMB:   float64(uint64Of(samples[1])) / (1 << 20),
 			Goroutines: int(uint64Of(samples[2])),
 		}
-		st.Held, st.Waiting = n.slots.usage(n.concurrency)
+		u := n.slots.usage(n.concurrency, now)
+		st.Held, st.Waiting = u.held, u.queued+u.ready
 		// Under a second is too short to measure against the CPU clock's tick.
 		if wall := now.Sub(prevAt); wall >= time.Second {
 			if cpu, ok := processCPU(); ok {

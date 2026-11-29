@@ -101,6 +101,8 @@ type beatEnvelope struct {
 	Channel string `json:"channel,omitempty"`
 	// Stats is the worker's own resource use, on a beat about no job.
 	Stats *workerStats `json:"stats,omitempty"`
+	// Metrics is a collection of the worker's metrics, on a beat about no job.
+	Metrics *metricsBatch `json:"metrics,omitempty"`
 	// Lost says the attempt can no longer commit what it writes, and why. The
 	// worker has stopped it and will send no result; the coordinator moves it.
 	Lost string `json:"lost,omitempty"`

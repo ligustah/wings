@@ -232,6 +232,9 @@ type workerConn struct {
 	shedAt time.Time
 	// stats is the worker's latest report of its own resource use; nil until one.
 	stats *workerStats
+	// metrics is the worker's latest collection of metrics, prevMetrics the one
+	// before. Guarded by Cluster.mu.
+	metrics, prevMetrics *metricsBatch
 	// reports are its reports within adviceWindow, and advice what they say of
 	// its concurrency; nil while it looks right.
 	reports []workerStats
@@ -2214,6 +2217,10 @@ func (c *Cluster) tailBeats(w *workerConn) {
 			}
 			if r.Record.Stats != nil {
 				c.onWorkerStats(w, *r.Record.Stats)
+				continue
+			}
+			if r.Record.Metrics != nil {
+				c.onWorkerMetrics(w, r.Record.Metrics)
 				continue
 			}
 			c.onBeat(r.Record)

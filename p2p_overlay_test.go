@@ -225,7 +225,7 @@ func TestP2PWorkerJoinsOverOverlay(t *testing.T) {
 	t.Setenv(envP2POverlayControl, url)
 	t.Setenv(envP2POverlayAuthKey, key)
 
-	worker, err := startWorkerP2PNode(ctx, "worker", quietP2PLogger())
+	worker, err := startWorkerP2PNode(ctx, "worker", quietP2PLogger(), nil)
 	if err != nil {
 		t.Fatalf("worker join over overlay: %v", err)
 	}

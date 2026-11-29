@@ -1,0 +1,127 @@
+package wings
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+)
+
+func collect(t *testing.T, r *sdkmetric.ManualReader, at time.Time) *metricsBatch {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := r.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	return flattenMetrics(&rm, at)
+}
+
+// THE POINT: a broker's stream metrics are summed by stream group, so a worker
+// holding thousands of short-lived streams ships a handful of series.
+func TestStreamMetricsAreSummedByGroup(t *testing.T) {
+	r := sdkmetric.NewManualReader()
+	m, err := newOTelStreamMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(r)).Meter("durable_streams"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.IncrAppendBytes("wings.history.run-1/0", 10)
+	m.IncrAppendBytes("wings.history.run-2/0", 5)
+	m.IncrAppendBytes("flow.thread.t1", 7)
+	m.SetOpenTxCount("wings.history.run-1/0", 2)
+	m.SetOpenTxCount("flow.thread.t1", 1)
+	m.IncrTxCommit()
+	m.ObserveTxDuration(30 * time.Millisecond)
+
+	b := collect(t, r, time.Now())
+	if p, ok := b.point(metricDSAppend, "group", "wings.history"); !ok || p.Value != 15 {
+		t.Fatalf("wings.history appended %v (found %v); want 15", p.Value, ok)
+	}
+	if p, ok := b.point(metricDSAppend, "group", "flow.thread"); !ok || p.Value != 7 {
+		t.Fatalf("flow.thread appended %v (found %v); want 7", p.Value, ok)
+	}
+	if got := b.total(metricDSOpenTx); got != 3 {
+		t.Fatalf("open tx %v; want 3", got)
+	}
+	m.ForgetStream("wings.history.run-1/0")
+	if got := collect(t, r, time.Now()).total(metricDSOpenTx); got != 1 {
+		t.Fatalf("open tx after forgetting a stream %v; want 1", got)
+	}
+	if p, _ := b.point(metricDSTxTime); p.Count != 1 || p.quantile(0.5) != 0.05 {
+		t.Fatalf("tx duration %+v; want one in the 50ms bucket", p)
+	}
+}
+
+// THE POINT: the dashboard's slot-wait quantiles are of the last interval
+// only, not of every wait since the worker started.
+func TestSlotWaitQuantilesAreOfTheLastInterval(t *testing.T) {
+	r := sdkmetric.NewManualReader()
+	hist, err := sdkmetric.NewMeterProvider(sdkmetric.WithReader(r)).Meter("wings").
+		Float64Histogram(metricSlotWait, metric.WithExplicitBucketBoundaries(waitBuckets...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now()
+	for range 100 {
+		hist.Record(t.Context(), 0.0005)
+	}
+	first := collect(t, r, t0)
+	for range 10 {
+		hist.Record(t.Context(), 20)
+	}
+	second := collect(t, r, t0.Add(5*time.Second))
+
+	v := viewMetrics(second, first)
+	if v.SlotWaitP50 != 30 || v.SlotTakes != 2 {
+		t.Fatalf("p50 %v, %v takes/s; want 30 (the 20s waits' bucket) at 2/s", v.SlotWaitP50, v.SlotTakes)
+	}
+	if v := viewMetrics(first, nil); v.SlotTakes != 0 {
+		t.Fatalf("a first collection has no interval, yet %v takes/s", v.SlotTakes)
+	}
+}
+
+// THE POINT: a worker process's metrics reach the coordinator through its beat
+// stream: its slots, the Go runtime's, and its broker's.
+func TestWorkerProcessMetricsReachTheCoordinator(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	c := start(t, Config{Target: LocalProcess(), Workers: 1, Concurrency: 1})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		d := make([]time.Duration, 30)
+		for i := range d {
+			d[i] = 500 * time.Millisecond
+		}
+		_, _ = mapOn(ctx, c, slow, d)
+	}()
+
+	var view *workerMetricsView
+	var batch *metricsBatch
+	ok := eventually(t, 30*time.Second, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if len(c.workers) == 0 {
+			return false
+		}
+		w := c.workers[0]
+		batch, view = w.metrics, viewMetrics(w.metrics, w.prevMetrics)
+		return view != nil && view.AppendRate > 0 && view.SlotTakes > 0
+	})
+	if !ok {
+		t.Fatalf("no interval with appends and slots taken; latest %+v", view)
+	}
+	if got := batch.total(metricSlots); got != 1 {
+		t.Fatalf("%s = %v; want the worker's concurrency, 1", metricSlots, got)
+	}
+	if _, ok := batch.point("go.goroutine.count"); !ok {
+		t.Fatal("no Go runtime metrics in the batch")
+	}
+	if _, ok := batch.point(metricSchedule); !ok {
+		t.Fatal("no scheduler latency histogram in the batch")
+	}
+}

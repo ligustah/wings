@@ -6,6 +6,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
+
 	"github.com/ligustah/wings/flow"
 )
 
@@ -18,11 +21,22 @@ import (
 type slots struct {
 	mu     sync.Mutex
 	free   int
-	urgent []chan struct{}
-	normal []chan struct{}
+	urgent []slotWaiter
+	normal []slotWaiter
+
+	// wait records, in seconds, how long each slot taken was waited for.
+	wait metric.Float64Histogram
 }
 
-func newSlots(n int) *slots { return &slots{free: n} }
+type slotWaiter struct {
+	ch    chan struct{}
+	since time.Time
+}
+
+func newSlots(n int) *slots {
+	wait, _ := noop.Meter{}.Float64Histogram("")
+	return &slots{free: n, wait: wait}
+}
 
 // contended reports whether a thread is waiting for a slot — the signal that a
 // running thread's slice is worth preempting.
@@ -39,18 +53,21 @@ func (s *slots) acquire(ctx context.Context, urgent bool) error {
 	if s.free > 0 {
 		s.free--
 		s.mu.Unlock()
+		s.wait.Record(ctx, 0)
 		return nil
 	}
-	ch := make(chan struct{}, 1)
+	w := slotWaiter{ch: make(chan struct{}, 1), since: time.Now()}
+	ch := w.ch
 	if urgent {
-		s.urgent = append(s.urgent, ch)
+		s.urgent = append(s.urgent, w)
 	} else {
-		s.normal = append(s.normal, ch)
+		s.normal = append(s.normal, w)
 	}
 	s.mu.Unlock()
 
 	select {
 	case <-ch:
+		s.wait.Record(ctx, time.Since(w.since).Seconds())
 		return nil
 	case <-ctx.Done():
 		s.mu.Lock()
@@ -67,11 +84,24 @@ func (s *slots) acquire(ctx context.Context, urgent bool) error {
 	}
 }
 
-// usage reports how many of total slots are held, and how many threads wait for one.
-func (s *slots) usage(total int) (held, waiting int) {
+// slotUsage is a snapshot of a worker's slots: how many are held, how many
+// threads wait for one, split into those not yet started and those resuming a
+// wait, and how long the longest of them has waited.
+type slotUsage struct {
+	held, queued, ready int
+	oldest              time.Duration
+}
+
+func (s *slots) usage(total int, now time.Time) slotUsage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return total - s.free, len(s.urgent) + len(s.normal)
+	u := slotUsage{held: total - s.free, queued: len(s.normal), ready: len(s.urgent)}
+	for _, q := range [][]slotWaiter{s.urgent, s.normal} {
+		if len(q) > 0 {
+			u.oldest = max(u.oldest, now.Sub(q[0].since))
+		}
+	}
+	return u
 }
 
 // release gives a slot up: to the first urgent waiter, else the first other
@@ -80,21 +110,21 @@ func (s *slots) release() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.urgent) > 0 {
-		s.urgent[0] <- struct{}{}
+		s.urgent[0].ch <- struct{}{}
 		s.urgent = s.urgent[1:]
 		return
 	}
 	if len(s.normal) > 0 {
-		s.normal[0] <- struct{}{}
+		s.normal[0].ch <- struct{}{}
 		s.normal = s.normal[1:]
 		return
 	}
 	s.free++
 }
 
-func without(waiters []chan struct{}, ch chan struct{}) []chan struct{} {
+func without(waiters []slotWaiter, ch chan struct{}) []slotWaiter {
 	for i, w := range waiters {
-		if w == ch {
+		if w.ch == ch {
 			return append(waiters[:i], waiters[i+1:]...)
 		}
 	}

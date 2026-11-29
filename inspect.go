@@ -72,6 +72,7 @@ func (c *Cluster) uiHandler() http.Handler {
 	mux.HandleFunc("GET /api/pending", c.handlePending)
 	mux.HandleFunc("GET /api/sched", c.handleSched)
 	mux.HandleFunc("GET /api/streams", c.handleStreams)
+	mux.HandleFunc("GET /api/metrics", c.handleMetrics)
 	runAPI{store: c.inspectStore}.register(mux)
 	// pprof on the same local endpoint: /debug/pprof/goroutine for a live
 	// goroutine profile by call site, /debug/pprof/trace for goroutine churn.
@@ -134,6 +135,8 @@ type workerView struct {
 	IdleSince *time.Time `json:"idleSince,omitempty"`
 	// Stats is the worker's latest report of its own resource use.
 	Stats *workerStats `json:"stats,omitempty"`
+	// Metrics is what its latest metrics say of its slot queue and its broker.
+	Metrics *workerMetricsView `json:"metrics,omitempty"`
 	// Advice is set when its concurrency looks too high for the work.
 	Advice *concurrencyAdvice `json:"advice,omitempty"`
 }
@@ -159,6 +162,7 @@ func (c *Cluster) handleWorkers(w http.ResponseWriter, _ *http.Request) {
 			a := *wk.advice
 			v.Advice = &a
 		}
+		v.Metrics = viewMetrics(wk.metrics, wk.prevMetrics)
 		if !wk.idleSince.IsZero() {
 			t := wk.idleSince
 			v.IdleSince = &t

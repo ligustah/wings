@@ -16,10 +16,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	streams "github.com/ligustah/durable_streams"
 	"github.com/ligustah/durable_streams/broker/embed"
 	"github.com/ligustah/durable_streams/broker/protos"
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
+	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 
 	"github.com/ligustah/wings/flow"
@@ -43,7 +45,7 @@ type workerNode struct {
 	// is preempted and reloaded in place; zero disables preemption. From
 	// Config.PreemptAfter (WINGS_PREEMPT_AFTER). See yield.go and slots.go.
 	preemptAfter time.Duration
-	log            *slog.Logger
+	log          *slog.Logger
 
 	// slots bounds how many threads run here at once. See slots.go.
 	slots *slots
@@ -680,8 +682,8 @@ type servedBroker struct {
 	lis    net.Listener
 }
 
-func startServedBroker(dir, listen string, log *slog.Logger) (*servedBroker, error) {
-	b, err := embed.StartInProcess(embed.InProcessConfig{Dir: dir, Logger: streamLogger(log)})
+func startServedBroker(dir, listen string, log *slog.Logger, metrics streams.Metrics) (*servedBroker, error) {
+	b, err := embed.StartInProcess(embed.InProcessConfig{Dir: dir, Logger: streamLogger(log), Metrics: metrics})
 	if err != nil {
 		return nil, fmt.Errorf("wings: start broker: %w", err)
 	}
@@ -718,9 +720,9 @@ func (s *servedBroker) addr() string { return s.lis.Addr().String() }
 
 // workerStore is where a worker keeps its streams: the coordinator's engine,
 // dialed over WINGS_BROKER in shared-broker mode and holding no data of its own,
-// or a served broker of its own otherwise. It returns a client, the address to
-// announce, and a close.
-func workerStore(log *slog.Logger) (*dsclient.Client, string, func(), error) {
+// or a served broker of its own otherwise, recording into metrics. It returns a
+// client, the address to announce, and a close.
+func workerStore(log *slog.Logger, metrics streams.Metrics) (*dsclient.Client, string, func(), error) {
 	if broker := os.Getenv(envBroker); broker != "" {
 		backend, err := dialWorker(broker)
 		if err != nil {
@@ -741,7 +743,7 @@ func workerStore(log *slog.Logger) (*dsclient.Client, string, func(), error) {
 	if listen == "" {
 		listen = "127.0.0.1:0"
 	}
-	b, err := startServedBroker(dir, listen, log)
+	b, err := startServedBroker(dir, listen, log, metrics)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -784,6 +786,17 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 		id = "worker"
 	}
 
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { log.Debug("wings: metrics", "err", err) }))
+	metrics, err := newWorkerMetrics(workerStatsInterval)
+	if err != nil {
+		return fmt.Errorf("wings: worker metrics: %w", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = metrics.shutdown(ctx)
+	}()
+
 	// Three ways a worker gets its streams. In p2p mode it runs its own node of
 	// the replicated cluster, joining the coordinator. Otherwise it dials the
 	// coordinator's shared engine, or stands up a served broker of its own.
@@ -791,15 +804,14 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 		client     *dsclient.Client
 		addr       string
 		closeStore func()
-		err        error
 	)
 	if os.Getenv(envP2PJoin) != "" {
 		var wn *p2pNode
-		if wn, err = startWorkerP2PNode(ctx, id, log); err != nil {
+		if wn, err = startWorkerP2PNode(ctx, id, log, metrics.streams); err != nil {
 			return err
 		}
 		client, addr, closeStore = wn.client, wn.peerAddr, wn.close
-	} else if client, addr, closeStore, err = workerStore(log); err != nil {
+	} else if client, addr, closeStore, err = workerStore(log, metrics.streams); err != nil {
 		return err
 	}
 	defer closeStore()
@@ -817,6 +829,9 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 	// Only a worker process reports: an in-process worker would report the
 	// coordinator's process as its own.
 	go n.reportStats(ctx)
+	if err := metrics.attach(n); err != nil {
+		n.log.Warn("wings: worker metrics are off", "err", err)
+	}
 
 	// The parent reads this to know the worker is up, so it must be first on
 	// stdout and flushed before anything blocks.
