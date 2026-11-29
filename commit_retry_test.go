@@ -53,3 +53,37 @@ func TestACommitTurnedAwayForNowIsSentAgain(t *testing.T) {
 		t.Fatalf("got %v after %d commits; want one once the caller has given up", err, tx.calls)
 	}
 }
+
+// THE POINT: a write is sent again only while a broker turns it away
+// unexecuted for not having caught up; a bare Unavailable may have landed, so it
+// is returned, as is any other failure.
+func TestAWriteIsResentOnlyWhileRefusedUnexecuted(t *testing.T) {
+	behind := status.Error(codes.Unavailable, "this broker has not caught up with the cluster yet, so it cannot say how many copies of x/0 are in sync; retry")
+	lost := status.Error(codes.Unavailable, "connection reset")
+	script := func(errs ...error) func() (int, error) {
+		return func() (int, error) {
+			if len(errs) == 0 {
+				return 1, nil
+			}
+			err := errs[0]
+			errs = errs[1:]
+			return 0, err
+		}
+	}
+
+	calls := 0
+	op := script(behind, behind)
+	if v, err := patiently(t.Context(), notCaughtUp, func() (int, error) { calls++; return op() }); err != nil || v != 1 || calls != 3 {
+		t.Fatalf("got %d %v after %d tries; want success on the third", v, err, calls)
+	}
+	calls = 0
+	op = script(lost)
+	if _, err := patiently(t.Context(), notCaughtUp, func() (int, error) { calls++; return op() }); !errors.Is(err, lost) || calls != 1 {
+		t.Fatalf("got %v after %d tries; a write that may have landed is not resent", err, calls)
+	}
+	calls = 0
+	op = script(lost, lost)
+	if _, err := patiently(t.Context(), unavailable, func() (int, error) { calls++; return op() }); err != nil || calls != 3 {
+		t.Fatalf("got %v after %d tries; a read is retried past any Unavailable", err, calls)
+	}
+}

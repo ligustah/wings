@@ -94,10 +94,10 @@ func (c *Cluster) submitter(w *workerConn) {
 		}
 		var err error
 		if len(jobs) > 0 {
-			_, err = w.jobs.Append(w.ctx, jobs)
+			_, err = patiently(w.ctx, notCaughtUp, func() ([]int64, error) { return w.jobs.Append(w.ctx, jobs) })
 		}
 		if len(nested) > 0 {
-			if _, nerr := w.nested.Append(w.ctx, nested); nerr != nil && err == nil {
+			if _, nerr := patiently(w.ctx, notCaughtUp, func() ([]int64, error) { return w.nested.Append(w.ctx, nested) }); nerr != nil && err == nil {
 				err = nerr
 			}
 		}

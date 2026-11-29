@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -485,3 +486,38 @@ func (tx *coordTx) AppendTo(ctx context.Context, name string, ev *protos.Event) 
 
 func (tx *coordTx) Commit(ctx context.Context) error { return tx.out.commitIfDue(ctx) }
 func (tx *coordTx) Flush(ctx context.Context) error  { return tx.out.commit(ctx) }
+
+// refusalRetries bounds patiently: some 30s.
+const refusalRetries = 200
+
+// patiently runs op again while it fails as retry says, for up to some 30s or
+// until ctx ends. After a restart a broker refuses for a moment and asks for a
+// retry; op must be safe to repeat after such a failure.
+func patiently[T any](ctx context.Context, retry func(error) bool, op func() (T, error)) (T, error) {
+	var (
+		v   T
+		err error
+	)
+	for try := 0; try < refusalRetries; try++ {
+		if v, err = op(); err == nil || !retry(err) {
+			return v, err
+		}
+		select {
+		case <-ctx.Done():
+			return v, err
+		case <-time.After(txBeginBackoff):
+		}
+	}
+	return v, err
+}
+
+// unavailable is any Unavailable: the retry for an op that is safe to repeat
+// whatever happened, such as a read.
+func unavailable(err error) bool { return status.Code(err) == codes.Unavailable }
+
+// notCaughtUp is a broker turning a write away unexecuted because it has not
+// caught up with the cluster: the retry for a write that must not land twice.
+func notCaughtUp(err error) bool {
+	return status.Code(err) == codes.Unavailable &&
+		strings.Contains(status.Convert(err).Message(), "has not caught up with the cluster")
+}

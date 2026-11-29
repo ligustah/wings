@@ -83,7 +83,7 @@ func (l *machineLog) outstanding(ctx context.Context) ([]string, error) {
 	state := map[string]string{}
 
 	for from := int64(0); ; {
-		recs, err := l.stream.Read(ctx, from, 512)
+		recs, err := patiently(ctx, unavailable, func() ([]dsclient.OffsetRecord[machineRecord], error) { return l.stream.Read(ctx, from, 512) })
 		if err != nil {
 			return nil, fmt.Errorf("wings: read %s at %d: %w", machineStream, from, err)
 		}
@@ -118,7 +118,7 @@ func (l *machineLog) workerFor(ctx context.Context, lease string) (string, error
 	}
 	var worker string
 	for from := int64(0); ; {
-		recs, err := l.stream.Read(ctx, from, 512)
+		recs, err := patiently(ctx, unavailable, func() ([]dsclient.OffsetRecord[machineRecord], error) { return l.stream.Read(ctx, from, 512) })
 		if err != nil {
 			return "", fmt.Errorf("wings: read %s at %d: %w", machineStream, from, err)
 		}

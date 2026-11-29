@@ -128,7 +128,7 @@ func (c *Cluster) outstandingInJournal(ctx context.Context) ([]*recoveredJob, er
 	jobs := map[string]*recoveredJob{}
 	var order []string
 	for from := int64(0); ; {
-		recs, err := s.Read(ctx, from, 512)
+		recs, err := patiently(ctx, unavailable, func() ([]dsclient.OffsetRecord[journalEntry], error) { return s.Read(ctx, from, 512) })
 		if err != nil {
 			return nil, fmt.Errorf("wings: read %s at %d: %w", journalStream, from, err)
 		}
@@ -208,7 +208,7 @@ func (c *Cluster) mirroredResults(ctx context.Context) (map[string]resultEnvelop
 			return nil, fmt.Errorf("wings: open %s: %w", name, err)
 		}
 		for from := int64(0); ; {
-			recs, err := s.Read(ctx, from, 512)
+			recs, err := patiently(ctx, unavailable, func() ([]dsclient.OffsetRecord[mirroredResult], error) { return s.Read(ctx, from, 512) })
 			if err != nil {
 				return nil, fmt.Errorf("wings: read %s at %d: %w", name, from, err)
 			}
@@ -261,7 +261,7 @@ func (c *Cluster) settledResults(ctx context.Context, client *dsclient.Client) (
 			return nil, fmt.Errorf("wings: open %s: %w", name, err)
 		}
 		for from := int64(0); ; {
-			recs, err := s.Read(ctx, from, 512)
+			recs, err := patiently(ctx, unavailable, func() ([]dsclient.OffsetRecord[resultEnvelope], error) { return s.Read(ctx, from, 512) })
 			if err != nil {
 				return nil, fmt.Errorf("wings: read %s at %d: %w", name, from, err)
 			}
