@@ -9,50 +9,67 @@ import (
 // THE POINT: a run a coordinator was carrying when it died is recorded as
 // unfinished, so the next coordinator over the cluster resumes it unasked —
 // it need not be told which workflow to run — and, once it ends, forgets it.
+// Whether the predecessor died as the run forked a thread, before the fork was
+// on record, or once the thread ran, the thread is carried on, not failed.
 func TestARestartedCoordinatorResumesTheRunsLeftUnfinished(t *testing.T) {
-	dir := t.TempDir()
-	cfg := Config{Target: InProcess(), Workers: 1, Dir: dir}
-	rejoined = ""
+	for _, tc := range []struct {
+		name  string
+		ready func(p *pendingJob) bool
+	}{
+		{"just forked", func(*pendingJob) bool { return true }},
+		{"thread running", func(p *pendingJob) bool { return !p.started.IsZero() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := Config{Target: InProcess(), Workers: 1, Dir: dir}
+			rejoined = ""
 
-	first, err := Start(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	firstDone := make(chan error, 1)
-	go func() { firstDone <- first.RunWorkflow(t.Context(), spawnsASlowChild, 2*time.Second) }()
-	if !eventually(t, 10*time.Second, func() bool {
-		first.mu.Lock()
-		defer first.mu.Unlock()
-		return len(first.pending) > 0
-	}) {
-		t.Fatal("the run never forked its child")
-	}
-	abandon(t, first)
-	<-firstDone
+			first, err := Start(t.Context(), cfg)
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			firstDone := make(chan error, 1)
+			go func() { firstDone <- first.RunWorkflow(t.Context(), spawnsASlowChild, 2*time.Second) }()
+			if !eventually(t, 10*time.Second, func() bool {
+				first.mu.Lock()
+				defer first.mu.Unlock()
+				for _, p := range first.pending {
+					if tc.ready(p) {
+						return true
+					}
+				}
+				return false
+			}) {
+				t.Fatal("the run's thread never got that far")
+			}
+			abandon(t, first)
+			<-firstDone
 
-	second, err := Start(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("restart: %v", err)
-	}
-	defer func() {
-		if err := second.Stop(context.Background()); err != nil {
-			t.Errorf("Stop: %v", err)
-		}
-	}()
-	resumed, err := second.resumeRuns(t.Context(), "")
-	if err != nil {
-		t.Fatalf("ResumeRuns: %v", err)
-	}
-	if resumed != 1 || rejoined != "finished" {
-		t.Fatalf("resumed %d runs, the child gave %q; want the one run carried to its end", resumed, rejoined)
-	}
-	second.openRuns.flush()
-	left, err := second.openRuns.latest(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(left) != 0 {
-		t.Fatalf("runs still recorded as unfinished after they ended: %v", left)
+			second, err := Start(t.Context(), cfg)
+			if err != nil {
+				t.Fatalf("restart: %v", err)
+			}
+			defer func() {
+				if err := second.Stop(context.Background()); err != nil {
+					t.Errorf("Stop: %v", err)
+				}
+			}()
+			resumed, err := second.resumeRuns(t.Context(), "")
+			if err != nil {
+				t.Fatalf("ResumeRuns: %v", err)
+			}
+			if resumed != 1 || rejoined != "finished" {
+				t.Fatalf("resumed %d runs, the thread gave %q; want the one run carried to its end", resumed, rejoined)
+			}
+			second.openRuns.flush()
+			left, err := second.openRuns.latest(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(left) != 0 {
+				t.Fatalf("runs still recorded as unfinished after they ended: %v", left)
+			}
+		})
 	}
 }
 

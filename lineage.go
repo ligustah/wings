@@ -51,14 +51,25 @@ func (c *Cluster) hydrateLineage(ctx context.Context, w *workerConn, job jobEnve
 	run := runOf(job)
 	ancestors := job.Lineage[:len(job.Lineage)-1]
 	// Idempotency: the ancestors' streams commit together in one transaction, so any
-	// one being present means the whole set is.
+	// one holding a record means the whole set is there. Not the stream existing:
+	// it is created before the transaction, which a hydrate cut short never commits.
 	first := historyName(job.ID, job.Attempt, ancestors[0])
 	ok, err := flow.StreamExists(ctx, w.client, first)
 	if err != nil {
 		return fmt.Errorf("wings: look for the history of job %s on worker %s: %w", job.ID, w.id, err)
 	}
 	if ok {
-		return nil
+		st, err := eventStream[*protos.Event](w.client, first)
+		if err != nil {
+			return err
+		}
+		recs, err := patiently(ctx, unavailable, func() ([]dsclient.OffsetRecord[*protos.Event], error) { return st.Read(ctx, 0, 1) })
+		if err != nil {
+			return fmt.Errorf("wings: look for the history of job %s on worker %s: %w", job.ID, w.id, err)
+		}
+		if len(recs) > 0 {
+			return nil
+		}
 	}
 
 	byThread := make(map[string][]*protos.Event, len(ancestors))

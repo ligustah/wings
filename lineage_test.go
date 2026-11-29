@@ -3,6 +3,7 @@ package wings
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ligustah/wings/flow"
 	"github.com/ligustah/wings/flow/protos"
@@ -245,5 +246,38 @@ func TestAThreadOfABareRunRunsOnTheCoordinator(t *testing.T) {
 	}
 	if !strings.HasSuffix(ran, ":") {
 		t.Fatalf("the thread ran on %q, want the coordinator", ran)
+	}
+}
+
+// THE POINT: a hydrate cut short leaves an ancestor's stream created but empty,
+// and that is not the ancestors being there: the next hydrate fills it rather
+// than send the job to replay its root from nothing.
+func TestAnEmptyAncestorStreamIsHydratedAgain(t *testing.T) {
+	c := start(t, Config{Workers: 1})
+	if err := c.RunWorkflow(t.Context(), spawnsASlowChild, time.Millisecond); err != nil {
+		t.Fatalf("RunWorkflow: %v", err)
+	}
+	w := c.fleet()[0]
+	job := jobEnvelope{
+		ID: "rehydrated", Run: "test.spawnsASlowChild", Thread: "main.0",
+		Root: flow.Root{Workflow: "test.spawnsASlowChild"}, Lineage: []string{"main", "main.0"},
+	}
+	name := historyName(job.ID, job.Attempt, "main")
+	if err := ensureStream(t.Context(), w.client, name); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.hydrateLineage(t.Context(), w, job); err != nil {
+		t.Fatalf("hydrateLineage: %v", err)
+	}
+	st, err := eventStream[*protos.Event](w.client, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := st.Read(t.Context(), 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) == 0 {
+		t.Fatal("the ancestor's stream is still empty: the hydrate took its being there for its history")
 	}
 }
