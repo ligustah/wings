@@ -140,19 +140,26 @@ func (p *gcpProvisioner) lookUpPrice(ctx context.Context) {
 				return
 			}
 			p.perHour.Store(math.Float64bits(perHour))
-			p.cpus.Store(cpus) // last: perCPU takes a known cpus to mean a known price
+			p.cpus.Store(cpus) // last: perJob takes a known cpus to mean a known price
 			p.cfg.Logger.Info("wings: machine price", "type", p.cfg.MachineType, "zone", p.cfg.Zone, "spot", p.cfg.Preemptible,
 				"usd_per_hour", fmt.Sprintf("%.4f", perHour))
 		}()
 	})
 }
 
-// perCPU is what one vCPU of its machines costs per hour, zero until known.
-func (p *gcpProvisioner) perCPU() float64 {
-	if n := p.cpus.Load(); n > 0 {
-		return math.Float64frombits(p.perHour.Load()) / float64(n)
+// perJob is what one job's slot on its machines costs per hour, given how many
+// jobs a machine of so many vCPUs runs (one per vCPU when slots is nil); zero
+// until known.
+func (p *gcpProvisioner) perJob(slots func(cpus int) int) float64 {
+	n := int(p.cpus.Load())
+	if n <= 0 {
+		return 0
 	}
-	return 0
+	jobs := n
+	if slots != nil {
+		jobs = max(1, slots(n))
+	}
+	return math.Float64frombits(p.perHour.Load()) / float64(jobs)
 }
 
 // HourlyPrice implements [wings.Priced]: the price looked up for its

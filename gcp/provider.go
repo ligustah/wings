@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/ligustah/wings"
 )
@@ -37,7 +38,7 @@ func (p *provider) Flags(fs *flag.FlagSet) {
 		"a comma-separated list falls back zone by zone when one is out of capacity")
 	fs.StringVar(&p.machineType, "machine-type", "", "machine type (default e2-standard-4); "+
 		"a comma-separated list falls back type by type, each tried in every zone before the next, "+
-		"cheapest per vCPU first once the billing catalog has priced them all")
+		"cheapest per job first once the billing catalog has priced them all")
 	fs.StringVar(&p.image, "image", "", "source image (default the latest Debian 12)")
 	fs.Int64Var(&p.diskGB, "disk-gb", 0, "boot disk size in GB (default 50)")
 	fs.BoolVar(&p.preemptible, "spot", true,
@@ -86,16 +87,29 @@ func (p *provider) New() (wings.Provisioner, error) {
 }
 
 // cheapestFirst tries its provisioners in the order given until every one's
-// price is known, and from then on cheapest per vCPU first, the order given
+// price is known, and from then on cheapest per job first, the order given
 // among equals.
-type cheapestFirst struct{ ps []*gcpProvisioner }
+type cheapestFirst struct {
+	ps    []*gcpProvisioner
+	slots atomic.Pointer[func(cpus int) int]
+}
 
-var _ wings.Reattacher = (*cheapestFirst)(nil)
+var (
+	_ wings.Reattacher = (*cheapestFirst)(nil)
+	_ wings.JobSized   = (*cheapestFirst)(nil)
+)
+
+// SizeJobs implements [wings.JobSized].
+func (c *cheapestFirst) SizeJobs(slots func(cpus int) int) { c.slots.Store(&slots) }
 
 func (c *cheapestFirst) order() []*gcpProvisioner {
+	var slots func(int) int
+	if s := c.slots.Load(); s != nil {
+		slots = *s
+	}
 	order := slices.Clone(c.ps)
-	if !slices.ContainsFunc(order, func(p *gcpProvisioner) bool { return p.perCPU() == 0 }) {
-		slices.SortStableFunc(order, func(a, b *gcpProvisioner) int { return cmp.Compare(a.perCPU(), b.perCPU()) })
+	if !slices.ContainsFunc(order, func(p *gcpProvisioner) bool { return p.perJob(slots) == 0 }) {
+		slices.SortStableFunc(order, func(a, b *gcpProvisioner) int { return cmp.Compare(a.perJob(slots), b.perJob(slots)) })
 	}
 	return order
 }

@@ -51,6 +51,13 @@ type Machine interface {
 	Close(ctx context.Context) error
 }
 
+// JobSized is a [Provisioner] that weighs its machine types by what a job costs
+// on each. Optional: [Start] tells it how many jobs a worker on a machine of so
+// many CPUs runs, before it provisions anything.
+type JobSized interface {
+	SizeJobs(slots func(cpus int) int)
+}
+
 // Priced is a [Machine] that knows what it costs to keep running. Optional:
 // with it, wings fills the machines cheapest per slot first, and empties and
 // retires the costliest first.

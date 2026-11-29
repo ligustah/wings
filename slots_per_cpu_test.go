@@ -52,3 +52,33 @@ func TestAutoscalingSizesNewWorkersByTheLiveOnes(t *testing.T) {
 		t.Fatalf("got %d; want the largest live worker's 8", n)
 	}
 }
+
+type sizedCloud struct {
+	Provisioner
+	slots func(cpus int) int
+}
+
+func (s *sizedCloud) SizeJobs(slots func(cpus int) int) { s.slots = slots }
+
+// THE POINT: a provider that weighs its machine types by what a job costs is
+// told how many jobs a machine of each size runs, as the workers will size
+// themselves.
+func TestAJobSizedProviderIsToldHowManyJobsAMachineRuns(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	cloud := &sizedCloud{Provisioner: newFakeCloud(t).provisioner()}
+	c, err := Start(t.Context(), Config{Target: Remote(cloud), Workers: 1, CPUsPerJob: 2, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := c.Stop(t.Context()); err != nil {
+		t.Errorf("Stop: %v", err)
+	}
+	if cloud.slots == nil {
+		t.Fatal("the provider was never told how jobs are sized")
+	}
+	if got := cloud.slots(8); got != 4 {
+		t.Fatalf("an 8-CPU machine runs %d jobs, want 4", got)
+	}
+}

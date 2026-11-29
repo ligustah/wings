@@ -413,6 +413,9 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		cfg.Scaling = fixedFleet(cfg.workers())
 	}
 	slotsPerWorkerVary := cfg.Concurrency == 0 && cfg.Scaling.JobsPerWorker < 1
+	if sized, ok := cfg.Target.prov.(JobSized); ok {
+		sized.SizeJobs(func(cpus int) int { return workerSlots(cfg.Concurrency, cfg.CPUsPerJob, cpus) })
+	}
 	cfg.Scaling = cfg.Scaling.withDefaults(cfg.Concurrency)
 
 	streamCompression = cfg.Compression.resolve()

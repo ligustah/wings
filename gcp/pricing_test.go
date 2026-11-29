@@ -68,13 +68,26 @@ func pricedProvisioner(machineType string, perHour float64, cpus int32) *gcpProv
 
 // THE POINT: machine types are launched cheapest per vCPU first once every
 // price is known, and in the order given until then.
-func TestFallbacksLaunchTheCheapestPerCPUFirst(t *testing.T) {
+func TestFallbacksLaunchTheCheapestPerJobFirst(t *testing.T) {
 	big := pricedProvisioner("n2-standard-8", 0.40, 8)    // $0.050 a vCPU
 	cheap := pricedProvisioner("t2d-standard-4", 0.16, 4) // $0.040 a vCPU
 	small := pricedProvisioner("e2-standard-2", 0.10, 2)  // $0.050 a vCPU
 	c := &cheapestFirst{ps: []*gcpProvisioner{big, small, cheap}}
 	if got := names(c.order()); got != "t2d-standard-4 n2-standard-8 e2-standard-2" {
 		t.Fatalf("order %s", got)
+	}
+
+	// Three vCPUs a job: each type runs one job, the 8-vCPU type two, so the
+	// 2-vCPU type is cheapest at $0.10 a job, then $0.16, then $0.20.
+	c.SizeJobs(func(cpus int) int { return cpus / 3 })
+	if got := names(c.order()); got != "e2-standard-2 t2d-standard-4 n2-standard-8" {
+		t.Fatalf("three vCPUs a job, order %s", got)
+	}
+	// Four jobs a machine whatever its size: the cheapest machine is the
+	// cheapest job.
+	c.SizeJobs(func(int) int { return 4 })
+	if got := names(c.order()); got != "e2-standard-2 t2d-standard-4 n2-standard-8" {
+		t.Fatalf("four jobs a machine, order %s", got)
 	}
 
 	unknown := pricedProvisioner("c3-standard-4", 0, 0)
