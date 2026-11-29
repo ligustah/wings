@@ -193,8 +193,8 @@ func (c *Cluster) unservedLocked(now time.Time) int {
 			slots += max(1, c.slotsOf(w))
 		}
 	}
-	var free []time.Duration
 	var queued []*pendingJob
+	onWorker := map[*workerConn][]*pendingJob{}
 	for _, p := range c.pending {
 		if !p.wantsSlot() {
 			continue
@@ -203,11 +203,24 @@ func (c *Cluster) unservedLocked(now time.Time) int {
 			queued = append(queued, p)
 			continue
 		}
-		left := never
-		if d, ok := c.runTime[p.job.Func]; ok {
-			left = max(d-now.Sub(p.started), 0)
+		onWorker[p.worker] = append(onWorker[p.worker], p)
+	}
+	// A started job's thread that waited and woke needs a slot again, so a
+	// worker's started jobs beyond its slots are waiting, not running.
+	var free []time.Duration
+	for w, ps := range onWorker {
+		if n := c.slotsOf(w); n > 0 && len(ps) > n {
+			slices.SortFunc(ps, func(a, b *pendingJob) int { return a.started.Compare(b.started) })
+			queued = append(queued, ps[n:]...)
+			ps = ps[:n]
 		}
-		free = append(free, left)
+		for _, p := range ps {
+			left := never
+			if d, ok := c.runTime[p.job.Func]; ok {
+				left = max(d-now.Sub(p.started), 0)
+			}
+			free = append(free, left)
+		}
 	}
 	if boot <= 0 {
 		return len(queued)

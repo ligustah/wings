@@ -569,6 +569,10 @@ func TestUnservedIsWhatTheLiveSlotsLeaveForANewWorker(t *testing.T) {
 			append(queued("a", 4), running("x", 0), running("x", 0)), 4},
 		{"a free slot takes one job of unknown run time", 80 * time.Second,
 			append(queued("x", 3), running("a", 75*time.Second)), 1},
+		{"started jobs beyond the slots wait for one", 80 * time.Second,
+			[]*pendingJob{running("x", 3), running("x", 2), running("x", 1), running("x", 0)}, 2},
+		{"started jobs beyond the slots, no boot timed yet", 0,
+			[]*pendingJob{running("a", 3), running("a", 2), running("a", 1)}, 1},
 	}
 	for _, tc := range cases {
 		c := &Cluster{
