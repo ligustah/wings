@@ -124,6 +124,7 @@ type gcpProvisioner struct {
 	// looked up (pricing.go).
 	priceOnce sync.Once
 	perHour   atomic.Uint64
+	cpus      atomic.Int32
 
 	// refusal is why this zone is passed over without being asked, until
 	// refusedUntil, or for good when that is zero.

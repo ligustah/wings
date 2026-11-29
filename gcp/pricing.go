@@ -104,28 +104,28 @@ func regionOf(zone string) string {
 // hourlyPrice is what one instance of cfg costs per hour: its vCPUs and memory
 // at its family's rates in its region. Zero, with the reason, when the catalog
 // or the machine type cannot be read or the family is not listed.
-func hourlyPrice(ctx context.Context, cfg Config) (float64, error) {
+func hourlyPrice(ctx context.Context, cfg Config) (perHour float64, cpus int32, err error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	types, err := compute.NewMachineTypesRESTClient(ctx, cfg.ClientOptions...)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer types.Close()
 	mt, err := types.Get(ctx, &computepb.GetMachineTypeRequest{Project: cfg.Project, Zone: cfg.Zone, MachineType: cfg.MachineType})
 	if err != nil {
-		return 0, fmt.Errorf("machine type %s: %w", cfg.MachineType, err)
+		return 0, 0, fmt.Errorf("machine type %s: %w", cfg.MachineType, err)
 	}
 	skus, err := computeSkus(context.WithoutCancel(ctx), cfg.ClientOptions)
 	if err != nil {
-		return 0, fmt.Errorf("billing catalog: %w", err)
+		return 0, 0, fmt.Errorf("billing catalog: %w", err)
 	}
 	family := strings.ToUpper(strings.SplitN(cfg.MachineType, "-", 2)[0])
 	r, ok := familyRates(skus, family, regionOf(cfg.Zone), cfg.Preemptible)
 	if !ok {
-		return 0, fmt.Errorf("no %s prices for %s in the billing catalog", family, regionOf(cfg.Zone))
+		return 0, 0, fmt.Errorf("no %s prices for %s in the billing catalog", family, regionOf(cfg.Zone))
 	}
-	return float64(mt.GetGuestCpus())*r.core + float64(mt.GetMemoryMb())/1024*r.ram, nil
+	return float64(mt.GetGuestCpus())*r.core + float64(mt.GetMemoryMb())/1024*r.ram, mt.GetGuestCpus(), nil
 }
 
 // lookUpPrice starts reading what this provisioner's machines cost, once and in
@@ -134,16 +134,25 @@ func hourlyPrice(ctx context.Context, cfg Config) (float64, error) {
 func (p *gcpProvisioner) lookUpPrice(ctx context.Context) {
 	p.priceOnce.Do(func() {
 		go func() {
-			perHour, err := hourlyPrice(context.WithoutCancel(ctx), p.cfg)
+			perHour, cpus, err := hourlyPrice(context.WithoutCancel(ctx), p.cfg)
 			if err != nil {
 				p.cfg.Logger.Info("wings: machines will be placed without their price", "type", p.cfg.MachineType, "zone", p.cfg.Zone, "err", err)
 				return
 			}
 			p.perHour.Store(math.Float64bits(perHour))
+			p.cpus.Store(cpus) // last: perCPU takes a known cpus to mean a known price
 			p.cfg.Logger.Info("wings: machine price", "type", p.cfg.MachineType, "zone", p.cfg.Zone, "spot", p.cfg.Preemptible,
 				"usd_per_hour", fmt.Sprintf("%.4f", perHour))
 		}()
 	})
+}
+
+// perCPU is what one vCPU of its machines costs per hour, zero until known.
+func (p *gcpProvisioner) perCPU() float64 {
+	if n := p.cpus.Load(); n > 0 {
+		return math.Float64frombits(p.perHour.Load()) / float64(n)
+	}
+	return 0
 }
 
 // HourlyPrice implements [wings.Priced]: the price looked up for its

@@ -1,10 +1,13 @@
 package gcp
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/ligustah/wings"
@@ -33,7 +36,8 @@ func (p *provider) Flags(fs *flag.FlagSet) {
 	fs.StringVar(&p.zone, "zone", "", "GCP zone, e.g. europe-west1-b (required for -provider gcp); "+
 		"a comma-separated list falls back zone by zone when one is out of capacity")
 	fs.StringVar(&p.machineType, "machine-type", "", "machine type (default e2-standard-4); "+
-		"a comma-separated list falls back type by type, each tried in every zone before the next")
+		"a comma-separated list falls back type by type, each tried in every zone before the next, "+
+		"cheapest per vCPU first once the billing catalog has priced them all")
 	fs.StringVar(&p.image, "image", "", "source image (default the latest Debian 12)")
 	fs.Int64Var(&p.diskGB, "disk-gb", 0, "boot disk size in GB (default 50)")
 	fs.BoolVar(&p.preemptible, "spot", true,
@@ -73,11 +77,44 @@ func (p *provider) New() (wings.Provisioner, error) {
 	if len(cfgs) == 1 {
 		return New(cfgs[0]), nil
 	}
-	specs := make([]wings.ProvisionerSpec, len(cfgs))
+	ps := make([]*gcpProvisioner, len(cfgs))
 	for i, c := range cfgs {
-		specs[i] = wings.ProvisionerSpec{Provisioner: New(c)}
+		ps[i] = New(c).(*gcpProvisioner)
+		ps[i].lookUpPrice(context.Background())
 	}
-	return wings.Provisioners(specs...), nil
+	return &cheapestFirst{ps: ps}, nil
+}
+
+// cheapestFirst tries its provisioners in the order given until every one's
+// price is known, and from then on cheapest per vCPU first, the order given
+// among equals.
+type cheapestFirst struct{ ps []*gcpProvisioner }
+
+var _ wings.Reattacher = (*cheapestFirst)(nil)
+
+func (c *cheapestFirst) order() []*gcpProvisioner {
+	order := slices.Clone(c.ps)
+	if !slices.ContainsFunc(order, func(p *gcpProvisioner) bool { return p.perCPU() == 0 }) {
+		slices.SortStableFunc(order, func(a, b *gcpProvisioner) int { return cmp.Compare(a.perCPU(), b.perCPU()) })
+	}
+	return order
+}
+
+func (c *cheapestFirst) chain() wings.Reattacher {
+	order := c.order()
+	specs := make([]wings.ProvisionerSpec, len(order))
+	for i, p := range order {
+		specs[i] = wings.ProvisionerSpec{Provisioner: p}
+	}
+	return wings.Provisioners(specs...).(wings.Reattacher)
+}
+
+func (c *cheapestFirst) Provision(ctx context.Context, leases []string) ([]wings.Machine, error) {
+	return c.chain().Provision(ctx, leases)
+}
+
+func (c *cheapestFirst) Reattach(ctx context.Context, leases []string) ([]wings.Machine, error) {
+	return c.chain().Reattach(ctx, leases)
 }
 
 // fallbacks is base in every zone for each machine type, in the order they are

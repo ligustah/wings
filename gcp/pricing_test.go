@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"math"
+	"strings"
 	"testing"
 
 	"google.golang.org/api/cloudbilling/v1"
@@ -55,3 +56,38 @@ func TestFamilyRatesPickTheMatchingSkus(t *testing.T) {
 }
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+
+func pricedProvisioner(machineType string, perHour float64, cpus int32) *gcpProvisioner {
+	p := &gcpProvisioner{cfg: Config{MachineType: machineType}}
+	if cpus > 0 {
+		p.perHour.Store(math.Float64bits(perHour))
+		p.cpus.Store(cpus)
+	}
+	return p
+}
+
+// THE POINT: machine types are launched cheapest per vCPU first once every
+// price is known, and in the order given until then.
+func TestFallbacksLaunchTheCheapestPerCPUFirst(t *testing.T) {
+	big := pricedProvisioner("n2-standard-8", 0.40, 8)    // $0.050 a vCPU
+	cheap := pricedProvisioner("t2d-standard-4", 0.16, 4) // $0.040 a vCPU
+	small := pricedProvisioner("e2-standard-2", 0.10, 2)  // $0.050 a vCPU
+	c := &cheapestFirst{ps: []*gcpProvisioner{big, small, cheap}}
+	if got := names(c.order()); got != "t2d-standard-4 n2-standard-8 e2-standard-2" {
+		t.Fatalf("order %s", got)
+	}
+
+	unknown := pricedProvisioner("c3-standard-4", 0, 0)
+	c = &cheapestFirst{ps: []*gcpProvisioner{big, unknown, cheap}}
+	if got := names(c.order()); got != "n2-standard-8 c3-standard-4 t2d-standard-4" {
+		t.Fatalf("with a price unknown, order %s; want as given", got)
+	}
+}
+
+func names(ps []*gcpProvisioner) string {
+	var out []string
+	for _, p := range ps {
+		out = append(out, p.cfg.MachineType)
+	}
+	return strings.Join(out, " ")
+}
