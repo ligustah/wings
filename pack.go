@@ -134,6 +134,7 @@ func (c *Cluster) pack(now time.Time) {
 	for _, w := range live {
 		if w.vacating && (best == nil || best.w != w) {
 			w.vacating = false
+			c.noteWorkerLocked(w)
 		}
 	}
 	switch {
@@ -143,7 +144,10 @@ func (c *Cluster) pack(now time.Time) {
 		c.packCandidate, c.packSince = best.w, now
 	case now.Sub(c.packSince) >= settle:
 		c.packSince = now
-		best.w.vacating = true
+		if !best.w.vacating {
+			best.w.vacating = true
+			c.noteWorkerLocked(best.w)
+		}
 		if len(on[best.w]) == 0 {
 			break
 		}

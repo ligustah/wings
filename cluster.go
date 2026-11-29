@@ -115,6 +115,8 @@ type Cluster struct {
 	openRuns *stateStore[runRecord]
 	// settings is what the cluster runs with, for the next coordinator (settings.go).
 	settings *stateStore[settings]
+	// workerStates is what the coordinator decided about each worker (workerstate.go).
+	workerStates *stateStore[workerRecord]
 
 	// machines is the write-ahead record of provisioned machines, so a
 	// coordinator that restarts knows what it left running.
@@ -240,9 +242,11 @@ type workerConn struct {
 
 	// Guarded by Cluster.mu. blocked is how many inflight jobs have a thread
 	// waiting; inflight minus blocked is the worker's load.
-	inflight  int
-	blocked   int
-	draining  bool
+	inflight int
+	blocked  int
+	draining bool
+	// boot is how long the worker took to come up, zero when not timed.
+	boot      time.Duration
 	idleSince time.Time
 	// shedAt is when this worker may next be asked to hand back attempts it has
 	// no slot for. Guarded by Cluster.mu.
@@ -471,6 +475,9 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	if err == nil {
 		c.settings, err = openStateStore(ctx, client, log, configStateStream, noSettings)
 	}
+	if err == nil {
+		c.workerStates, err = openStateStore(ctx, client, log, workerStateStream, goneWorker)
+	}
 	if err == nil && asked.Inherit {
 		var last []settings
 		if last, err = c.settings.latest(ctx); err == nil && len(last) > 0 {
@@ -487,6 +494,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		c.openJobs.close()
 		c.openRuns.close()
 		c.settings.close()
+		c.workerStates.close()
 		_ = c.closeShared()
 		return nil, err
 	}
@@ -512,6 +520,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		c.openJobs.close()
 		c.openRuns.close()
 		c.settings.close()
+		c.workerStates.close()
 		_ = c.closeShared()
 		if c.uiSrv != nil {
 			_ = c.uiSrv.Close()
@@ -543,6 +552,9 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	workers, err := c.reattach(ctx)
 	if err != nil {
 		return fail(err, nil)
+	}
+	if err := c.restoreWorkers(ctx, workers); err != nil {
+		return fail(err, workers)
 	}
 	// And its outstanding jobs, before any worker is read, so an arriving result
 	// finds its job.
@@ -593,6 +605,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 // the machine is gone, so a crash between the two errs towards looking for a
 // machine that no longer exists rather than one that bills unwatched.
 func (c *Cluster) releaseWorker(ctx context.Context, w *workerConn, record bool) error {
+	c.workerStates.remove(w.id)
 	err := w.close(ctx)
 	c.dropWorkerStreams(ctx, w)
 	if w.lease == "" || !record {
@@ -731,6 +744,10 @@ func (c *Cluster) launch(ctx context.Context, n int) ([]*workerConn, error) {
 	if len(workers) > 0 {
 		c.mu.Lock()
 		c.bootTime = time.Since(began)
+		for _, w := range workers {
+			w.boot = c.bootTime
+			c.noteWorkerLocked(w)
+		}
 		c.mu.Unlock()
 	}
 	return workers, err
@@ -2231,9 +2248,14 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	c.mu.Unlock()
 
 	// While the workers still hold its replicas in p2p.
+	// The workers go below, after the stores close.
+	for _, w := range workers {
+		c.workerStates.remove(w.id)
+	}
 	c.openJobs.flush()
 	c.openRuns.flush()
 	c.settings.flush()
+	c.workerStates.flush()
 	c.cancel()
 	c.wg.Wait()
 
@@ -2244,6 +2266,7 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	c.openJobs.close()
 	c.openRuns.close()
 	c.settings.close()
+	c.workerStates.close()
 
 	// From here the workers go on purpose. In p2p they are the coordinator's
 	// peers, so every replication and raft failure that follows is expected, and

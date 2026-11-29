@@ -347,6 +347,7 @@ func (c *Cluster) scaleDown(n int, idle []*workerConn) {
 			continue
 		}
 		w.draining = true
+		c.noteWorkerLocked(w)
 		retire = append(retire, w)
 	}
 	c.mu.Unlock()
