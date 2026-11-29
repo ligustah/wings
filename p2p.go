@@ -164,7 +164,7 @@ func startP2PNode(ctx context.Context, cfg p2pNodeConfig) (_ *p2pNode, err error
 	// threads commit alongside it — onto one node, keeping those writes
 	// node-local and a peer holding the data. A non-correctness hint: in-memory,
 	// decayed and bounded, and every placement constraint outranks it.
-	if n.svc, err = daemon.New(engine.Coordinator, daemon.WithColocationStatistics(affinity.Config{})); err != nil {
+	if n.svc, err = daemon.New(engine.Coordinator, daemon.WithColocationStatistics(affinity.Config{}), daemon.WithPendingCluster()); err != nil {
 		return nil, fmt.Errorf("wings: p2p daemon: %w", err)
 	}
 
