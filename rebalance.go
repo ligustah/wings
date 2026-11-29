@@ -1,6 +1,7 @@
 package wings
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -18,8 +19,8 @@ func (c *Cluster) rebalance(now time.Time) {
 	var moves []move
 
 	c.mu.Lock()
-	// Movable: jobs unstarted for at least a tick. Deepest in the queue first —
-	// moving the head races the worker for it.
+	// Movable: jobs unstarted for at least a tick, cheapest first; moving the
+	// head of a queue races the worker for it.
 	queued := map[*workerConn][]*pendingJob{}
 	for _, p := range c.pending {
 		if p.worker == nil || !p.started.IsZero() || now.Sub(p.since) < rebalanceAfter {
@@ -28,7 +29,7 @@ func (c *Cluster) rebalance(now time.Time) {
 		queued[p.worker] = append(queued[p.worker], p)
 	}
 	for _, q := range queued {
-		slices.SortFunc(q, func(a, b *pendingJob) int { return b.since.Compare(a.since) })
+		slices.SortFunc(q, cheaperToMove)
 	}
 
 	// Greedy on a copy of the loads: fullest movable worker to emptiest, while
@@ -74,6 +75,12 @@ func (c *Cluster) rebalance(now time.Time) {
 	}
 }
 
+// cheaperToMove orders queued jobs for moving: least history to replay first,
+// then deepest in the queue.
+func cheaperToMove(a, b *pendingJob) int {
+	return cmp.Or(cmp.Compare(a.stateBytes, b.stateBytes), b.since.Compare(a.since))
+}
+
 // shedCooldown is how long a worker asked to hand attempts back is not asked
 // again, so the ones it hands back have landed before its load is read anew.
 const shedCooldown = 5 * time.Second
@@ -85,16 +92,22 @@ const shedCooldown = 5 * time.Second
 // left to rebalance.
 func (c *Cluster) shedOverfull(now time.Time) {
 	type ask struct {
-		w *workerConn
-		n int
+		w      *workerConn
+		n      int
+		prefer []string
 	}
 	var asks []ask
 
 	c.mu.Lock()
 	unstarted := map[*workerConn]int{}
+	started := map[*workerConn][]*pendingJob{}
 	for _, p := range c.pending {
-		if p.worker != nil && p.started.IsZero() {
+		switch {
+		case p.worker == nil:
+		case p.started.IsZero():
 			unstarted[p.worker]++
+		default:
+			started[p.worker] = append(started[p.worker], p)
 		}
 	}
 	room := 0
@@ -118,23 +131,29 @@ func (c *Cluster) shedOverfull(now time.Time) {
 		n := min(excess, room)
 		room -= n
 		w.shedAt = now.Add(shedCooldown)
-		asks = append(asks, ask{w: w, n: n})
+		ps := started[w]
+		slices.SortFunc(ps, func(a, b *pendingJob) int { return cmp.Compare(a.stateBytes, b.stateBytes) })
+		prefer := make([]string, len(ps))
+		for i, p := range ps {
+			prefer[i] = attemptKey(p.job.ID, p.job.Attempt)
+		}
+		asks = append(asks, ask{w: w, n: n, prefer: prefer})
 	}
 	c.mu.Unlock()
 
 	for _, a := range asks {
 		c.log.Info("wings: asking a worker to hand back jobs it has no slot for", "worker", a.w.id, "jobs", a.n)
-		c.askShed(a.w, a.n)
+		c.askShed(a.w, a.n, a.prefer)
 	}
 }
 
-func (c *Cluster) askShed(w *workerConn, n int) {
+func (c *Cluster) askShed(w *workerConn, n int, prefer []string) {
 	if w.control == nil || w.dead.Load() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), 10*time.Second)
 	defer cancel()
-	if _, err := w.control.Append(ctx, []controlEnvelope{{Shed: n}}); err != nil {
+	if _, err := w.control.Append(ctx, []controlEnvelope{{Shed: n, Prefer: prefer}}); err != nil {
 		c.log.Debug("wings: could not ask a worker to hand back jobs", "worker", w.id, "err", err)
 	}
 }

@@ -268,7 +268,7 @@ func (n *workerNode) tailControl(ctx context.Context) {
 				continue
 			}
 			if r.Record.Shed > 0 {
-				n.shed(r.Record.Shed)
+				n.shed(r.Record.Shed, r.Record.Prefer)
 				continue
 			}
 			n.stopAttempt(r.Record)

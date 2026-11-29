@@ -35,6 +35,9 @@ type controlEnvelope struct {
 	// Shed asks the worker to hand back this many attempts that are ready but
 	// waiting for a slot, for workers that have one free. Job is empty.
 	Shed int `json:"shed,omitempty"`
+	// Prefer names the attempts to hand back first, least history to replay
+	// first; any not named come after.
+	Prefer []string `json:"prefer,omitempty"`
 }
 
 // jobEnvelope is one unit of work on the wire. Payload is the input already

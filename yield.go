@@ -1,9 +1,12 @@
 package wings
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/ligustah/wings/flow"
@@ -91,23 +94,32 @@ func (e *shedError) Error() string { return "wings: handed back for a worker wit
 // shed hands back up to n attempts that are ready but waiting for a slot, so the
 // coordinator places them on workers with one free. Each commits what it has and
 // resumes from there.
-func (n *workerNode) shed(count int) {
-	n.runMu.Lock()
-	var picked []*jobSlot
-	for s := range n.slotWaiters {
-		if len(picked) == count {
-			break
-		}
-		picked = append(picked, s)
+func (n *workerNode) shed(count int, prefer []string) {
+	rank := make(map[string]int, len(prefer))
+	for i, key := range prefer {
+		rank[key] = i
 	}
+	rankOf := func(s *jobSlot) int {
+		if i, ok := rank[attemptKey(s.job.ID, s.job.Attempt)]; ok {
+			return i
+		}
+		return len(prefer)
+	}
+	n.runMu.Lock()
+	picked := slices.Collect(maps.Keys(n.slotWaiters))
 	n.runMu.Unlock()
+	slices.SortFunc(picked, func(a, b *jobSlot) int { return cmp.Compare(rankOf(a), rankOf(b)) })
 	for _, s := range picked {
+		if count == 0 {
+			return
+		}
 		s.mu.Lock()
 		held := s.held
 		s.mu.Unlock()
 		if held {
 			continue
 		}
+		count--
 		n.log.Info("wings: handing back a job waiting for a slot", "job", s.job.ID, "attempt", s.job.Attempt)
 		n.cancelAttempt(s.job.ID, s.job.Attempt, &shedError{})
 	}
