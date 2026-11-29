@@ -66,17 +66,23 @@ func TestSlotWaitQuantilesAreOfTheLastInterval(t *testing.T) {
 	}
 	t0 := time.Now()
 	for range 100 {
-		hist.Record(t.Context(), 0.0005)
+		hist.Record(t.Context(), 0.0005, slotFor(false))
 	}
 	first := collect(t, r, t0)
 	for range 10 {
-		hist.Record(t.Context(), 20)
+		hist.Record(t.Context(), 20, slotFor(false))
+	}
+	for range 5 {
+		hist.Record(t.Context(), 0.2, slotFor(true))
 	}
 	second := collect(t, r, t0.Add(5*time.Second))
 
 	v := viewMetrics(second, first)
-	if v.SlotWaitP50 != 30 || v.SlotTakes != 2 {
-		t.Fatalf("p50 %v, %v takes/s; want 30 (the 20s waits' bucket) at 2/s", v.SlotWaitP50, v.SlotTakes)
+	if v.SlotWait.P50 != 20 || v.SlotTakes != 3 {
+		t.Fatalf("start p50 %v, %v takes/s; want 20 (the 20s waits' bucket) at 3/s", v.SlotWait.P50, v.SlotTakes)
+	}
+	if v.ResumeWait.P50 != 0.25 || v.ResumeWait.N != 5 {
+		t.Fatalf("resume wait %+v; want 5 in the 250ms bucket", v.ResumeWait)
 	}
 	if v := viewMetrics(first, nil); v.SlotTakes != 0 {
 		t.Fatalf("a first collection has no interval, yet %v takes/s", v.SlotTakes)

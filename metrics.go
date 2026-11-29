@@ -187,7 +187,7 @@ const (
 
 // waitBuckets are the bounds, in seconds, of the slot-wait and transaction
 // duration histograms.
-var waitBuckets = []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300}
+var waitBuckets = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 30, 45, 60, 120, 300, 600}
 
 // workerMetrics is a worker process's OpenTelemetry pipeline: the Go runtime's
 // metrics, the process's CPU, its broker's and its slots', collected every

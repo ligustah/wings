@@ -53,11 +53,11 @@ type workerMetricsView struct {
 	Queued     int     `json:"queued"`
 	Ready      int     `json:"ready"`
 	OldestWait float64 `json:"oldestWait"`
-	// SlotTakes is slots taken per second; SlotWaitP50 and P95 how long, in
-	// seconds, a thread waited for one.
-	SlotTakes   float64 `json:"slotTakes"`
-	SlotWaitP50 float64 `json:"slotWaitP50"`
-	SlotWaitP95 float64 `json:"slotWaitP95"`
+	// SlotTakes is slots taken per second; SlotWait how long, in seconds, a
+	// thread starting waited for one, and ResumeWait one resuming from a wait.
+	SlotTakes  float64     `json:"slotTakes"`
+	SlotWait   waitSummary `json:"slotWait"`
+	ResumeWait waitSummary `json:"resumeWait"`
 	// SchedP99 is how long a runnable goroutine waited for a CPU, in seconds:
 	// high when the process has more to run than cores.
 	SchedP99 float64 `json:"schedP99"`
@@ -96,14 +96,14 @@ func viewMetrics(cur, prev *metricsBatch) *workerMetricsView {
 		return v
 	}
 	rate := func(name string) float64 { return max(0, cur.total(name)-prev.total(name)) / secs }
-	hist := func(name string) metricPoint {
-		c, _ := cur.point(name)
-		p, _ := prev.point(name)
+	hist := func(name string, attrs ...string) metricPoint {
+		c, _ := cur.point(name, attrs...)
+		p, _ := prev.point(name, attrs...)
 		return c.since(p)
 	}
-	wait := hist(metricSlotWait)
-	v.SlotTakes = float64(wait.Count) / secs
-	v.SlotWaitP50, v.SlotWaitP95 = wait.quantile(0.5), wait.quantile(0.95)
+	start, resume := hist(metricSlotWait, "for", "start"), hist(metricSlotWait, "for", "resume")
+	v.SlotTakes = float64(start.Count+resume.Count) / secs
+	v.SlotWait, v.ResumeWait = summarizeHistogram(start), summarizeHistogram(resume)
 	v.SchedP99 = hist(metricSchedule).quantile(0.99)
 	if cpu := rate(metricProcessCPU); cpu > 0 {
 		v.GCShare = min(1, rate(metricGCCPU)/cpu)

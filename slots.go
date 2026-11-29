@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
 
@@ -24,8 +25,21 @@ type slots struct {
 	urgent []slotWaiter
 	normal []slotWaiter
 
-	// wait records, in seconds, how long each slot taken was waited for.
+	// wait records, in seconds, how long each slot taken was waited for, by
+	// whether the thread was starting or resuming from a wait.
 	wait metric.Float64Histogram
+}
+
+var (
+	slotForStart  = metric.WithAttributeSet(attribute.NewSet(attribute.String("for", "start")))
+	slotForResume = metric.WithAttributeSet(attribute.NewSet(attribute.String("for", "resume")))
+)
+
+func slotFor(urgent bool) metric.RecordOption {
+	if urgent {
+		return slotForResume
+	}
+	return slotForStart
 }
 
 type slotWaiter struct {
@@ -53,7 +67,7 @@ func (s *slots) acquire(ctx context.Context, urgent bool) error {
 	if s.free > 0 {
 		s.free--
 		s.mu.Unlock()
-		s.wait.Record(ctx, 0)
+		s.wait.Record(ctx, 0, slotFor(urgent))
 		return nil
 	}
 	w := slotWaiter{ch: make(chan struct{}, 1), since: time.Now()}
@@ -67,7 +81,7 @@ func (s *slots) acquire(ctx context.Context, urgent bool) error {
 
 	select {
 	case <-ch:
-		s.wait.Record(ctx, time.Since(w.since).Seconds())
+		s.wait.Record(ctx, time.Since(w.since).Seconds(), slotFor(urgent))
 		return nil
 	case <-ctx.Done():
 		s.mu.Lock()
