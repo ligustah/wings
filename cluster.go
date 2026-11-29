@@ -97,6 +97,10 @@ type Cluster struct {
 	streamMetrics *streamMetrics
 	// metrics is the coordinator's own: how threads move and wait.
 	metrics *coordMetrics
+	// packCandidate is the worker pack would empty, emptiable since packSince.
+	// Guarded by mu.
+	packCandidate *workerConn
+	packSince     time.Time
 
 	// journal is the coordinator's own durable record, on that same instance.
 	// It is the one thing the coordinator keeps for itself rather than for a
@@ -232,6 +236,10 @@ type workerConn struct {
 	// shedAt is when this worker may next be asked to hand back attempts it has
 	// no slot for. Guarded by Cluster.mu.
 	shedAt time.Time
+	// vacating says the worker is being emptied so it can be retired: nothing
+	// is placed on it while another worker can take it (pack.go). Guarded by
+	// Cluster.mu.
+	vacating bool
 	// stats is the worker's latest report of its own resource use; nil until one.
 	stats *workerStats
 	// metrics is the worker's latest collection of metrics, prevMetrics the one
@@ -326,8 +334,12 @@ type pendingJob struct {
 	moves      int
 	moveReason string
 	// stateBytes is the size of the history a move would have the next worker
-	// replay, as read on its way home; it only grows.
+	// replay, as read on its way home; it only grows. historyAt is when its
+	// history last grew, so a running attempt moved now loses what it did since.
 	stateBytes int64
+	historyAt  time.Time
+	// wait is what the job's thread reported waiting on, while blocked.
+	wait string
 	// checkpoint is the last progress reported, handed to the next attempt.
 	checkpoint []byte
 	// channels are the shared channels this job's last run received from, read
@@ -1660,7 +1672,7 @@ func (c *Cluster) onBeat(b beatEnvelope) {
 	}
 	p.beat = now
 	if b.Wait != "" && !p.blocked {
-		p.blocked = true
+		p.blocked, p.wait = true, b.Wait
 		if p.worker != nil {
 			p.worker.blocked++
 		}
@@ -1719,6 +1731,7 @@ func (c *Cluster) watchdog() {
 			c.sweep(now)
 			c.rebalance(now)
 			c.shedOverfull(now)
+			c.pack(now)
 			c.reapDead()
 		}
 	}
@@ -1825,14 +1838,15 @@ func (c *Cluster) stopOn(w *workerConn, job string, attempt int, why string) {
 func (c *Cluster) pick() *workerConn { return c.pickBut(nil) }
 
 // pickBut is pick, preferring anywhere but one worker — a job is usually moved
-// because of where it was. The avoided worker is still used when it is the only one.
+// because of where it was — and but a worker being emptied. Either is still used
+// when it is the only one.
 func (c *Cluster) pickBut(avoid *workerConn) *workerConn {
 	var best, fallback *workerConn
 	for _, w := range c.workers {
 		if !w.available() {
 			continue
 		}
-		if w == avoid {
+		if w == avoid || w.vacating {
 			if fallback == nil || c.placesBefore(w, fallback) {
 				fallback = w
 			}

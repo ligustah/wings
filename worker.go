@@ -267,6 +267,10 @@ func (n *workerNode) tailControl(ctx context.Context) {
 				n.answer(r.Record)
 				continue
 			}
+			if r.Record.HandBack {
+				n.handBack(r.Record.Job, r.Record.Attempt)
+				continue
+			}
 			if r.Record.Shed > 0 {
 				n.shed(r.Record.Shed, r.Record.Prefer)
 				continue

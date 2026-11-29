@@ -15,6 +15,7 @@ import (
 const (
 	moveRebalanced = "rebalanced"
 	moveHandedBack = "handed back"
+	movePacked     = "packed"
 	moveWoken      = "woken"
 	moveLost       = "worker lost"
 	moveOverdue    = "overdue"

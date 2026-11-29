@@ -125,12 +125,14 @@ func (c *Cluster) handleStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 type workerView struct {
-	ID        string     `json:"id"`
-	Kind      string     `json:"kind"`
-	Inflight  int        `json:"inflight"`
-	Blocked   int        `json:"blocked"`
-	Load      int        `json:"load"`
-	Draining  bool       `json:"draining"`
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Inflight int    `json:"inflight"`
+	Blocked  int    `json:"blocked"`
+	Load     int    `json:"load"`
+	Draining bool   `json:"draining"`
+	// Emptying says its threads are being moved off it so it can be retired.
+	Emptying  bool       `json:"emptying,omitempty"`
 	Dead      bool       `json:"dead"`
 	IdleSince *time.Time `json:"idleSince,omitempty"`
 	// Stats is the worker's latest report of its own resource use.
@@ -152,6 +154,7 @@ func (c *Cluster) handleWorkers(w http.ResponseWriter, _ *http.Request) {
 			Blocked:  wk.blocked,
 			Load:     wk.load(),
 			Draining: wk.draining,
+			Emptying: wk.vacating,
 			Dead:     wk.dead.Load(),
 		}
 		if wk.stats != nil {

@@ -136,17 +136,28 @@ func (c *Cluster) scaleOnce() {
 	}
 	unserved := c.unservedLocked(now)
 	idleAfter := c.idleTimeoutLocked()
-	live, idle := 0, []*workerConn(nil)
+	live, idle, emptied := 0, []*workerConn(nil), []*workerConn(nil)
 	for _, w := range c.workers {
 		if !w.available() {
 			continue
 		}
 		live++
-		if w.inflight == 0 && !w.idleSince.IsZero() && now.Sub(w.idleSince) >= idleAfter {
+		switch {
+		case w.inflight != 0 || w.idleSince.IsZero():
+		case w.vacating:
+			emptied = append(emptied, w)
+		case now.Sub(w.idleSince) >= idleAfter:
 			idle = append(idle, w)
 		}
 	}
 	c.mu.Unlock()
+
+	// A worker packing emptied is retired at once: the rest were found to have
+	// room for its threads, and an idle node costs as much as a busy one.
+	if n := min(len(emptied), live-max(1, s.Min)); n > 0 {
+		c.scaleDown(n, emptied)
+		live -= n
+	}
 
 	// A new worker only gets what the live ones will not have started by the
 	// time it is up, so above the floor no more are added than that keeps busy.

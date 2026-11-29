@@ -38,6 +38,9 @@ type controlEnvelope struct {
 	// Prefer names the attempts to hand back first, least history to replay
 	// first; any not named come after.
 	Prefer []string `json:"prefer,omitempty"`
+	// HandBack asks the worker to hand back the attempt Job and Attempt name,
+	// running or not, so the coordinator can empty the worker.
+	HandBack bool `json:"handBack,omitempty"`
 }
 
 // jobEnvelope is one unit of work on the wire. Payload is the input already

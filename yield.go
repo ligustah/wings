@@ -125,6 +125,13 @@ func (n *workerNode) shed(count int, prefer []string) {
 	}
 }
 
+// handBack ends an attempt, running or waiting, so the coordinator places it on
+// another worker, where it resumes from its last commit.
+func (n *workerNode) handBack(job string, attempt int) {
+	n.log.Info("wings: handing back a job so this worker can be emptied", "job", job, "attempt", attempt)
+	n.cancelAttempt(job, attempt, &shedError{})
+}
+
 // preempt ends a running attempt so the worker can reload it after another thread
 // has had the slot. Cooperative: the attempt notices the cancellation at its next
 // context-aware step, commits what it has, and is reloaded from there.
@@ -244,7 +251,10 @@ func (c *Cluster) wake(p *pendingJob, why string) {
 		return
 	}
 	reason := moveWoken
-	if p.yield.Ready {
+	switch {
+	case p.left != nil && p.left.vacating:
+		reason = movePacked
+	case p.yield.Ready:
 		reason = moveHandedBack
 	}
 	p.yield = nil

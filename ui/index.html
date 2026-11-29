@@ -467,7 +467,7 @@ function renderOverview() {
     const run = n("running"), blk = n("blocked") + n("evicted"), queued = n("dispatched");
     const slots = per || Math.max(run, 1);
     const pctRun = Math.min(100, 100 * run / slots);
-    const state = w.dead ? '<span class="dead">dead</span>' : w.draining ? '<span class="draining">draining</span>'
+    const state = w.dead ? '<span class="dead">dead</span>' : w.draining ? '<span class="draining">draining</span>' : w.emptying ? '<span class="draining" title="its threads are moving to fuller workers so it can be retired">emptying</span>'
       : w.inflight === 0 && w.idleSince ? `<span class="hint">idle ${ago(w.idleSince)}</span>` : "live";
     return `<tr>
       <td class="mono">${esc(w.id)}<div class="slottxt">${esc(w.kind)}</div></td>

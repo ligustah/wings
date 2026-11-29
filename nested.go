@@ -213,6 +213,7 @@ func (c *Cluster) follow(p *pendingJob, attempt int) {
 		if progressed {
 			c.mu.Lock()
 			p.stateBytes = max(p.stateBytes, size)
+			p.historyAt = time.Now()
 			c.mu.Unlock()
 		} else {
 			wait(followLook)

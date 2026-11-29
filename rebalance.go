@@ -36,7 +36,7 @@ func (c *Cluster) rebalance(now time.Time) {
 	// the two are more than a job apart.
 	load := map[*workerConn]int{}
 	for _, w := range c.workers {
-		if w.available() {
+		if w.available() && !w.vacating {
 			load[w] = w.inflight
 		}
 	}
@@ -112,7 +112,7 @@ func (c *Cluster) shedOverfull(now time.Time) {
 	}
 	room := 0
 	for _, w := range c.workers {
-		if w.available() {
+		if w.available() && !w.vacating {
 			room += max(0, max(1, c.slotsOf(w))-w.load())
 		}
 	}
