@@ -191,6 +191,8 @@ type pendingView struct {
 	Beat    time.Time `json:"beat,omitzero"`
 	// Progress is the latest checkpoint the job heartbeated, formatted for display.
 	Progress string `json:"progress,omitempty"`
+	// Moves is how many times the job moved between machines.
+	Moves int `json:"moves,omitempty"`
 }
 
 func (c *Cluster) handlePending(w http.ResponseWriter, _ *http.Request) {
@@ -211,6 +213,7 @@ func (c *Cluster) handlePending(w http.ResponseWriter, _ *http.Request) {
 			Started:  p.started,
 			Beat:     p.beat,
 			Progress: flow.FormatProgress(p.checkpoint),
+			Moves:    p.moves,
 		}
 		if p.worker != nil {
 			v.Worker = p.worker.id

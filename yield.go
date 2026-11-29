@@ -214,7 +214,7 @@ func (y *yieldEnvelope) describe() string {
 func (c *Cluster) yieldLocked(p *pendingJob, y *yieldEnvelope) {
 	c.unblockLocked(p)
 	c.release(p.worker)
-	p.worker = nil
+	p.left, p.worker = p.worker, nil
 	p.since, p.started, p.beat = time.Time{}, time.Time{}, time.Time{}
 	p.yield = y
 	if y.Wait == flow.WaitSend {
@@ -231,10 +231,14 @@ func (c *Cluster) wake(p *pendingJob, why string) {
 		c.mu.Unlock()
 		return
 	}
+	reason := moveWoken
+	if p.yield.Ready {
+		reason = moveHandedBack
+	}
 	p.yield = nil
 	c.mu.Unlock()
 	c.log.Info("wings: waking a job", "job", p.job.ID, "fn", p.job.Func, "why", why)
-	c.move(p, why, false, false)
+	c.move(p, why, reason, false, false)
 }
 
 // yieldSettled reports whether a channel wait was already satisfied when the

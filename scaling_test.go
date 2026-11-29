@@ -187,7 +187,7 @@ func TestRebalancingDoesNotSpendAttempts(t *testing.T) {
 	// the job had the moves counted. There is only one worker, so the move
 	// lands it back where it was, which is fine for the arithmetic under test.
 	for range 2 {
-		c.move(queued, "rebalanced: test", false, false)
+		c.move(queued, "rebalanced: test", moveRebalanced, false, false)
 	}
 
 	if res, err := c.await(t.Context(), queued); err != nil {
@@ -222,7 +222,7 @@ func TestInfraLossDoesNotSpendAttempts(t *testing.T) {
 	// would have failed the job had the moves been charged. One worker, so each
 	// move lands it back where it was.
 	for range 3 {
-		c.move(p, "machine is gone: test", true, true)
+		c.move(p, "machine is gone: test", moveLost, true, true)
 	}
 
 	if res, err := c.await(t.Context(), p); err != nil {

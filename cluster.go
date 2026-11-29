@@ -95,6 +95,8 @@ type Cluster struct {
 	// streamMetrics is the coordinator engine's stream metrics
 	// (stream_metrics.go); nil without Config.UI, set like sched.
 	streamMetrics *streamMetrics
+	// metrics is the coordinator's own: how threads move and wait.
+	metrics *coordMetrics
 
 	// journal is the coordinator's own durable record, on that same instance.
 	// It is the one thing the coordinator keeps for itself rather than for a
@@ -316,6 +318,13 @@ type pendingJob struct {
 	since   time.Time
 	started time.Time
 	beat    time.Time
+	// left is the worker the job last ran on while it has none, so its next
+	// placement can tell a move to another machine from a return. moves counts
+	// those moves; moveReason is why the job was last placed, empty for its
+	// first dispatch.
+	left       *workerConn
+	moves      int
+	moveReason string
 	// checkpoint is the last progress reported, handed to the next attempt.
 	checkpoint []byte
 	// channels are the shared channels this job's last run received from, read
@@ -399,6 +408,11 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	if cfg.UI != "" {
 		c.sched = newSchedStats()
 		c.streamMetrics = newStreamMetrics()
+	}
+	if m, err := newCoordMetrics(); err != nil {
+		log.Warn("wings: coordinator metrics are off", "err", err)
+	} else {
+		c.metrics = m
 	}
 
 	c.dir = cfg.Dir
@@ -637,7 +651,7 @@ func (c *Cluster) placeHeld() {
 	}
 	c.log.Info("wings: a worker arrived; placing the jobs that were waiting for one", "jobs", len(held))
 	for _, p := range held {
-		c.moveJob(p, "a worker arrived", false)
+		c.moveJob(p, "a worker arrived", "", false)
 	}
 }
 
@@ -1247,6 +1261,7 @@ func (c *Cluster) forget(p *pendingJob) {
 	}
 	c.unblockLocked(p)
 	delete(c.pending, p.job.ID)
+	c.metrics.settled(p.moves)
 	if !p.started.IsZero() {
 		ran := time.Since(p.started)
 		c.noteRunTimeLocked(p.job.Func, ran)
@@ -1434,7 +1449,7 @@ func (c *Cluster) redispatchFrom(dead *workerConn, infra bool) {
 				c.mu.Unlock()
 			}
 		}
-		c.moveJob(p, fmt.Sprintf("worker %s was lost", dead.id), infra)
+		c.moveJob(p, fmt.Sprintf("worker %s was lost", dead.id), moveLost, infra)
 	}
 }
 
@@ -1444,14 +1459,16 @@ func (c *Cluster) redispatchFrom(dead *workerConn, infra bool) {
 // reaped and its machine would bill on until the cluster stopped. Set infra when
 // the move is forced by losing the node, not by the job, so it does not spend the
 // attempt budget.
-func (c *Cluster) moveJob(p *pendingJob, why string, infra bool) { c.move(p, why, true, infra) }
+func (c *Cluster) moveJob(p *pendingJob, why, reason string, infra bool) {
+	c.move(p, why, reason, true, infra)
+}
 
 // move is moveJob, with a say in whether the move counts against the job's
 // attempt budget. A move on suspicion is counted (so a job that kills every
 // worker is eventually given up on); a move for balance, of a job that has not
 // started, is not. An infra move is counted but also lifts the ceiling, so
 // losing the node under a job never gives up on it.
-func (c *Cluster) move(p *pendingJob, why string, counted, infra bool) {
+func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 	c.mu.Lock()
 	if cur, still := c.pending[p.job.ID]; !still || cur != p {
 		c.mu.Unlock()
@@ -1459,6 +1476,12 @@ func (c *Cluster) move(p *pendingJob, why string, counted, infra bool) {
 	}
 	c.unblockLocked(p)
 	from, left := p.worker, p.job.Attempt
+	if reason != "" {
+		p.moveReason = reason
+	}
+	if from != nil {
+		p.left = from
+	}
 	// Raised before any give-up check and once per lost node, matching the attempt
 	// this move will add, so an infrastructure loss is net-neutral on the budget.
 	if infra && p.placed {
@@ -1518,6 +1541,11 @@ func (c *Cluster) move(p *pendingJob, why string, counted, infra bool) {
 	if from != nil {
 		c.release(from)
 	}
+	if p.left != nil && p.left != w {
+		p.moves++
+		c.metrics.moved(p.moveReason)
+	}
+	p.left = nil
 	job := p.job
 	// A held job placed for the first time is not on its second attempt: nothing ran.
 	if p.placed {
@@ -1587,7 +1615,7 @@ func (c *Cluster) move(p *pendingJob, why string, counted, infra bool) {
 		if err := c.send(c.ctx, w, job); err != nil {
 			c.log.Warn("wings: could not hand a moved job to a worker; moving it again",
 				"job", job.ID, "worker", w.id, "err", err)
-			c.move(p, fmt.Sprintf("could not hand it to %s: %v", w.id, err), true, false)
+			c.move(p, fmt.Sprintf("could not hand it to %s: %v", w.id, err), moveSendFailed, true, false)
 		}
 	})
 }
@@ -1611,8 +1639,11 @@ func (c *Cluster) onBeat(b beatEnvelope) {
 	// visibly progressing job must not stay exempt from its bounds.
 	if p.started.IsZero() {
 		p.started = now
-		if c.sched != nil && !p.since.IsZero() {
-			c.sched.started(now.Sub(p.since))
+		if !p.since.IsZero() {
+			c.metrics.started(p.moveReason, now.Sub(p.since))
+			if c.sched != nil {
+				c.sched.started(now.Sub(p.since))
+			}
 		}
 	}
 	// The attempt is running, so its history is being written: follow it for
@@ -1664,7 +1695,7 @@ func (c *Cluster) onLost(b beatEnvelope) {
 	fn, on := p.job.Func, workerID(p.worker)
 	c.mu.Unlock()
 	c.log.Warn("wings: moving a job that can no longer commit", "job", b.Job, "fn", fn, "worker", on, "err", b.Lost)
-	c.move(p, "it could no longer commit what it wrote: "+b.Lost, true, false)
+	c.move(p, "it could no longer commit what it wrote: "+b.Lost, moveLostCommit, true, false)
 }
 
 // watchdog moves jobs that have gone quiet and fails ones that have run too
@@ -1736,7 +1767,7 @@ func (c *Cluster) sweep(now time.Time) {
 	for i, p := range stuck {
 		c.log.Warn("wings: job is overdue, moving it", "job", p.job.ID,
 			"fn", p.job.Func, "worker", workerID(p.worker), "why", whys[i])
-		c.moveJob(p, whys[i], false)
+		c.moveJob(p, whys[i], moveOverdue, false)
 	}
 	for _, p := range due {
 		c.wake(p, "its sleep is over")
@@ -1943,7 +1974,7 @@ func (c *Cluster) submitJob(ctx context.Context, job jobEnvelope) (*pendingJob, 
 				Worker: workerID(live.worker), Attempt: live.job.Attempt,
 			}.from(live.origin))
 			if place {
-				c.moveJob(live, "recovered with nothing to run it on, and now forked again", false)
+				c.moveJob(live, "recovered with nothing to run it on, and now forked again", "", false)
 			}
 			return live, nil
 		}
@@ -1991,7 +2022,7 @@ func (c *Cluster) submitJob(ctx context.Context, job jobEnvelope) (*pendingJob, 
 		// nothing can ever be handed to fails rather than loops.
 		c.log.Warn("wings: could not hand a job to a worker; moving it",
 			"job", job.ID, "worker", w.id, "err", err)
-		c.move(p, fmt.Sprintf("could not hand it to %s: %v", w.id, err), true, false)
+		c.move(p, fmt.Sprintf("could not hand it to %s: %v", w.id, err), moveSendFailed, true, false)
 		return p, nil
 	}
 	c.journal.record(journalEntry{

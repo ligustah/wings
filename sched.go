@@ -150,6 +150,7 @@ func (c *Cluster) sampleSched() {
 			return
 		case now := <-t.C:
 			c.sched.add(c.schedSample(now))
+			c.metrics.sample(c.ctx, now)
 			if c.streamMetrics != nil {
 				c.streamMetrics.sample(now)
 			}
@@ -232,6 +233,7 @@ type schedView struct {
 	Workers    []schedWorkerView `json:"workers"`
 	Funcs      []schedFuncView   `json:"funcs"`
 	Waits      durSummary        `json:"waits"`
+	Threads    threadsView       `json:"threads"`
 }
 
 type schedWorkerView struct {
@@ -351,5 +353,7 @@ func (c *Cluster) handleSched(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, schedView{IntervalMS: schedInterval.Milliseconds()})
 		return
 	}
-	writeJSON(w, c.sched.view())
+	v := c.sched.view()
+	v.Threads = c.metrics.view(c.ctx, time.Now())
+	writeJSON(w, v)
 }
