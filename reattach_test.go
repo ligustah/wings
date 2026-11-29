@@ -183,6 +183,14 @@ func (m *fakeMachine) Start(ctx context.Context, cmd string, env map[string]stri
 		c.Env = append(c.Env, k+"="+v)
 	}
 	c.Stderr = os.Stderr
+	if _, p2p := env[envP2PJoin]; p2p {
+		// A p2p worker announces no address: it joins the coordinator instead.
+		if err := c.Start(); err != nil {
+			return err
+		}
+		m.proc = c.Process
+		return nil
+	}
 
 	stdout, err := c.StdoutPipe()
 	if err != nil {
@@ -781,5 +789,55 @@ func TestARestartedCoordinatorRejoinsTheThreadsItLeftRunning(t *testing.T) {
 					"the thread was forked once, taken back, and rejoined", submitted, recovered, attached)
 			}
 		})
+	}
+}
+
+// THE POINT: a restarted p2p coordinator picks its remote workers back up too.
+// They serve no broker to tunnel to — their nodes rejoin the coordinator's — so
+// reconnecting the way a plain remote worker is reconnected failed, and every
+// machine was destroyed and launched again.
+func TestARestartedP2PCoordinatorRecoversItsMachines(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+
+	cloud := newFakeCloud(t)
+	dir := t.TempDir()
+	start := func() *Cluster {
+		c, err := Start(t.Context(), Config{
+			Target:  Remote(cloud.provisioner()),
+			Dir:     dir,
+			Workers: 2,
+			P2P:     &P2P{ReplicationFactor: 2},
+			Logger:  quietP2PLogger(),
+		})
+		if err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		return c
+	}
+
+	first := start()
+	if got, err := mapOn(t.Context(), first, double, []int{1, 2, 3}); err != nil || len(got) != 3 {
+		t.Fatalf("Map: %v %v", got, err)
+	}
+	abandon(t, first)
+
+	second := start()
+	defer func() {
+		if err := second.Stop(context.Background()); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	}()
+	cloud.mu.Lock()
+	provisioned := len(cloud.calls.provision)
+	cloud.mu.Unlock()
+	if provisioned != 2 {
+		t.Fatalf("the cloud was asked for %d machines in total, want 2 — "+
+			"the restarted coordinator must resume the ones it had", provisioned)
+	}
+	got, err := mapOn(t.Context(), second, double, []int{4, 5})
+	if err != nil || len(got) != 2 || got[0] != 8 || got[1] != 10 {
+		t.Fatalf("Map after restart: %v %v", got, err)
 	}
 }

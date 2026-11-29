@@ -241,6 +241,9 @@ func (c *Cluster) reconnect(ctx context.Context, m Machine) (*workerConn, error)
 	if err != nil {
 		return nil, err
 	}
+	if c.cfg.P2P != nil {
+		return c.reconnectP2P(ctx, m, id)
+	}
 
 	local, err := m.Forward(ctx, defaultRemotePort)
 	if err != nil {
@@ -412,6 +415,26 @@ func (c *Cluster) awaitWorkerStreams(ctx context.Context, client *dsclient.Clien
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+// reconnectP2P picks a recovered p2p worker back up. It serves no broker to
+// tunnel to: its node rejoins the coordinator's on its own, and its streams are
+// read through the routing client, as when it was deployed.
+func (c *Cluster) reconnectP2P(ctx context.Context, m Machine, id string) (*workerConn, error) {
+	client, err := c.sharedClient()
+	if err != nil {
+		return nil, err
+	}
+	if err := c.awaitWorkerStreams(ctx, client, id); err != nil {
+		return nil, withWorkerLog(ctx, m, fmt.Errorf("wings: worker on %s did not rejoin the cluster: %w", m.ID(), err))
+	}
+	w, err := c.connect(id, client, false)
+	if err != nil {
+		return nil, err
+	}
+	w.machine = m
+	w.lease = m.ID()
+	return w, nil
 }
 
 // workerLogLines is how much of a failed worker's own output its error carries.
