@@ -1,6 +1,7 @@
 package wings
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -167,6 +168,9 @@ func (c *Cluster) scaleOnce() {
 			idle = append(idle, w)
 		}
 	}
+	costliestFirst := func(a, b *workerConn) int { return cmp.Compare(b.price(), a.price()) }
+	slices.SortStableFunc(emptied, costliestFirst)
+	slices.SortStableFunc(idle, costliestFirst)
 	c.mu.Unlock()
 
 	// A worker packing emptied is retired at once: the rest were found to have

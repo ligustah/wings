@@ -55,9 +55,9 @@ func (c *Cluster) packCost(p *pendingJob, now time.Time, settle time.Duration) (
 	return p.stateBytes, now.Sub(last) <= packMaxRedo
 }
 
-// pack empties the cheapest worker the others can take every thread of, once it
-// has been so for packAfter, and asks again each packAfter while it is not empty.
-// It moves the worker's unstarted jobs itself and asks the worker to hand back
+// pack empties the costliest worker the others can take every thread of (among
+// equals, the one with least to move) once it has been so for the settle time,
+// and asks again each settle time while it is not empty. It moves the worker's unstarted jobs itself and asks the worker to hand back
 // the rest; placement passes the worker by meanwhile. Only an autoscaled fleet
 // above its floor is packed: elsewhere an emptied worker is never retired.
 func (c *Cluster) pack(now time.Time) {
@@ -125,7 +125,8 @@ func (c *Cluster) pack(now time.Time) {
 		if room < w.load() {
 			continue
 		}
-		if best == nil || cmp.Or(cmp.Compare(len(on[w]), len(on[best.w])), cmp.Compare(bytes, best.bytes)) < 0 {
+		if best == nil || cmp.Or(cmp.Compare(best.w.price(), w.price()),
+			cmp.Compare(len(on[w]), len(on[best.w])), cmp.Compare(bytes, best.bytes)) < 0 {
 			best = &option{w: w, bytes: bytes}
 		}
 	}

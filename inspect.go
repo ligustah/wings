@@ -132,9 +132,11 @@ type workerView struct {
 	Load     int    `json:"load"`
 	Draining bool   `json:"draining"`
 	// Emptying says its threads are being moved off it so it can be retired.
-	Emptying  bool       `json:"emptying,omitempty"`
-	Dead      bool       `json:"dead"`
-	IdleSince *time.Time `json:"idleSince,omitempty"`
+	Emptying bool `json:"emptying,omitempty"`
+	// PricePerHour is what its machine costs, in US dollars; zero when not known.
+	PricePerHour float64    `json:"pricePerHour,omitempty"`
+	Dead         bool       `json:"dead"`
+	IdleSince    *time.Time `json:"idleSince,omitempty"`
 	// Stats is the worker's latest report of its own resource use.
 	Stats *workerStats `json:"stats,omitempty"`
 	// Metrics is what its latest metrics say of its slot queue and its broker.
@@ -148,14 +150,15 @@ func (c *Cluster) handleWorkers(w http.ResponseWriter, _ *http.Request) {
 	out := make([]workerView, 0, len(c.workers))
 	for _, wk := range c.workers {
 		v := workerView{
-			ID:       wk.id,
-			Kind:     workerKind(wk),
-			Inflight: wk.inflight,
-			Blocked:  wk.blocked,
-			Load:     wk.load(),
-			Draining: wk.draining,
-			Emptying: wk.vacating,
-			Dead:     wk.dead.Load(),
+			ID:           wk.id,
+			Kind:         workerKind(wk),
+			Inflight:     wk.inflight,
+			Blocked:      wk.blocked,
+			Load:         wk.load(),
+			Draining:     wk.draining,
+			Emptying:     wk.vacating,
+			PricePerHour: wk.price(),
+			Dead:         wk.dead.Load(),
 		}
 		if wk.stats != nil {
 			st := *wk.stats

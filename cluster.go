@@ -1868,14 +1868,17 @@ func (c *Cluster) pickBut(avoid *workerConn) *workerConn {
 }
 
 // placesBefore orders workers for pick: one with a slot free before one
-// without; among those with one, the fuller first; among those without, the
-// less loaded. Call with mu held.
+// without; among those with one, the cheaper per slot, then the fuller first;
+// among those without, the less loaded. Call with mu held.
 func (c *Cluster) placesBefore(a, b *workerConn) bool {
 	ra, rb := c.hasRoom(a), c.hasRoom(b)
 	switch {
 	case ra != rb:
 		return ra
 	case ra:
+		if pa, pb := c.slotPrice(a), c.slotPrice(b); pa != pb && pa > 0 && pb > 0 {
+			return pa < pb
+		}
 		if a.load() != b.load() {
 			return a.load() > b.load()
 		}
@@ -1886,6 +1889,23 @@ func (c *Cluster) placesBefore(a, b *workerConn) bool {
 		}
 		return a.inflight < b.inflight
 	}
+}
+
+// price is what w's machine costs per hour, zero when not known.
+func (w *workerConn) price() float64 {
+	if p, ok := w.machine.(Priced); ok {
+		return p.HourlyPrice()
+	}
+	return 0
+}
+
+// slotPrice is what one of w's slots costs per hour, zero when not known. Call
+// with mu held.
+func (c *Cluster) slotPrice(w *workerConn) float64 {
+	if n := c.slotsOf(w); n > 0 {
+		return w.price() / float64(n)
+	}
+	return 0
 }
 
 // slotsOf is how many jobs w runs at once, or 0 until it has said. Call with mu

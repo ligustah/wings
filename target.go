@@ -51,6 +51,17 @@ type Machine interface {
 	Close(ctx context.Context) error
 }
 
+// Priced is a [Machine] that knows what it costs to keep running. Optional:
+// with it, wings fills the machines cheapest per slot first, and empties and
+// retires the costliest first.
+type Priced interface {
+	Machine
+
+	// HourlyPrice is what the machine costs per hour, in US dollars; zero when
+	// not known.
+	HourlyPrice() float64
+}
+
 // WorkerLogger is a [Machine] that can show what the worker it started wrote.
 // Optional: with it, a worker that fails to come up is reported with its own
 // last words rather than only a timeout.

@@ -445,6 +445,8 @@ function renderOverview() {
   const cap = per ? avail.length * per : 0;
 
   const range = status ? `min ${status.minWorkers} · max ${status.maxWorkers}` : "";
+  const priced = live.filter(w => w.pricePerHour > 0);
+  const perHour = priced.reduce((s, w) => s + w.pricePerHour, 0);
   const tiles = [
     tile("Workers", `${avail.length}${live.length !== avail.length ? " +" + (live.length - avail.length) : ""}`,
       (live.length !== avail.length ? "draining included · " : "") + range),
@@ -456,6 +458,8 @@ function renderOverview() {
       oldest > 30000 ? "warn" : ""),
     tile("Yielded", byState.yielded || 0, "off every worker by choice"),
     tile("Outstanding", pending.length, "jobs the coordinator holds"),
+    priced.length ? tile("Fleet cost", `$${perHour.toFixed(2)}/h`,
+      priced.length === live.length ? `${live.length} machine${live.length === 1 ? "" : "s"}` : `${priced.length} of ${live.length} machines priced`) : "",
     cpuTile(live),
     concurrencyTile(live),
   ].join("");
@@ -470,7 +474,7 @@ function renderOverview() {
     const state = w.dead ? '<span class="dead">dead</span>' : w.draining ? '<span class="draining">draining</span>' : w.emptying ? '<span class="draining" title="its threads are moving to fuller workers so it can be retired">emptying</span>'
       : w.inflight === 0 && w.idleSince ? `<span class="hint">idle ${ago(w.idleSince)}</span>` : "live";
     return `<tr>
-      <td class="mono">${esc(w.id)}<div class="slottxt">${esc(w.kind)}</div></td>
+      <td class="mono">${esc(w.id)}<div class="slottxt">${esc(w.kind)}${w.pricePerHour > 0 ? ` · $${w.pricePerHour.toFixed(3)}/h` : ""}</div></td>
       <td>${state}</td>
       <td><div class="slottxt">${run}${per ? " / " + per : ""} running${queued ? ` · <span style="color:var(--warn)">${queued} queued here</span>` : ""}${blk ? ` · ${blk} blocked` : ""}</div>
         <div class="slotbar"><span class="run" style="width:${pctRun}%"></span></div></td>

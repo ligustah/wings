@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	compute "cloud.google.com/go/compute/apiv1"
@@ -119,6 +120,11 @@ type gcpProvisioner struct {
 	client    *compute.InstancesClient
 	clientErr error
 
+	// perHour is what one of its machines costs, as float64 bits; zero until
+	// looked up (pricing.go).
+	priceOnce sync.Once
+	perHour   atomic.Uint64
+
 	// refusal is why this zone is passed over without being asked, until
 	// refusedUntil, or for good when that is zero.
 	mu           sync.Mutex
@@ -178,6 +184,7 @@ func (p *gcpProvisioner) Provision(ctx context.Context, leases []string) ([]wing
 	if p.cfg.Project == "" || p.cfg.Zone == "" {
 		return nil, fmt.Errorf("gcp: Config needs both Project and Zone")
 	}
+	p.lookUpPrice(ctx)
 
 	if err := p.refused(time.Now()); err != nil {
 		return nil, err
@@ -233,6 +240,7 @@ func (p *gcpProvisioner) Reattach(ctx context.Context, leases []string) ([]wings
 	if p.cfg.Project == "" || p.cfg.Zone == "" {
 		return nil, fmt.Errorf("gcp: Config needs both Project and Zone")
 	}
+	p.lookUpPrice(ctx)
 
 	signer, authorizedKey, err := ephemeralKey()
 	if err != nil {
@@ -305,7 +313,7 @@ func (p *gcpProvisioner) reattachOne(
 	}
 
 	// created: true so Close deletes this recovered instance like any other.
-	m := &gcpMachine{name: name, lease: lease, ip: ip, cfg: p.cfg, client: client, log: log, created: true}
+	m := &gcpMachine{name: name, lease: lease, ip: ip, cfg: p.cfg, prov: p, client: client, log: log, created: true}
 
 	// The fingerprint is GCE's optimistic-concurrency token for the metadata write.
 	meta := got.GetMetadata()
@@ -407,6 +415,7 @@ func (p *gcpProvisioner) createOne(ctx context.Context, client *compute.Instance
 		name:    name,
 		lease:   lease,
 		cfg:     p.cfg,
+		prov:    p,
 		client:  client,
 		log:     log,
 		created: true,
@@ -480,6 +489,7 @@ type gcpMachine struct {
 	lease   string
 	ip      string
 	cfg     Config
+	prov    *gcpProvisioner
 	client  *compute.InstancesClient
 	ssh     *sshx.Client
 	log     *slog.Logger
