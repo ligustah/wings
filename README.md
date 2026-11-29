@@ -78,6 +78,12 @@ history — a coordinator restarted over the same `-dir` replays the recorded in
 ./myapp -target local -input @job.json
 ```
 
+A coordinator started over a `-dir` that already holds a cluster carries on every run
+left unfinished there, beside the one it was asked to run — with no workflow named, it
+resumes them alone. Each setting whose flag is not given (the fleet's size and scaling,
+`-concurrency`, `-cpus-per-job`, the bounds and attempts, retention, `-compression`,
+`-commit-interval`, `-preempt-after`) is the one the cluster last ran with.
+
 ## Build
 
 `wings build` compiles your program twice and embeds the worker in the coordinator,

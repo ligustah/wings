@@ -127,6 +127,14 @@ type Config struct {
 	// CPUsPerJob.
 	Concurrency int
 
+	// Inherit fills the settings left zero — the worker count and scaling,
+	// Concurrency, CPUsPerJob, the bounds and attempts, retention, Compression,
+	// CommitInterval and PreemptAfter — from those the cluster in Dir last ran
+	// with. Whatever it starts with is recorded for the next coordinator.
+	Inherit bool
+	// given names the command-line flags set, kept even when zero.
+	given map[string]bool
+
 	// CPUsPerJob is how many CPUs of its own machine a worker gives each thread
 	// when Concurrency is zero, so a fleet of mixed machine types fills each by
 	// its size: 2 on an 8-CPU machine runs 4 threads. Rounded down, at least one

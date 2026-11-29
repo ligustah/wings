@@ -292,6 +292,7 @@ func abandon(t *testing.T, c *Cluster) {
 	c.journal.close()
 	c.openJobs.close()
 	c.openRuns.close()
+	c.settings.close()
 	if err := c.closeShared(); err != nil {
 		t.Fatalf("closing the coordinator's streams: %v", err)
 	}

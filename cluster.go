@@ -113,6 +113,8 @@ type Cluster struct {
 	// record, which recovery reads (jobstore.go), and every unfinished run (runs.go).
 	openJobs *stateStore[jobRecord]
 	openRuns *stateStore[runRecord]
+	// settings is what the cluster runs with, for the next coordinator (settings.go).
+	settings *stateStore[settings]
 
 	// machines is the write-ahead record of provisioned machines, so a
 	// coordinator that restarts knows what it left running.
@@ -404,19 +406,11 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		os.Exit(0)
 	}
 
-	if err := cfg.Scaling.validate(); err != nil {
+	asked := cfg
+	cfg, slotsPerWorkerVary, err := settle(asked)
+	if err != nil {
 		return nil, err
 	}
-	// A fixed worker count is a policy of that many kept at that many, so a lost
-	// machine is replaced rather than left short until Stop.
-	if !cfg.Scaling.enabled() {
-		cfg.Scaling = fixedFleet(cfg.workers())
-	}
-	slotsPerWorkerVary := cfg.Concurrency == 0 && cfg.Scaling.JobsPerWorker < 1
-	if sized, ok := cfg.Target.prov.(JobSized); ok {
-		sized.SizeJobs(func(cpus int) int { return workerSlots(cfg.Concurrency, cfg.CPUsPerJob, cpus) })
-	}
-	cfg.Scaling = cfg.Scaling.withDefaults(cfg.Concurrency)
 
 	streamCompression = cfg.Compression.resolve()
 	logLevel = cfg.LogLevel
@@ -474,12 +468,31 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	if c.openJobs, err = openStateStore(ctx, client, log, jobStateStream, settledJob); err == nil {
 		c.openRuns, err = openStateStore(ctx, client, log, runStateStream, endedRun)
 	}
+	if err == nil {
+		c.settings, err = openStateStore(ctx, client, log, configStateStream, noSettings)
+	}
+	if err == nil && asked.Inherit {
+		var last []settings
+		if last, err = c.settings.latest(ctx); err == nil && len(last) > 0 {
+			asked.inherit(last[len(last)-1], asked.given)
+			if cfg, slotsPerWorkerVary, err = settle(asked); err == nil {
+				c.cfg, c.slotsPerWorkerVary = cfg, slotsPerWorkerVary
+				streamCompression = cfg.Compression.resolve()
+			}
+		}
+	}
 	if err != nil {
 		cancel()
 		c.journal.close()
 		c.openJobs.close()
+		c.openRuns.close()
+		c.settings.close()
 		_ = c.closeShared()
 		return nil, err
+	}
+	c.settings.put(settingsOf(asked))
+	if sized, ok := cfg.Target.prov.(JobSized); ok {
+		sized.SizeJobs(func(cpus int) int { return workerSlots(cfg.Concurrency, cfg.CPUsPerJob, cpus) })
 	}
 
 	c.journal.record(journalEntry{Kind: journalClusterStart})
@@ -498,6 +511,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		c.journal.close()
 		c.openJobs.close()
 		c.openRuns.close()
+		c.settings.close()
 		_ = c.closeShared()
 		if c.uiSrv != nil {
 			_ = c.uiSrv.Close()
@@ -2219,6 +2233,7 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	// While the workers still hold its replicas in p2p.
 	c.openJobs.flush()
 	c.openRuns.flush()
+	c.settings.flush()
 	c.cancel()
 	c.wg.Wait()
 
@@ -2228,6 +2243,7 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	c.journal.close()
 	c.openJobs.close()
 	c.openRuns.close()
+	c.settings.close()
 
 	// From here the workers go on purpose. In p2p they are the coordinator's
 	// peers, so every replication and raft failure that follows is expected, and

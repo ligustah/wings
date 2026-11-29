@@ -150,7 +150,11 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		os.Exit(2)
 	}
 
+	given := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	cfg := Config{
+		Inherit:           true,
+		given:             given,
 		Workers:           *workers,
 		Concurrency:       *concurrency,
 		CPUsPerJob:        *cpusPerJob,
