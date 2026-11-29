@@ -178,7 +178,7 @@ func (a *attemptOutputs) commitLocked(ctx context.Context) error {
 	// A commit decided past its point of no return is done: its records are
 	// durable and the sweep delivers them. The producer keeps its identity; the
 	// next begin finishes the predecessor inline (see beginTx).
-	if err := tx.Commit(ctx); err != nil && !decided(err) {
+	if err := commitTx(ctx, tx); err != nil && !decided(err) {
 		return a.fail(fmt.Errorf("wings: commit what job %s wrote: %w", a.job, err))
 	}
 	return nil

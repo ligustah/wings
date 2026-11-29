@@ -137,7 +137,7 @@ func writeBlob(ctx context.Context, client *dsclient.Client, producerID string, 
 		_ = tx.Abort(ctx)
 		return fmt.Errorf("wings: store blob %s: %w", b, err)
 	}
-	if err := tx.Commit(ctx); err != nil && !decided(err) {
+	if err := commitTx(ctx, tx); err != nil && !decided(err) {
 		return fmt.Errorf("wings: store blob %s: %w", b, err)
 	}
 	return nil

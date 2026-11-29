@@ -1,0 +1,55 @@
+package wings
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/ligustah/durable_streams/dswire"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// scriptedTx answers Commit from a script, then succeeds.
+type scriptedTx struct {
+	dswire.Tx
+	answers []error
+	calls   int
+}
+
+func (t *scriptedTx) Commit(context.Context) error {
+	t.calls++
+	if len(t.answers) == 0 {
+		return nil
+	}
+	err := t.answers[0]
+	t.answers = t.answers[1:]
+	return err
+}
+
+// THE POINT: a commit a broker turns away for now — it has just taken over the
+// transaction's coordinator, or has not caught up after a restart — is sent
+// again until it is taken; any other failure is returned at once. Seen for
+// real: a restarted p2p coordinator's first commit refused, failing its run.
+func TestACommitTurnedAwayForNowIsSentAgain(t *testing.T) {
+	takenOver := fmt.Errorf("this broker has just taken over the coordinator: %w", dswire.ErrTransactionNotFinalized)
+	behind := status.Error(codes.Unavailable, "this broker has not caught up with the cluster yet; retry")
+	tx := &scriptedTx{answers: []error{takenOver, behind, takenOver}}
+	if err := commitTx(t.Context(), tx); err != nil || tx.calls != 4 {
+		t.Fatalf("got %v after %d commits; want success on the fourth", err, tx.calls)
+	}
+
+	refused := status.Error(codes.FailedPrecondition, "no open transaction for this transactional_id")
+	tx = &scriptedTx{answers: []error{refused}}
+	if err := commitTx(t.Context(), tx); !errors.Is(err, refused) || tx.calls != 1 {
+		t.Fatalf("got %v after %d commits; want the refusal after one", err, tx.calls)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	tx = &scriptedTx{answers: []error{behind, behind}}
+	if err := commitTx(ctx, tx); err == nil || tx.calls != 1 {
+		t.Fatalf("got %v after %d commits; want one once the caller has given up", err, tx.calls)
+	}
+}

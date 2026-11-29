@@ -10,6 +10,8 @@ import (
 	streams "github.com/ligustah/durable_streams"
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/ligustah/wings/flow"
 	"github.com/ligustah/wings/flow/protos"
@@ -193,7 +195,33 @@ func decided(err error) bool { return errors.Is(err, dswire.ErrCommitDecided) }
 const (
 	txBeginTries   = 40
 	txBeginBackoff = 150 * time.Millisecond
+	// txCommitTries bounds resending a commit turned away for now: some 30s.
+	txCommitTries = 200
 )
+
+// commitTx commits tx, sending the commit again while a broker turns it away
+// unexecuted and asks for a retry: one that has just taken over the
+// transaction's coordinator and not yet settled its predecessor's, or one that
+// has not caught up with the cluster. Both follow a restart and pass. A commit
+// is keyed by the transaction's nonce, so resending it is the same request.
+func commitTx(ctx context.Context, tx dsclient.Tx) error {
+	var err error
+	for try := 0; try < txCommitTries; try++ {
+		if err = tx.Commit(ctx); err == nil || !refusedForNow(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(txBeginBackoff):
+		}
+	}
+	return err
+}
+
+func refusedForNow(err error) bool {
+	return errors.Is(err, dswire.ErrTransactionNotFinalized) || status.Code(err) == codes.Unavailable
+}
 
 // coordinatedElsewhere reports whether err is a redirect: another broker now
 // coordinates the id, so a fresh producer open (which re-resolves the coordinator)
@@ -284,7 +312,7 @@ func (a *coordOutputs) commitLocked(ctx context.Context) error {
 	// A commit decided past its point of no return is done: its records are
 	// durable and the sweep delivers them. The producer keeps its identity; the
 	// next begin finishes the predecessor inline (see beginTx).
-	if err := tx.Commit(ctx); err != nil && !decided(err) {
+	if err := commitTx(ctx, tx); err != nil && !decided(err) {
 		a.err = fmt.Errorf("wings: commit what %s wrote: %w", a.id, err)
 		return a.err
 	}
