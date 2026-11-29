@@ -191,8 +191,10 @@ type pendingView struct {
 	Beat    time.Time `json:"beat,omitzero"`
 	// Progress is the latest checkpoint the job heartbeated, formatted for display.
 	Progress string `json:"progress,omitempty"`
-	// Moves is how many times the job moved between machines.
-	Moves int `json:"moves,omitempty"`
+	// Moves is how many times the job moved between machines; StateBytes the
+	// history a move would have the next worker replay.
+	Moves      int   `json:"moves,omitempty"`
+	StateBytes int64 `json:"stateBytes,omitempty"`
 }
 
 func (c *Cluster) handlePending(w http.ResponseWriter, _ *http.Request) {
@@ -200,20 +202,21 @@ func (c *Cluster) handlePending(w http.ResponseWriter, _ *http.Request) {
 	out := make([]pendingView, 0, len(c.pending))
 	for _, p := range c.pending {
 		v := pendingView{
-			ID:       p.job.ID,
-			Func:     p.job.Func,
-			Run:      p.job.Run,
-			Thread:   p.job.Thread,
-			Attempt:  p.job.Attempt,
-			Blocked:  p.blocked,
-			Placed:   p.placed,
-			Yielded:  p.yield != nil,
-			State:    p.state(),
-			Since:    p.since,
-			Started:  p.started,
-			Beat:     p.beat,
-			Progress: flow.FormatProgress(p.checkpoint),
-			Moves:    p.moves,
+			ID:         p.job.ID,
+			Func:       p.job.Func,
+			Run:        p.job.Run,
+			Thread:     p.job.Thread,
+			Attempt:    p.job.Attempt,
+			Blocked:    p.blocked,
+			Placed:     p.placed,
+			Yielded:    p.yield != nil,
+			State:      p.state(),
+			Since:      p.since,
+			Started:    p.started,
+			Beat:       p.beat,
+			Progress:   flow.FormatProgress(p.checkpoint),
+			Moves:      p.moves,
+			StateBytes: p.stateBytes,
 		}
 		if p.worker != nil {
 			v.Worker = p.worker.id

@@ -3,6 +3,10 @@ package wings
 import (
 	"testing"
 	"time"
+
+	"github.com/ligustah/durable_streams/dswire"
+
+	"github.com/ligustah/wings/flow"
 )
 
 // THE POINT: a move is counted, by its reason, only when the thread lands on
@@ -53,5 +57,63 @@ func TestMovesAreCountedOnlyBetweenMachines(t *testing.T) {
 	}
 	if v.MovesPerJob.N != 1 || v.MovesPerJob.Max != 1 {
 		t.Fatalf("moves per settled job %+v; want one job that moved once", v.MovesPerJob)
+	}
+}
+
+var recordsThenWaits = flow.Define(func(ctx flow.Context, d time.Duration) (string, error) {
+	for range 20 {
+		if _, err := ctx.Now(); err != nil {
+			return "", err
+		}
+	}
+	// Parking commits what the thread recorded.
+	if err := ctx.Sleep(time.Millisecond); err != nil {
+		return "", err
+	}
+	select {
+	case <-time.After(d):
+		return "done", nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}, flow.WithName("test.recordsThenWaits"))
+
+// THE POINT: what a thread has recorded is measured on its way home, and a move
+// to another machine records how much history the next one replays.
+func TestAMoveRecordsTheHistoryItCarries(t *testing.T) {
+	c := start(t, Config{Target: InProcess(), Workers: 2, Concurrency: 1})
+
+	payload, err := dswire.EncodeRecord(dswire.ReflectCodec[time.Duration]{}, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.submit(c.Bind(t.Context()), "test.recordsThenWaits", payload)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	var from *workerConn
+	if !eventually(t, 10*time.Second, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		from = p.worker
+		return p.stateBytes > 0
+	}) {
+		t.Fatal("the job's history was never measured")
+	}
+
+	c.mu.Lock()
+	for _, w := range c.workers {
+		w.draining = w == from
+	}
+	carried := p.stateBytes
+	c.mu.Unlock()
+	c.move(p, "test: another machine", moveOverdue, false, false)
+
+	b := c.metrics.view(t.Context(), time.Now()).MoveBytes[moveOverdue]
+	if b.N != 1 || b.P50 < float64(carried) {
+		t.Fatalf("move bytes %+v; want one move carrying %d bytes", b, carried)
+	}
+	if _, err := c.await(t.Context(), p); err != nil {
+		t.Fatalf("await: %v", err)
 	}
 }

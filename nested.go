@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/ligustah/wings/flow"
 	"github.com/ligustah/wings/flow/protos"
 )
@@ -146,6 +148,7 @@ func (c *Cluster) follow(p *pendingJob, attempt int) {
 	open := map[string]forkedCall{}
 	dispatched := map[string]bool{}
 	readers := map[string]int64{}
+	var size int64
 	for current() {
 		names, err := historyStreams(c.ctx, client, job.ID, attempt)
 		if err != nil {
@@ -180,6 +183,7 @@ func (c *Cluster) follow(p *pendingJob, attempt int) {
 				readers[name] = r.Offset + 1
 				progressed = true
 				ev := r.Record
+				size += int64(proto.Size(ev))
 				if !owned(ev.GetThreadId()) {
 					continue
 				}
@@ -206,7 +210,11 @@ func (c *Cluster) follow(p *pendingJob, attempt int) {
 			n, _ := strconv.ParseUint(step, 10, 64)
 			c.wg.Go(func() { c.dispatchNested(p, attempt, thread, n, call) })
 		}
-		if !progressed {
+		if progressed {
+			c.mu.Lock()
+			p.stateBytes = max(p.stateBytes, size)
+			c.mu.Unlock()
+		} else {
 			wait(followLook)
 		}
 	}

@@ -325,6 +325,9 @@ type pendingJob struct {
 	left       *workerConn
 	moves      int
 	moveReason string
+	// stateBytes is the size of the history a move would have the next worker
+	// replay, as read on its way home; it only grows.
+	stateBytes int64
 	// checkpoint is the last progress reported, handed to the next attempt.
 	checkpoint []byte
 	// channels are the shared channels this job's last run received from, read
@@ -1543,7 +1546,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 	}
 	if p.left != nil && p.left != w {
 		p.moves++
-		c.metrics.moved(p.moveReason)
+		c.metrics.moved(p.moveReason, p.stateBytes)
 	}
 	p.left = nil
 	job := p.job

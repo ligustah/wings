@@ -27,12 +27,16 @@ const (
 	metricMoves        = "wings.thread.moves"
 	metricStartWait    = "wings.thread.start_wait"
 	metricMovesPerJob  = "wings.thread.moves_per_job"
+	metricMoveBytes    = "wings.thread.move.bytes"
 	startAfterFirst    = "first"
 	coordMetricsEvery  = 15 * time.Second
 	coordMetricsWindow = schedWindow
 )
 
-var movesBuckets = []float64{0, 1, 2, 3, 5, 10, 20, 50}
+var (
+	movesBuckets = []float64{0, 1, 2, 3, 5, 10, 20, 50}
+	byteBuckets  = []float64{0, 1 << 10, 4 << 10, 16 << 10, 64 << 10, 256 << 10, 1 << 20, 4 << 20, 16 << 20, 64 << 20, 256 << 20, 1 << 30}
+)
 
 // coordMetrics is the coordinator's own OpenTelemetry pipeline: how threads
 // move between workers and how long they wait to start. A nil *coordMetrics
@@ -43,6 +47,7 @@ type coordMetrics struct {
 	moves     metric.Int64Counter
 	startWait metric.Float64Histogram
 	perJob    metric.Int64Histogram
+	moveBytes metric.Int64Histogram
 
 	attrs sync.Map // attribute value -> metric.MeasurementOption
 
@@ -71,6 +76,11 @@ func newCoordMetrics() (*coordMetrics, error) {
 		metric.WithExplicitBucketBoundaries(movesBuckets...)); err != nil {
 		return nil, err
 	}
+	if m.moveBytes, err = meter.Int64Histogram(metricMoveBytes, metric.WithUnit("By"),
+		metric.WithDescription("History a thread moved between machines had the next one replay, by reason."),
+		metric.WithExplicitBucketBoundaries(byteBuckets...)); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
@@ -83,11 +93,12 @@ func (m *coordMetrics) attr(key, value string) metric.MeasurementOption {
 	return v.(metric.MeasurementOption)
 }
 
-func (m *coordMetrics) moved(reason string) {
+func (m *coordMetrics) moved(reason string, stateBytes int64) {
 	if m == nil {
 		return
 	}
 	m.moves.Add(bg, 1, m.attr("reason", reason))
+	m.moveBytes.Record(bg, stateBytes, m.attr("reason", reason))
 }
 
 func (m *coordMetrics) started(reason string, waited time.Duration) {
@@ -143,6 +154,8 @@ type threadsView struct {
 	StartWaits map[string]waitSummary `json:"startWaits"`
 	// MovesPerJob is of the threads that settled in the window.
 	MovesPerJob waitSummary `json:"movesPerJob"`
+	// MoveBytes is the history the window's moves had replayed, by reason.
+	MoveBytes map[string]waitSummary `json:"moveBytes"`
 }
 
 type waitSummary struct {
@@ -161,7 +174,7 @@ func summarizeHistogram(p metricPoint) waitSummary {
 }
 
 func (m *coordMetrics) view(ctx context.Context, now time.Time) threadsView {
-	out := threadsView{Moves: map[string]int{}, StartWaits: map[string]waitSummary{}}
+	out := threadsView{Moves: map[string]int{}, StartWaits: map[string]waitSummary{}, MoveBytes: map[string]waitSummary{}}
 	if m == nil {
 		return out
 	}
@@ -191,6 +204,10 @@ func (m *coordMetrics) view(ctx context.Context, now time.Time) threadsView {
 			}
 		case metricMovesPerJob:
 			out.MovesPerJob = summarizeHistogram(p.since(prev))
+		case metricMoveBytes:
+			if d := p.since(prev); d.Count > 0 {
+				out.MoveBytes[p.Attrs["reason"]] = summarizeHistogram(d)
+			}
 		}
 	}
 	return out
