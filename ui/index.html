@@ -426,7 +426,7 @@ function tile(k, v, s, cls) {
 function threadChip(p) {
   const label = p.thread || p.id;
   return `<span class="tchip ${esc(p.state)}" data-run="${esc(p.run || "")}" data-thread="${esc(p.thread || "")}"
-    title="${esc((p.fn || "") + " · " + p.state + (p.moves ? ` · moved ${p.moves}×` : "") + (p.progress ? "\n" + p.progress : ""))}">${esc(label)}${p.moves ? ` ⇄${p.moves}` : ""}</span>`;
+    title="${esc((p.fn || "") + " · " + p.state + (p.moves ? ` · moved ${p.moves}×` : "") + (p.stateBytes ? ` · ${fmtBytes(p.stateBytes)} to replay` : "") + (p.progress ? "\n" + p.progress : ""))}">${esc(label)}${p.moves ? ` ⇄${p.moves}` : ""}</span>`;
 }
 
 function renderOverview() {
@@ -667,14 +667,20 @@ function threadsHTML() {
   const waits = Object.entries(t.startWaits || {}).sort((a, b) => b[1].n - a[1].n);
   const movers = pending.filter(p => p.moves).sort((a, b) => b.moves - a.moves).slice(0, 12);
   const per = t.movesPerJob || {};
-  const rows = waits.map(([after, w]) => `<tr><td>${after === "first" ? "first dispatch" : "after a move: " + esc(after)}</td>
-      <td class="num">${w.n}</td><td class="num">${waitCell(w)}</td><td class="num">${(t.moves || {})[after] || "—"}</td></tr>`).join("");
+  const bytesCell = b => b && b.n ? `≤${fmtBytes(b.p50)} / ≤${fmtBytes(b.p95)}` : "—";
+  const reasons = [...new Set([...waits.map(([a]) => a), ...moves.map(([r]) => r)])];
+  const rows = reasons.map(after => {
+    const w = (t.startWaits || {})[after];
+    return `<tr><td>${after === "first" ? "first dispatch" : "after a move: " + esc(after)}</td>
+      <td class="num">${w ? w.n : "—"}</td><td class="num">${waitCell(w)}</td><td class="num">${(t.moves || {})[after] || "—"}</td>
+      <td class="num">${after === "first" ? "" : bytesCell((t.moveBytes || {})[after])}</td></tr>`;
+  }).join("");
   return `<div class="ov-sec">Threads${span ? " · last " + span : ""}</div>
     <div class="tiles">
       ${tile("Moves", total, total ? moves.map(([r, n]) => `${n} ${r}`).join(" · ") : "no thread changed machines", total ? "warn" : "")}
       ${tile("Moves per thread", per.n ? `≤${Math.round(per.p95)}` : "—", per.n ? `p95 of ${per.n} settled · p50 ≤${Math.round(per.p50)} · max ≤${Math.round(per.max)}` : "no thread settled yet")}
     </div>
-    ${rows ? `<table class="grid-t"><thead><tr><th>placed on a worker</th><th class="num">starts</th><th class="num">wait to start<div class="slottxt">p50 / p95</div></th><th class="num">moves</th></tr></thead><tbody>${rows}</tbody></table>` : ""}
+    ${rows ? `<table class="grid-t"><thead><tr><th>placed on a worker</th><th class="num">starts</th><th class="num">wait to start<div class="slottxt">p50 / p95</div></th><th class="num">moves</th><th class="num">history replayed<div class="slottxt">p50 / p95</div></th></tr></thead><tbody>${rows}</tbody></table>` : ""}
     ${movers.length ? `<div class="slottxt" style="margin:6px 0">moved most: ${movers.map(threadChip).join(" ")}</div>` : ""}`;
 }
 
