@@ -905,7 +905,7 @@ func (c *Cluster) serveEngine() (string, error) {
 		return "", err
 	}
 	c.engineOnce.Do(func() {
-		srv, lis, err := serveBroker(c.engine.Service(), "127.0.0.1:0", c.log)
+		srv, lis, err := serveBroker(c.engine.Service(), "127.0.0.1:0", c.log, nil)
 		if err != nil {
 			c.engineErr = err
 			return

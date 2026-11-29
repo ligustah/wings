@@ -16,12 +16,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	streams "github.com/ligustah/durable_streams"
 	"github.com/ligustah/durable_streams/broker/embed"
 	"github.com/ligustah/durable_streams/broker/protos"
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc"
 
 	"github.com/ligustah/wings/flow"
@@ -682,12 +682,13 @@ type servedBroker struct {
 	lis    net.Listener
 }
 
-func startServedBroker(dir, listen string, log *slog.Logger, metrics streams.Metrics) (*servedBroker, error) {
-	b, err := embed.StartInProcess(embed.InProcessConfig{Dir: dir, Logger: streamLogger(log), Metrics: metrics})
+func startServedBroker(dir, listen string, log *slog.Logger, mp metric.MeterProvider) (*servedBroker, error) {
+	b, err := embed.StartInProcess(embed.InProcessConfig{Dir: dir, Logger: streamLogger(log),
+		MeterProvider: mp, MetricStreamAttributes: streamGroupAttrs})
 	if err != nil {
 		return nil, fmt.Errorf("wings: start broker: %w", err)
 	}
-	srv, lis, err := serveBroker(b.Service(), listen, log)
+	srv, lis, err := serveBroker(b.Service(), listen, log, mp)
 	if err != nil {
 		_ = b.Close()
 		return nil, err
@@ -696,17 +697,22 @@ func startServedBroker(dir, listen string, log *slog.Logger, metrics streams.Met
 }
 
 // serveBroker stands up a gRPC server for a durable-streams service on listen,
-// so another process can reach it. Used for a worker's own broker and, in
-// shared-broker mode, for the coordinator's engine.
-func serveBroker(service protos.DurableStreamsServer, listen string, log *slog.Logger) (*grpc.Server, net.Listener, error) {
+// so another process can reach it, recording its RPCs into mp if not nil. Used
+// for a worker's own broker and, in shared-broker mode, for the coordinator's
+// engine.
+func serveBroker(service protos.DurableStreamsServer, listen string, log *slog.Logger, mp metric.MeterProvider) (*grpc.Server, net.Listener, error) {
 	lis, err := net.Listen("tcp", listen)
 	if err != nil {
 		return nil, nil, fmt.Errorf("wings: listen on %s: %w", listen, err)
 	}
-	srv := grpc.NewServer(
-		grpc.MaxRecvMsgSize(maxMessage),
-		grpc.MaxSendMsgSize(maxMessage),
-	)
+	opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(maxMessage), grpc.MaxSendMsgSize(maxMessage)}
+	if o, err := rpcMetrics(mp); err != nil {
+		_ = lis.Close()
+		return nil, nil, err
+	} else if o != nil {
+		opts = append(opts, o)
+	}
+	srv := grpc.NewServer(opts...)
 	protos.RegisterDurableStreamsServer(srv, service)
 	go func() {
 		if err := srv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
@@ -720,9 +726,9 @@ func (s *servedBroker) addr() string { return s.lis.Addr().String() }
 
 // workerStore is where a worker keeps its streams: the coordinator's engine,
 // dialed over WINGS_BROKER in shared-broker mode and holding no data of its own,
-// or a served broker of its own otherwise, recording into metrics. It returns a
+// or a served broker of its own otherwise, recording into mp. It returns a
 // client, the address to announce, and a close.
-func workerStore(log *slog.Logger, metrics streams.Metrics) (*dsclient.Client, string, func(), error) {
+func workerStore(log *slog.Logger, mp metric.MeterProvider) (*dsclient.Client, string, func(), error) {
 	if broker := os.Getenv(envBroker); broker != "" {
 		backend, err := dialWorker(broker)
 		if err != nil {
@@ -743,7 +749,7 @@ func workerStore(log *slog.Logger, metrics streams.Metrics) (*dsclient.Client, s
 	if listen == "" {
 		listen = "127.0.0.1:0"
 	}
-	b, err := startServedBroker(dir, listen, log, metrics)
+	b, err := startServedBroker(dir, listen, log, mp)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -807,11 +813,11 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 	)
 	if os.Getenv(envP2PJoin) != "" {
 		var wn *p2pNode
-		if wn, err = startWorkerP2PNode(ctx, id, log, metrics.streams); err != nil {
+		if wn, err = startWorkerP2PNode(ctx, id, log, metrics.provider); err != nil {
 			return err
 		}
 		client, addr, closeStore = wn.client, wn.peerAddr, wn.close
-	} else if client, addr, closeStore, err = workerStore(log, metrics.streams); err != nil {
+	} else if client, addr, closeStore, err = workerStore(log, metrics.provider); err != nil {
 		return err
 	}
 	defer closeStore()

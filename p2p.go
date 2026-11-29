@@ -23,6 +23,7 @@ import (
 	"github.com/ligustah/durable_streams/broker/replica"
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
+	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc"
 	"tailscale.com/tsnet"
 )
@@ -78,6 +79,9 @@ type p2pNodeConfig struct {
 	// quietableStreamLogger.
 	quiet   *atomic.Bool
 	metrics streams.Metrics // nil keeps the engine's default
+	// meterProvider receives the node's durable-streams metrics, its RPCs' and
+	// its replication's, by stream group; nil records them nowhere.
+	meterProvider metric.MeterProvider
 
 	// listen creates the peer+client endpoint's listener; nil binds plain TCP.
 	// A node wiring a userspace overlay supplies one that listens on it, so peers
@@ -142,7 +146,8 @@ func startP2PNode(ctx context.Context, cfg p2pNodeConfig) (_ *p2pNode, err error
 		}
 	}
 
-	engine, err := embed.StartEngine(embed.CoordinatorConfig{Dir: cfg.dir, Logger: quietableStreamLogger(log, cfg.quiet), Metrics: cfg.metrics})
+	engine, err := embed.StartEngine(embed.CoordinatorConfig{Dir: cfg.dir, Logger: quietableStreamLogger(log, cfg.quiet),
+		Metrics: cfg.metrics, MeterProvider: cfg.meterProvider, MetricStreamAttributes: streamGroupAttrs})
 	if err != nil {
 		return nil, fmt.Errorf("wings: start p2p engine in %s: %w", cfg.dir, err)
 	}
@@ -176,7 +181,13 @@ func startP2PNode(ctx context.Context, cfg p2pNodeConfig) (_ *p2pNode, err error
 		return nil, fmt.Errorf("wings: p2p listen on %s: %w", peerAddr, err)
 	}
 	n.peerAddr = lis.Addr().String()
-	n.srv = grpc.NewServer(grpc.MaxRecvMsgSize(maxMessage), grpc.MaxSendMsgSize(maxMessage))
+	srvOpts := []grpc.ServerOption{grpc.MaxRecvMsgSize(maxMessage), grpc.MaxSendMsgSize(maxMessage)}
+	if o, err := rpcMetrics(cfg.meterProvider); err != nil {
+		return nil, err
+	} else if o != nil {
+		srvOpts = append(srvOpts, o)
+	}
+	n.srv = grpc.NewServer(srvOpts...)
 	// Both services on one listener: a client handle re-resolved to a remote
 	// leader dials the client address, and a peer-only listener answers it
 	// "unknown service".
@@ -221,15 +232,17 @@ func startP2PNode(ctx context.Context, cfg p2pNodeConfig) (_ *p2pNode, err error
 		reconcile = defaultP2PReconcile
 	}
 	if n.manager, err = embed.StartCluster(nodeCtx, embed.ClusterConfig{
-		Identity:           ident,
-		Dir:                cfg.dir,
-		Join:               cfg.join,
-		Observer:           cfg.observer,
-		ReconcileInterval:  reconcile,
-		PeerDialOptions:    cfg.peerDialOptions,
-		PlacementFor:       cfg.placementFor,
-		ReplaceFencedAfter: cfg.replaceFencedAfter,
-		Logger:             quietableStreamLogger(log, cfg.quiet),
+		Identity:               ident,
+		Dir:                    cfg.dir,
+		Join:                   cfg.join,
+		Observer:               cfg.observer,
+		ReconcileInterval:      reconcile,
+		PeerDialOptions:        cfg.peerDialOptions,
+		PlacementFor:           cfg.placementFor,
+		ReplaceFencedAfter:     cfg.replaceFencedAfter,
+		Logger:                 quietableStreamLogger(log, cfg.quiet),
+		MeterProvider:          cfg.meterProvider,
+		MetricStreamAttributes: streamGroupAttrs,
 	}, n.node, engine, n.svc); err != nil {
 		return nil, err
 	}
@@ -411,7 +424,7 @@ func (c *Cluster) joinOverlay(dir string, cfg *p2pNodeConfig) error {
 // an observer that joins the coordinator at WINGS_P2P_JOIN and holds replicas,
 // so the worker's streams live on more than the coordinator. It waits until the
 // node has joined and caught up before returning.
-func startWorkerP2PNode(ctx context.Context, id string, log *slog.Logger, metrics streams.Metrics) (*p2pNode, error) {
+func startWorkerP2PNode(ctx context.Context, id string, log *slog.Logger, mp metric.MeterProvider) (*p2pNode, error) {
 	dir := os.Getenv(envDir)
 	if dir == "" {
 		dir = defaultWorkerDataDir
@@ -428,7 +441,7 @@ func startWorkerP2PNode(ctx context.Context, id string, log *slog.Logger, metric
 		replicationFactor: rf,
 		placementFor:      streamPlacement,
 		log:               log,
-		metrics:           metrics,
+		meterProvider:     mp,
 	}
 
 	// On an overlay the worker serves and dials over its own tsnet node rather

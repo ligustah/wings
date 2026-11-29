@@ -2,10 +2,12 @@ package wings
 
 import (
 	"context"
+	"log/slog"
 	"runtime"
 	"testing"
 	"time"
 
+	"github.com/ligustah/durable_streams/dsclient"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -20,38 +22,53 @@ func collect(t *testing.T, r *sdkmetric.ManualReader, at time.Time) *metricsBatc
 	return flattenMetrics(&rm, at)
 }
 
-// THE POINT: a broker's stream metrics are summed by stream group, so a worker
-// holding thousands of short-lived streams ships a handful of series.
-func TestStreamMetricsAreSummedByGroup(t *testing.T) {
+// THE POINT: a worker's broker reports its streams by group, so a worker
+// holding thousands of short-lived streams ships a handful of series, and the
+// RPCs it serves are counted too.
+func TestAWorkersBrokerReportsByStreamGroup(t *testing.T) {
 	r := sdkmetric.NewManualReader()
-	m, err := newOTelStreamMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(r)).Meter("durable_streams"))
+	b, err := startServedBroker(t.TempDir(), "127.0.0.1:0", slog.New(slog.DiscardHandler),
+		sdkmetric.NewMeterProvider(sdkmetric.WithReader(r)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.IncrAppendBytes("wings.history.run-1/0", 10)
-	m.IncrAppendBytes("wings.history.run-2/0", 5)
-	m.IncrAppendBytes("flow.thread.t1", 7)
-	m.SetOpenTxCount("wings.history.run-1/0", 2)
-	m.SetOpenTxCount("flow.thread.t1", 1)
-	m.IncrTxCommit()
-	m.ObserveTxDuration(30 * time.Millisecond)
+	defer b.close()
+	backend, err := dialWorker(b.addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	client := dsclient.Wrap(backend)
 
-	b := collect(t, r, time.Now())
-	if p, ok := b.point(metricDSAppend, "group", "wings.history"); !ok || p.Value != 15 {
-		t.Fatalf("wings.history appended %v (found %v); want 15", p.Value, ok)
+	for i, name := range []string{"wings.beats.a", "wings.beats.b", "wings.results.a"} {
+		if err := createStream(t.Context(), client, name); err != nil {
+			t.Fatal(err)
+		}
+		st, err := client.OpenStream[beatEnvelope](name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range i + 1 {
+			if _, err := st.Append(t.Context(), []beatEnvelope{{Job: "j"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	if p, ok := b.point(metricDSAppend, "group", "flow.thread"); !ok || p.Value != 7 {
-		t.Fatalf("flow.thread appended %v (found %v); want 7", p.Value, ok)
+
+	batch := collect(t, r, time.Now())
+	if p, ok := batch.point(metricDSAppendRec, "group", "wings.beats"); !ok || p.Value != 3 {
+		t.Fatalf("wings.beats appended %v records (found %v); want 3 across its two streams", p.Value, ok)
 	}
-	if got := b.total(metricDSOpenTx); got != 3 {
-		t.Fatalf("open tx %v; want 3", got)
+	if p, ok := batch.point(metricDSAppendRec, "group", "wings.results"); !ok || p.Value != 3 {
+		t.Fatalf("wings.results appended %v records (found %v); want 3", p.Value, ok)
 	}
-	m.ForgetStream("wings.history.run-1/0")
-	if got := collect(t, r, time.Now()).total(metricDSOpenTx); got != 1 {
-		t.Fatalf("open tx after forgetting a stream %v; want 1", got)
+	for _, p := range batch.Points {
+		if _, ok := p.Attrs["stream"]; ok {
+			t.Fatalf("%s carries a per-stream attribute: %v", p.Name, p.Attrs)
+		}
 	}
-	if p, _ := b.point(metricDSTxTime); p.Count != 1 || p.quantile(0.5) != 0.05 {
-		t.Fatalf("tx duration %+v; want one in the 50ms bucket", p)
+	if batch.total("durable_streams.rpc.requests") == 0 {
+		t.Fatal("the broker's RPCs were not counted")
 	}
 }
 

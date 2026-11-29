@@ -2,8 +2,8 @@ package wings
 
 import (
 	"context"
+	"fmt"
 	rtmetrics "runtime/metrics"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,7 +13,8 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
-	streams "github.com/ligustah/durable_streams"
+	"github.com/ligustah/durable_streams/broker/daemon"
+	"google.golang.org/grpc"
 )
 
 // metricPoint is one data point of a worker's metrics as it travels to the
@@ -195,8 +196,6 @@ var waitBuckets = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 
 type workerMetrics struct {
 	provider *sdkmetric.MeterProvider
 	exporter *beatExporter
-	// streams is its broker's metrics, for the broker to be started with.
-	streams *otelStreamMetrics
 }
 
 func newWorkerMetrics(interval time.Duration) (*workerMetrics, error) {
@@ -213,9 +212,6 @@ func newWorkerMetrics(interval time.Duration) (*workerMetrics, error) {
 	m := &workerMetrics{provider: provider, exporter: exp}
 	var err error
 	if err = runtime.Start(runtime.WithMeterProvider(provider), fresh); err != nil {
-		return nil, err
-	}
-	if m.streams, err = newOTelStreamMetrics(provider.Meter("durable_streams")); err != nil {
 		return nil, err
 	}
 	meter := provider.Meter("wings")
@@ -292,101 +288,26 @@ func (m *workerMetrics) attach(n *workerNode) error {
 
 func (m *workerMetrics) shutdown(ctx context.Context) error { return m.provider.Shutdown(ctx) }
 
-// otelStreamMetrics records a broker's durable-streams metrics as OpenTelemetry
-// instruments, attributed by stream group rather than by stream: a worker holds
-// thousands of short-lived streams.
-type otelStreamMetrics struct {
-	appendRecords, appendBytes, readRecords, belowFloor, compactions metric.Int64Counter
-	txBegin, txCommit, txAbort, recoveryAborted                      metric.Int64Counter
-	txDuration                                                       metric.Float64Histogram
-
-	groups sync.Map // group -> metric.MeasurementOption
-	openTx sync.Map // stream -> int64
+// streamGroupAttrs attributes a broker's durable-streams metrics by stream
+// group rather than by stream: a worker holds thousands of short-lived streams.
+func streamGroupAttrs(stream string) []attribute.KeyValue {
+	return []attribute.KeyValue{attribute.String("group", streamGroup(stream))}
 }
 
-func newOTelStreamMetrics(meter metric.Meter) (*otelStreamMetrics, error) {
-	m := &otelStreamMetrics{}
-	counters := []struct {
-		c    *metric.Int64Counter
-		name string
-		unit string
-		desc string
-	}{
-		{&m.appendRecords, metricDSAppendRec, "{record}", "Records appended."},
-		{&m.appendBytes, metricDSAppend, "By", "Value bytes appended."},
-		{&m.readRecords, metricDSRead, "{record}", "Records read."},
-		{&m.belowFloor, metricDSBelow, "{read}", "Reads that started below the stream's floor and skipped reclaimed records."},
-		{&m.compactions, metricDSCompact, "{run}", "Compaction passes."},
-		{&m.txBegin, metricDSTxBegin, "{tx}", "Transactions begun."},
-		{&m.txCommit, metricDSTxCommit, "{tx}", "Transactions committed."},
-		{&m.txAbort, metricDSTxAbort, "{tx}", "Transactions aborted."},
-		{&m.recoveryAborted, metricDSRecovery, "{tx}", "Transactions aborted during recovery."},
+// rpcMetrics is the server option that records a broker's RPCs into mp, nil
+// when mp is.
+func rpcMetrics(mp metric.MeterProvider) (grpc.ServerOption, error) {
+	if mp == nil {
+		return nil, nil
 	}
-	var err error
-	for _, c := range counters {
-		if *c.c, err = meter.Int64Counter(c.name, metric.WithUnit(c.unit), metric.WithDescription(c.desc)); err != nil {
-			return nil, err
-		}
-	}
-	if m.txDuration, err = meter.Float64Histogram(metricDSTxTime, metric.WithUnit("s"),
-		metric.WithDescription("Transaction lifetime, begin to finalize."),
-		metric.WithExplicitBucketBoundaries(waitBuckets...)); err != nil {
-		return nil, err
-	}
-	open, err := meter.Int64ObservableGauge(metricDSOpenTx, metric.WithUnit("{tx}"),
-		metric.WithDescription("Open transactions."))
+	m, err := daemon.NewOTelMetrics(mp, streamGroupAttrs)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("wings: broker RPC metrics: %w", err)
 	}
-	if _, err = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
-		var n int64
-		m.openTx.Range(func(_, v any) bool {
-			n += v.(int64)
-			return true
-		})
-		o.ObserveInt64(open, n)
-		return nil
-	}, open); err != nil {
-		return nil, err
-	}
-	return m, nil
+	return grpc.ChainUnaryInterceptor(m.UnaryServerInterceptor()), nil
 }
-
-func (m *otelStreamMetrics) group(stream string) metric.AddOption {
-	g := streamGroup(stream)
-	if v, ok := m.groups.Load(g); ok {
-		return v.(metric.AddOption)
-	}
-	v, _ := m.groups.LoadOrStore(g, metric.WithAttributeSet(attribute.NewSet(attribute.String("group", g))))
-	return v.(metric.AddOption)
-}
-
-var _ streams.Metrics = (*otelStreamMetrics)(nil)
 
 var bg = context.Background()
-
-func (m *otelStreamMetrics) IncrAppendRecords(s string, n int64) {
-	m.appendRecords.Add(bg, n, m.group(s))
-}
-func (m *otelStreamMetrics) IncrAppendBytes(s string, n int64) { m.appendBytes.Add(bg, n, m.group(s)) }
-func (m *otelStreamMetrics) IncrReadRecords(s string, n int64) { m.readRecords.Add(bg, n, m.group(s)) }
-func (m *otelStreamMetrics) IncrReadBelowFloor(s string)       { m.belowFloor.Add(bg, 1, m.group(s)) }
-func (m *otelStreamMetrics) IncrCompactionRuns(s string)       { m.compactions.Add(bg, 1, m.group(s)) }
-func (m *otelStreamMetrics) IncrTxBegin()                      { m.txBegin.Add(bg, 1) }
-func (m *otelStreamMetrics) IncrTxCommit()                     { m.txCommit.Add(bg, 1) }
-func (m *otelStreamMetrics) IncrTxAbort()                      { m.txAbort.Add(bg, 1) }
-func (m *otelStreamMetrics) IncrRecoveryAborted(n int)         { m.recoveryAborted.Add(bg, int64(n)) }
-func (m *otelStreamMetrics) ObserveTxDuration(d time.Duration) { m.txDuration.Record(bg, d.Seconds()) }
-func (m *otelStreamMetrics) SetLSO(string, int64)              {}
-func (m *otelStreamMetrics) SetHW(string, int64)               {}
-func (m *otelStreamMetrics) SetOpenTxCount(s string, n int) {
-	if n == 0 {
-		m.openTx.Delete(s)
-		return
-	}
-	m.openTx.Store(s, int64(n))
-}
-func (m *otelStreamMetrics) ForgetStream(s string) { m.openTx.Delete(s) }
 
 // gcCPUSeconds is the runtime's estimate of the CPU time spent on garbage
 // collection so far.
