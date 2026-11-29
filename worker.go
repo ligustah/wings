@@ -49,6 +49,8 @@ type workerNode struct {
 
 	// slots bounds how many threads run here at once. See slots.go.
 	slots *slots
+	// reports is what each attempt here last told the coordinator (report.go).
+	reports attemptReports
 
 	client  *dsclient.Client
 	jobs    *dsclient.Stream[jobEnvelope]
@@ -202,6 +204,7 @@ const beatRetries = 5
 // partition's leader went while it replicated — is sent again: the coordinator
 // applies a beat idempotently, so a copy that did land does no harm.
 func (n *workerNode) sendBeat(ctx context.Context, b beatEnvelope) error {
+	n.reports.note(b)
 	bctx := context.WithoutCancel(ctx)
 	var err error
 	for try := range beatRetries {
@@ -269,6 +272,10 @@ func (n *workerNode) tailControl(ctx context.Context) {
 			}
 			if r.Record.HandBack {
 				n.handBack(r.Record.Job, r.Record.Attempt)
+				continue
+			}
+			if r.Record.Report {
+				go n.report(ctx)
 				continue
 			}
 			if r.Record.Shed > 0 {
@@ -464,6 +471,7 @@ type reloadPlan struct {
 
 func (n *workerNode) runJob(ctx context.Context, job jobEnvelope) {
 	slot := &jobSlot{n: n, job: job}
+	defer n.reports.forget(job.ID, job.Attempt)
 	if err := slot.take(ctx, false); err != nil {
 		return
 	}

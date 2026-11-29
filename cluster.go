@@ -671,6 +671,19 @@ func (c *Cluster) adopt(w *workerConn) {
 	// So the mirror keeps this worker's output at once, not after a discovery pass.
 	c.pokeOutputs()
 
+	c.mu.Lock()
+	inherited := false
+	for _, p := range c.pending {
+		if p.recovered && p.worker == w {
+			inherited = true
+			break
+		}
+	}
+	c.mu.Unlock()
+	if inherited {
+		c.askReport(w)
+	}
+
 	c.placeHeld()
 }
 

@@ -41,6 +41,9 @@ type controlEnvelope struct {
 	// HandBack asks the worker to hand back the attempt Job and Attempt name,
 	// running or not, so the coordinator can empty the worker.
 	HandBack bool `json:"handBack,omitempty"`
+	// Report asks the worker to beat once for every attempt it holds that has
+	// started, with its checkpoint and what it waits on. Job is empty.
+	Report bool `json:"report,omitempty"`
 }
 
 // jobEnvelope is one unit of work on the wire. Payload is the input already
