@@ -24,6 +24,9 @@ const (
 	envPreemptAfter   = "WINGS_PREEMPT_AFTER"
 	envLogLevel       = "WINGS_LOG_LEVEL"
 	envLogBytes       = "WINGS_LOG_BYTES"
+	// envOrphanAfter, when set, has a worker stop once its broker has served
+	// nothing that long, running StopMachineEnv's command if its machine set one.
+	envOrphanAfter = "WINGS_ORPHAN_AFTER"
 	// envP2PJoin is the coordinator's peer address a p2p worker child joins; its
 	// presence is what tells the child to bring up its own cluster node rather
 	// than a broker of its own. envP2PRF carries the replication factor.

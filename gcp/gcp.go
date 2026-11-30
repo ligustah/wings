@@ -527,16 +527,20 @@ func (m *gcpMachine) Upload(ctx context.Context, src io.Reader, size int64, remo
 }
 
 func (m *gcpMachine) Start(ctx context.Context, cmd string, env map[string]string) error {
+	withStop := map[string]string{wings.StopMachineEnv: stopCommand}
+	maps.Copy(withStop, env)
+	env = withStop
 	if m.cfg.Preemptible {
 		// The worker polls this URL for the ~30s preemption notice and hands
 		// its work over in that window.
-		withNotice := make(map[string]string, len(env)+1)
-		maps.Copy(withNotice, env)
-		withNotice[wings.PreemptionURLEnv] = preemptionURL
-		env = withNotice
+		env[wings.PreemptionURLEnv] = preemptionURL
 	}
 	return m.ssh.Start(ctx, cmd, env, workerLog)
 }
+
+// stopCommand stops the instance from inside it; a stopped instance bills only
+// for its disk until the coordinator's next Start deletes it.
+const stopCommand = "sudo -n shutdown -h now"
 
 // preemptionURL blocks until the instance is flagged for preemption.
 const preemptionURL = "http://metadata.google.internal/computeMetadata/v1/instance/preempted?wait_for_change=true"

@@ -306,6 +306,8 @@ func (c *Cluster) deploy(ctx context.Context, m Machine, image *workerImage, id 
 		envCompression: fmt.Sprint(int(streamCompression)),
 		envLogLevel:    fmt.Sprint(int(logLevel)),
 		envLogBytes:    fmt.Sprint(logBudgetBytes),
+
+		envOrphanAfter: orphanAfter.String(),
 	}
 	c.cfg.setSlotsEnv(env)
 	if c.cfg.JobTimeout > 0 {

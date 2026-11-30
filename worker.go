@@ -694,13 +694,13 @@ type servedBroker struct {
 	lis    net.Listener
 }
 
-func startServedBroker(dir, listen string, log *slog.Logger, mp metric.MeterProvider) (*servedBroker, error) {
+func startServedBroker(dir, listen string, log *slog.Logger, mp metric.MeterProvider, extra ...grpc.ServerOption) (*servedBroker, error) {
 	b, err := embed.StartInProcess(embed.InProcessConfig{Dir: dir, Logger: streamLogger(log),
 		MeterProvider: mp, MetricStreamAttributes: streamGroupAttrs})
 	if err != nil {
 		return nil, fmt.Errorf("wings: start broker: %w", err)
 	}
-	srv, lis, err := serveBroker(b.Service(), listen, log, mp)
+	srv, lis, err := serveBroker(b.Service(), listen, log, mp, extra...)
 	if err != nil {
 		_ = b.Close()
 		return nil, err
@@ -712,7 +712,7 @@ func startServedBroker(dir, listen string, log *slog.Logger, mp metric.MeterProv
 // so another process can reach it, recording its RPCs into mp if not nil. Used
 // for a worker's own broker and, in shared-broker mode, for the coordinator's
 // engine.
-func serveBroker(service protos.DurableStreamsServer, listen string, log *slog.Logger, mp metric.MeterProvider) (*grpc.Server, net.Listener, error) {
+func serveBroker(service protos.DurableStreamsServer, listen string, log *slog.Logger, mp metric.MeterProvider, extra ...grpc.ServerOption) (*grpc.Server, net.Listener, error) {
 	lis, err := net.Listen("tcp", listen)
 	if err != nil {
 		return nil, nil, fmt.Errorf("wings: listen on %s: %w", listen, err)
@@ -724,7 +724,7 @@ func serveBroker(service protos.DurableStreamsServer, listen string, log *slog.L
 	} else if o != nil {
 		opts = append(opts, o)
 	}
-	srv := grpc.NewServer(opts...)
+	srv := grpc.NewServer(append(opts, extra...)...)
 	protos.RegisterDurableStreamsServer(srv, service)
 	go func() {
 		if err := srv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
@@ -738,9 +738,9 @@ func (s *servedBroker) addr() string { return s.lis.Addr().String() }
 
 // workerStore is where a worker keeps its streams: the coordinator's engine,
 // dialed over WINGS_BROKER in shared-broker mode and holding no data of its own,
-// or a served broker of its own otherwise, recording into mp. It returns a
-// client, the address to announce, and a close.
-func workerStore(log *slog.Logger, mp metric.MeterProvider) (*dsclient.Client, string, func(), error) {
+// or a served broker of its own otherwise, recording into mp and, if contact is
+// set, into contact. It returns a client, the address to announce, and a close.
+func workerStore(log *slog.Logger, mp metric.MeterProvider, contact *contactWatch) (*dsclient.Client, string, func(), error) {
 	if broker := os.Getenv(envBroker); broker != "" {
 		backend, err := dialWorker(broker)
 		if err != nil {
@@ -761,7 +761,11 @@ func workerStore(log *slog.Logger, mp metric.MeterProvider) (*dsclient.Client, s
 	if listen == "" {
 		listen = "127.0.0.1:0"
 	}
-	b, err := startServedBroker(dir, listen, log, mp)
+	var extra []grpc.ServerOption
+	if contact != nil {
+		extra = contact.serverOptions()
+	}
+	b, err := startServedBroker(dir, listen, log, mp, extra...)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -830,14 +834,24 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 		client     *dsclient.Client
 		addr       string
 		closeStore func()
+		contact    *contactWatch
 	)
+	ctx, orphaned := context.WithCancelCause(ctx)
+	defer orphaned(nil)
+	if after, _ := time.ParseDuration(os.Getenv(envOrphanAfter)); after > 0 && os.Getenv(envP2PJoin) == "" && os.Getenv(envBroker) == "" {
+		contact = newContactWatch(time.Now())
+		go watchOrphan(ctx, contact, after, min(time.Minute, after/4), log, func() {
+			stopMachine(os.Getenv(StopMachineEnv), log)
+			orphaned(errOrphaned)
+		})
+	}
 	if os.Getenv(envP2PJoin) != "" {
 		var wn *p2pNode
 		if wn, err = startWorkerP2PNode(ctx, id, log, metrics.provider); err != nil {
 			return err
 		}
 		client, addr, closeStore = wn.client, wn.peerAddr, wn.close
-	} else if client, addr, closeStore, err = workerStore(log, metrics.provider); err != nil {
+	} else if client, addr, closeStore, err = workerStore(log, metrics.provider, contact); err != nil {
 		return err
 	}
 	defer closeStore()
@@ -865,6 +879,9 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 
 	n.log.Info("wings: worker serving", "addr", addr, "concurrency", n.concurrency)
 	err = n.run(ctx)
+	if cause := context.Cause(ctx); errors.Is(cause, errOrphaned) {
+		return cause
+	}
 	if n.leaving.Load() {
 		// Taken back: stay up until the machine goes, so the coordinator can
 		// finish copying what the jobs here wrote.

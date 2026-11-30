@@ -96,6 +96,13 @@ type Runner interface {
 // ones before the connection dies.
 const PreemptionURLEnv = "WINGS_PREEMPTION_URL"
 
+// StopMachineEnv names an environment variable a [Machine] may set in
+// [Machine.Start]: a command that powers the machine off from the inside. A
+// worker that has heard nothing from its coordinator for 15 minutes runs it, so a
+// machine whose coordinator died stops billing. Set it only where wings owns the
+// machine.
+const StopMachineEnv = "WINGS_STOP_MACHINE"
+
 // Prober is a [Machine] that can report whether it still exists, so a
 // coordinator gives a confirmed-dead worker up at once rather than waiting out
 // [Config.ReconnectTimeout]. Optional.

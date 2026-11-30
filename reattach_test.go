@@ -141,6 +141,7 @@ type fakeMachine struct {
 
 	mu        sync.Mutex
 	proc      *os.Process
+	exited    chan struct{} // closed once proc has exited, reaped by watch
 	port      string
 	closed    bool
 	preempted bool
@@ -182,7 +183,8 @@ func (m *fakeMachine) Start(ctx context.Context, cmd string, env map[string]stri
 	c := exec.Command(exe)
 	c.Env = append(os.Environ(), envMode+"="+modeWorker)
 	for k, v := range env {
-		if k == envMode {
+		// Never the stop command: this "machine" is the machine the tests run on.
+		if k == envMode || k == StopMachineEnv {
 			continue
 		}
 		if k == envListen {
@@ -199,7 +201,7 @@ func (m *fakeMachine) Start(ctx context.Context, cmd string, env map[string]stri
 		if err := c.Start(); err != nil {
 			return err
 		}
-		m.proc = c.Process
+		m.watch(c.Process)
 		return nil
 	}
 
@@ -215,8 +217,18 @@ func (m *fakeMachine) Start(ctx context.Context, cmd string, env map[string]stri
 		_ = c.Process.Kill()
 		return err
 	}
-	m.proc, m.port = c.Process, addr
+	m.port = addr
+	m.watch(c.Process)
 	return nil
+}
+
+// watch reaps p once it exits, however it exits. Call with mu held.
+func (m *fakeMachine) watch(p *os.Process) {
+	m.proc, m.exited = p, make(chan struct{})
+	go func() {
+		_, _ = p.Wait()
+		close(m.exited)
+	}()
 }
 
 // Forward hands back the address the worker is really on. A tunnel to a machine
@@ -264,7 +276,7 @@ func (m *fakeMachine) preempt() {
 	defer m.mu.Unlock()
 	if m.proc != nil {
 		_ = m.proc.Kill()
-		_, _ = m.proc.Wait()
+		<-m.exited
 	}
 	m.preempted = true
 }
@@ -274,7 +286,7 @@ func (m *fakeMachine) kill() {
 	defer m.mu.Unlock()
 	if m.proc != nil && !m.closed && !m.preempted {
 		_ = m.proc.Kill()
-		_, _ = m.proc.Wait()
+		<-m.exited
 	}
 	m.closed = true
 }

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -544,8 +545,15 @@ func (m *awsMachine) Upload(ctx context.Context, src io.Reader, size int64, remo
 }
 
 func (m *awsMachine) Start(ctx context.Context, cmd string, env map[string]string) error {
+	withStop := map[string]string{wings.StopMachineEnv: stopCommand}
+	maps.Copy(withStop, env)
+	env = withStop
 	return m.ssh.Start(ctx, cmd, env, workerLog)
 }
+
+// stopCommand stops the instance from inside it; a stopped instance bills only
+// for its volumes.
+const stopCommand = "sudo -n shutdown -h now"
 
 var _ wings.Runner = (*awsMachine)(nil)
 
