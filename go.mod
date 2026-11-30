@@ -11,7 +11,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssm v1.78.0
 	github.com/dave/jennifer v1.7.1
 	github.com/joho/godotenv v1.5.1
-	github.com/ligustah/commitlog v0.106.0
+	github.com/ligustah/commitlog v0.106.1
 	github.com/ligustah/commitlog/blockv3 v0.1.0
 	github.com/ligustah/commitlog/compress v0.1.0
 	github.com/ligustah/durable_streams v0.176.0
