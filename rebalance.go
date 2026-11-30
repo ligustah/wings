@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 )
@@ -95,6 +96,7 @@ func (c *Cluster) shedOverfull(now time.Time) {
 		w      *workerConn
 		n      int
 		prefer []string
+		repeat bool
 	}
 	var asks []ask
 
@@ -126,6 +128,7 @@ func (c *Cluster) shedOverfull(now time.Time) {
 		}
 		excess := w.load() - unstarted[w] - slots
 		if excess <= 0 {
+			w.shedLogged = 0
 			continue
 		}
 		n := min(excess, room)
@@ -137,12 +140,17 @@ func (c *Cluster) shedOverfull(now time.Time) {
 		for i, p := range ps {
 			prefer[i] = attemptKey(p.job.ID, p.job.Attempt)
 		}
-		asks = append(asks, ask{w: w, n: n, prefer: prefer})
+		asks = append(asks, ask{w: w, n: n, prefer: prefer, repeat: n == w.shedLogged})
+		w.shedLogged = n
 	}
 	c.mu.Unlock()
 
 	for _, a := range asks {
-		c.log.Info("wings: asking a worker to hand back jobs it has no slot for", "worker", a.w.id, "jobs", a.n)
+		level := slog.LevelInfo
+		if a.repeat {
+			level = slog.LevelDebug // the same ask again: the worker has not handed them back yet
+		}
+		c.log.Log(context.Background(), level, "wings: asking a worker to hand back jobs it has no slot for", "worker", a.w.id, "jobs", a.n)
 		c.askShed(a.w, a.n, a.prefer)
 	}
 }

@@ -249,8 +249,10 @@ type workerConn struct {
 	boot      time.Duration
 	idleSince time.Time
 	// shedAt is when this worker may next be asked to hand back attempts it has
-	// no slot for. Guarded by Cluster.mu.
-	shedAt time.Time
+	// no slot for, and shedLogged how many the last logged ask was for, zero once
+	// it holds no excess. Guarded by Cluster.mu.
+	shedAt     time.Time
+	shedLogged int
 	// vacating says the worker is being emptied so it can be retired: nothing
 	// is placed on it while another worker can take it (pack.go). Guarded by
 	// Cluster.mu.
