@@ -76,7 +76,17 @@ type Config struct {
 //		Target:  wings.Remote(gcp.New(gcp.Config{Project: "p", Zone: "europe-west1-b"})),
 //		Workers: 4,
 //	})
-func New(cfg Config) wings.Provisioner { return &gcpProvisioner{cfg: cfg.withDefaults()} }
+func New(cfg Config) wings.Provisioner {
+	return &gcpProvisioner{cfg: cfg.withDefaults(), slots: new(atomic.Pointer[func(cpus int) int])}
+}
+
+// SizeJobs implements [wings.JobSized].
+func (p *gcpProvisioner) SizeJobs(slots func(cpus int) int) {
+	p.slots.Store(&slots)
+	p.logPrice()
+}
+
+var _ wings.JobSized = (*gcpProvisioner)(nil)
 
 func (c Config) withDefaults() Config {
 	if c.MachineType == "" {
@@ -125,6 +135,11 @@ type gcpProvisioner struct {
 	priceOnce sync.Once
 	perHour   atomic.Uint64
 	cpus      atomic.Int32
+
+	// slots is how many jobs a machine of so many vCPUs runs, shared with the
+	// provider's other provisioners; empty until [wings.Start] says.
+	slots       *atomic.Pointer[func(cpus int) int]
+	priceLogged sync.Once
 
 	// refusal is why this zone is passed over without being asked, until
 	// refusedUntil, or for good when that is zero.

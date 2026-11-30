@@ -1,6 +1,8 @@
 package gcp
 
 import (
+	"bytes"
+	"log/slog"
 	"math"
 	"strings"
 	"testing"
@@ -94,6 +96,37 @@ func TestFallbacksLaunchTheCheapestPerJobFirst(t *testing.T) {
 	c = &cheapestFirst{ps: []*gcpProvisioner{big, unknown, cheap}}
 	if got := names(c.order()); got != "n2-standard-8 c3-standard-4 t2d-standard-4" {
 		t.Fatalf("with a price unknown, order %s; want as given", got)
+	}
+}
+
+// THE POINT: the price logged is what a job costs as the cluster sizes jobs,
+// said once both that and the machine's price are known, in whichever order.
+func TestThePriceLoggedIsPerJob(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	priced := pricedProvisioner("c2d-highcpu-8", 0.0483, 8)
+	unpriced := pricedProvisioner("c3d-highcpu-8", 0, 0)
+	c := &cheapestFirst{ps: []*gcpProvisioner{priced, unpriced}}
+	for _, p := range c.ps {
+		p.cfg.Logger, p.slots = logger, &c.slots
+	}
+
+	priced.logPrice()
+	if buf.Len() != 0 {
+		t.Fatalf("logged before jobs were sized: %s", buf.String())
+	}
+	c.SizeJobs(func(cpus int) int { return cpus / 2 })
+	if got := buf.String(); !strings.Contains(got, "usd_per_job_hour=0.0121 jobs=4 usd_per_hour=0.0483") {
+		t.Fatalf("logged %q", got)
+	}
+
+	buf.Reset()
+	unpriced.perHour.Store(math.Float64bits(0.0969))
+	unpriced.cpus.Store(8)
+	unpriced.logPrice()
+	priced.logPrice()
+	if got := buf.String(); strings.Count(got, "machine price") != 1 || !strings.Contains(got, "usd_per_job_hour=0.0242 jobs=4") {
+		t.Fatalf("logged %q", got)
 	}
 }
 

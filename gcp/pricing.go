@@ -141,9 +141,24 @@ func (p *gcpProvisioner) lookUpPrice(ctx context.Context) {
 			}
 			p.perHour.Store(math.Float64bits(perHour))
 			p.cpus.Store(cpus) // last: perJob takes a known cpus to mean a known price
-			p.cfg.Logger.Info("wings: machine price", "type", p.cfg.MachineType, "zone", p.cfg.Zone, "spot", p.cfg.Preemptible,
-				"usd_per_hour", fmt.Sprintf("%.4f", perHour))
+			p.logPrice()
 		}()
+	})
+}
+
+// logPrice says what a job costs on this provisioner's machines, once both the
+// price and how many jobs a machine runs are known.
+func (p *gcpProvisioner) logPrice() {
+	if p.slots == nil || p.slots.Load() == nil || p.cpus.Load() <= 0 {
+		return
+	}
+	p.priceLogged.Do(func() {
+		cpus := int(p.cpus.Load())
+		jobs := max(1, (*p.slots.Load())(cpus))
+		perHour := math.Float64frombits(p.perHour.Load())
+		p.cfg.Logger.Info("wings: machine price", "type", p.cfg.MachineType, "zone", p.cfg.Zone, "spot", p.cfg.Preemptible,
+			"usd_per_job_hour", fmt.Sprintf("%.4f", perHour/float64(jobs)), "jobs", jobs,
+			"usd_per_hour", fmt.Sprintf("%.4f", perHour))
 	})
 }
 

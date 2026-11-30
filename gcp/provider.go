@@ -78,12 +78,16 @@ func (p *provider) New() (wings.Provisioner, error) {
 	if len(cfgs) == 1 {
 		return New(cfgs[0]), nil
 	}
-	ps := make([]*gcpProvisioner, len(cfgs))
-	for i, c := range cfgs {
-		ps[i] = New(c).(*gcpProvisioner)
-		ps[i].lookUpPrice(context.Background())
+	c := &cheapestFirst{ps: make([]*gcpProvisioner, len(cfgs))}
+	for i, cfg := range cfgs {
+		p := New(cfg).(*gcpProvisioner)
+		p.slots = &c.slots
+		c.ps[i] = p
 	}
-	return &cheapestFirst{ps: ps}, nil
+	for _, p := range c.ps {
+		p.lookUpPrice(context.Background())
+	}
+	return c, nil
 }
 
 // cheapestFirst tries its provisioners in the order given until every one's
@@ -100,7 +104,12 @@ var (
 )
 
 // SizeJobs implements [wings.JobSized].
-func (c *cheapestFirst) SizeJobs(slots func(cpus int) int) { c.slots.Store(&slots) }
+func (c *cheapestFirst) SizeJobs(slots func(cpus int) int) {
+	c.slots.Store(&slots)
+	for _, p := range c.ps {
+		p.logPrice()
+	}
+}
 
 func (c *cheapestFirst) order() []*gcpProvisioner {
 	var slots func(int) int
