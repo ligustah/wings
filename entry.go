@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 
@@ -85,6 +86,8 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		verbose          = flag.Bool("v", false, "log at debug level")
 		workflow         = flag.String("workflow", "", "which defined workflow to run; unneeded when the program defines only one")
 		input            = flag.String("input", "", "the workflow's input as JSON, or @file to read it from a file; leave off to resume a run already in -dir")
+		bench            = flag.String("bench", "", "run the benchmarks matching this regexp, defined with flow.DefineBenchmark, on one machine of each kind the target makes, keep the results for this build, and exit; a later run of the same build prefers the kind they found cheapest")
+		benchTime        = flag.Duration("benchtime", 30*time.Second, "with -bench, how long each benchmark loops in every slot")
 
 		// Autoscaling, off unless -max-workers is set.
 		maxWorkers    = flag.Int("max-workers", 0, "autoscale up to this many workers; 0 keeps the count fixed")
@@ -130,7 +133,7 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		// unfinished runs are resumed instead, if there are any.
 		unchosen error
 	)
-	if !isWorkerProcess() {
+	if !isWorkerProcess() && *bench == "" {
 		var err error
 		if w, err = chooseWorkflow(*workflow, flow.Workflows()); err != nil {
 			if *workflow != "" || *input != "" || len(flow.Workflows()) == 0 {
@@ -205,6 +208,14 @@ func CoordinatorMain(opts CoordinatorOptions) {
 	// Teardown gets a fresh context so an interrupt still deletes machines.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+
+	if *bench != "" && !isWorkerProcess() {
+		if err := Bench(ctx, cfg, *bench, *benchTime); err != nil {
+			log.Error("wings: bench", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	c, err := Start(ctx, cfg)
 	if err != nil {

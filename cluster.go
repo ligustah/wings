@@ -509,6 +509,9 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	if sized, ok := cfg.Target.prov.(JobSized); ok {
 		sized.SizeJobs(func(cpus int) int { return workerSlots(cfg.Concurrency, cfg.CPUsPerJob, cpus) })
 	}
+	if k, ok := cfg.Target.prov.(Kinded); ok {
+		c.rankByBenchmarks(k)
+	}
 
 	c.journal.record(journalEntry{Kind: journalClusterStart})
 

@@ -201,3 +201,30 @@ func TestTheFirstProvisionWaitsForPrices(t *testing.T) {
 		t.Fatalf("waited %s on a lookup that never answers, want about priceWait", waited)
 	}
 }
+
+// THE POINT: -bench sees one kind per machine type, its zones together, and once
+// benchmarks price every type a run tries the cheapest by them first, whatever
+// the vCPU prices say; a type they do not cover leaves the price order alone.
+func TestMachineTypesAreKindsRankedByBenchmarks(t *testing.T) {
+	zone := func(p *gcpProvisioner, z string) *gcpProvisioner { p.cfg.Zone = z; return p }
+	c := &cheapestFirst{ps: []*gcpProvisioner{
+		zone(pricedProvisioner("c2d-highcpu-8", 0.0483, 8), "b"),
+		zone(pricedProvisioner("c3d-highcpu-8", 0.0969, 8), "b"),
+		zone(pricedProvisioner("c2d-highcpu-8", 0.0483, 8), "c"),
+	}}
+	kinds := c.Kinds()
+	if len(kinds) != 2 || kinds[0].Name != "c2d-highcpu-8" || kinds[1].Name != "c3d-highcpu-8" ||
+		len(kinds[0].Provisioner.(*cheapestFirst).ps) != 2 {
+		t.Fatalf("kinds %+v, want c2d (two zones) then c3d", kinds)
+	}
+
+	measured := map[string]float64{"c2d-highcpu-8": 0.004, "c3d-highcpu-8": 0.003}
+	c.RankBy(func(kind string) (float64, bool) { v, ok := measured[kind]; return v, ok })
+	if got := names(c.order()); got != "c3d-highcpu-8 c2d-highcpu-8 c2d-highcpu-8" {
+		t.Errorf("order %s, want the type benchmarks found cheaper first", got)
+	}
+	delete(measured, "c2d-highcpu-8")
+	if got := names(c.order()); got != "c2d-highcpu-8 c2d-highcpu-8 c3d-highcpu-8" {
+		t.Errorf("with c2d unmeasured, order %s; want the price order", got)
+	}
+}

@@ -98,13 +98,37 @@ func (p *provider) New() (wings.Provisioner, error) {
 type cheapestFirst struct {
 	ps          []*gcpProvisioner
 	slots       atomic.Pointer[func(cpus int) int]
+	cost        atomic.Pointer[func(kind string) (float64, bool)]
 	priceLogged sync.Once
 }
 
 var (
 	_ wings.Reattacher = (*cheapestFirst)(nil)
 	_ wings.JobSized   = (*cheapestFirst)(nil)
+	_ wings.Kinded     = (*cheapestFirst)(nil)
 )
+
+// Kinds implements [wings.Kinded]: one kind per machine type, tried across its
+// zones.
+func (c *cheapestFirst) Kinds() []wings.Kind {
+	var out []wings.Kind
+	byType := map[string]*cheapestFirst{}
+	for _, p := range c.ps {
+		t := p.cfg.MachineType
+		k := byType[t]
+		if k == nil {
+			k = &cheapestFirst{}
+			byType[t] = k
+			out = append(out, wings.Kind{Name: t, Provisioner: k})
+		}
+		k.ps = append(k.ps, p)
+	}
+	return out
+}
+
+// RankBy implements [wings.Kinded]: once cost knows every machine type, they are
+// tried cheapest by it first.
+func (c *cheapestFirst) RankBy(cost func(kind string) (float64, bool)) { c.cost.Store(&cost) }
 
 // SizeJobs implements [wings.JobSized].
 func (c *cheapestFirst) SizeJobs(slots func(cpus int) int) {
@@ -138,6 +162,19 @@ func (c *cheapestFirst) order() []*gcpProvisioner {
 	order := slices.Clone(c.ps)
 	if !slices.ContainsFunc(order, func(p *gcpProvisioner) bool { return p.perJob(slots) == 0 }) {
 		slices.SortStableFunc(order, func(a, b *gcpProvisioner) int { return cmp.Compare(a.perJob(slots), b.perJob(slots)) })
+	}
+	if cost := c.cost.Load(); cost != nil {
+		measured := map[string]float64{}
+		for _, p := range order {
+			v, ok := (*cost)(p.cfg.MachineType)
+			if !ok {
+				return order
+			}
+			measured[p.cfg.MachineType] = v
+		}
+		slices.SortStableFunc(order, func(a, b *gcpProvisioner) int {
+			return cmp.Compare(measured[a.cfg.MachineType], measured[b.cfg.MachineType])
+		})
 	}
 	return order
 }
