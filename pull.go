@@ -35,7 +35,7 @@ func pullSource(workerID string) string { return "wings.worker." + workerID }
 // stays behind while applying nothing is reconnected, and if that does not clear
 // it, the worker is treated as lost so its jobs move rather than the run hanging.
 func (c *Cluster) pull(w *workerConn) {
-	if w.remote == nil || c.engine == nil {
+	if !c.pulls(w) {
 		return
 	}
 	dest := c.engine.Coordinator()
@@ -51,6 +51,11 @@ func (c *Cluster) pull(w *workerConn) {
 				Source:   pullSource(w.id),
 				Producer: "wings.pull." + w.id,
 				Open: func(ctx context.Context, from int64) (streams.TransactionSource, error) {
+					if pullHold != nil {
+						if err := pullHold(ctx); err != nil {
+							return nil, err
+						}
+					}
 					// Resolved each open: the connection is the cluster's to replace.
 					broker := w.remote.Conn()
 					if broker == nil {
@@ -125,14 +130,14 @@ func (c *Cluster) pull(w *workerConn) {
 		if interrupted {
 			continue // reopen at once; the stall clock keeps running across it
 		}
-		if errors.Is(err, context.Canceled) {
-			return
-		}
 		if errors.Is(err, streams.ErrIncompleteTransaction) {
-			// Fatal by design: a transaction that cannot be copied whole would
-			// leave an undetectable hole. Said once, not every second.
-			c.log.Error("wings: cannot keep a worker's transactions; a transaction cannot be copied whole",
+			// A transaction that cannot be copied whole would leave an undetectable
+			// hole, so nothing more comes home from this worker: its jobs must move.
+			c.log.Error("wings: cannot keep a worker's transactions; a transaction cannot be copied whole; treating the worker as lost",
 				"worker", w.id, "err", err)
+			c.journal.record(journalEntry{Kind: journalWorkerGone, Worker: w.id, Err: "pull failed"})
+			w.dead.Store(true)
+			c.redispatchFrom(w, true)
 			return
 		}
 		c.log.Debug("wings: stopped keeping a worker's transactions; resuming", "worker", w.id, "err", err)
@@ -141,6 +146,32 @@ func (c *Cluster) pull(w *workerConn) {
 			return
 		case <-time.After(time.Second):
 		}
+	}
+}
+
+// pullHold, when set, holds each pull from opening until it returns. For tests.
+var pullHold func(ctx context.Context) error
+
+// pulls reports whether what a worker's attempts commit comes home by the pull.
+// In-process and p2p workers write where the coordinator reads.
+func (c *Cluster) pulls(w *workerConn) bool { return w.remote != nil && c.engine != nil }
+
+// awaitPulled waits until the coordinator holds everything a job wrote on its
+// worker, and reports false if the worker is gone first. A finished job's result
+// comes straight from the worker, its sends by the pull: settled before they are
+// home, it would never be run again if the worker then died, and they would be
+// lost with it. Level on the job's history is level on its sends, which commit
+// in the same transactions.
+func (c *Cluster) awaitPulled(w *workerConn, job string) bool {
+	wait := outputPoll
+	for {
+		if level, err := c.pulledLevel(w.ctx, w, job); err == nil && level {
+			return true
+		}
+		if !sleepCtx(w.ctx, wait) || w.dead.Load() {
+			return false
+		}
+		wait = min(2*wait, time.Second)
 	}
 }
 

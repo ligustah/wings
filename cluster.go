@@ -1174,7 +1174,20 @@ func (c *Cluster) tail(w *workerConn) {
 				}
 			}
 			from = r.Offset + 1
-			c.deliver(r.Record)
+			if r.Record.Yield != nil || !c.pulls(w) {
+				c.deliver(r.Record)
+				continue
+			}
+			// Off this loop, which is what notices the worker dying: a job whose
+			// writes never come home must stay outstanding to be moved.
+			res := r.Record
+			c.wg.Add(1)
+			w.wg.Go(func() {
+				defer c.wg.Done()
+				if c.awaitPulled(w, res.ID) {
+					c.deliver(res)
+				}
+			})
 		}
 	}
 }
