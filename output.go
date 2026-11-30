@@ -242,13 +242,7 @@ func (c *Cluster) startOutputMirror() error {
 			}
 			return dsclient.MirrorTarget{}, dsclient.ErrSkipStream
 		},
-		OnStreamError: func(cand dsclient.MirrorCandidate, err error) error {
-			if c.ctx.Err() == nil && !errors.Is(err, context.Canceled) {
-				c.log.Warn("wings: keeping worker output", "worker", cand.Source,
-					"stream", cand.Stream, "err", err)
-			}
-			return nil // one worker's trouble is not the fleet stopping
-		},
+		OnStreamError: c.onOutputError,
 		OnDiscoveryDegraded: func(source string, err error) {
 			// Falling back to polling still works, but silently adds minutes of
 			// lag on a fleet that retires idle machines — worth a line.
@@ -271,6 +265,22 @@ func (c *Cluster) startOutputMirror() error {
 
 // mirrorSources is the fleet as the mirror should see it now. An in-process
 // worker is left out: its writes already are the coordinator's copy.
+// onOutputError logs one worker's trouble without stopping the set. A worker
+// already out of the fleet, retired or lost, is expected to fail a pass that was
+// under way when it left, so that says nothing.
+func (c *Cluster) onOutputError(cand dsclient.MirrorCandidate, err error) error {
+	if c.ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		return nil
+	}
+	c.mu.Lock()
+	inFleet := slices.ContainsFunc(c.workers, func(w *workerConn) bool { return w.id == cand.Source })
+	c.mu.Unlock()
+	if inFleet {
+		c.log.Warn("wings: keeping worker output", "worker", cand.Source, "stream", cand.Stream, "err", err)
+	}
+	return nil
+}
+
 func (c *Cluster) mirrorSources(shared *dsclient.Client) []dsclient.MirrorSource {
 	c.mu.Lock()
 	defer c.mu.Unlock()

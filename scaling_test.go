@@ -1,13 +1,17 @@
 package wings
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
 
 	"github.com/ligustah/wings/flow"
@@ -508,6 +512,25 @@ func TestAScaleUpDoesNotWaitOnAMachineBeingDeleted(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatalf("Map: %v", err)
+	}
+}
+
+// THE POINT: a pass over a worker's catalog that was under way when the worker
+// was retired fails against its closed machine; that is no news, so it is not
+// warned about, while the same failure on a worker still in the fleet is.
+func TestAnOutputErrorFromAWorkerNoLongerInTheFleetIsNotWarned(t *testing.T) {
+	var buf bytes.Buffer
+	c := &Cluster{ctx: t.Context(), log: slog.New(slog.NewTextHandler(&buf, nil)),
+		workers: []*workerConn{{id: "kept"}}}
+	refused := errors.New("connection refused")
+
+	_ = c.onOutputError(dsclient.MirrorCandidate{Source: "retired"}, refused)
+	if buf.Len() != 0 {
+		t.Fatalf("warned about a retired worker: %s", buf.String())
+	}
+	_ = c.onOutputError(dsclient.MirrorCandidate{Source: "kept"}, refused)
+	if !strings.Contains(buf.String(), "worker=kept") {
+		t.Fatalf("no warning for a worker still in the fleet; logged %q", buf.String())
 	}
 }
 
