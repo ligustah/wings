@@ -474,6 +474,40 @@ func (c *Cluster) retireChannels(ids []string) {
 	c.retireCanonicals(cs)
 }
 
+// quiesceChannels stops following channels whose data a replay may still read:
+// their folds and pushes end and are not taken up again, and their streams stay
+// until the run is over. A push is cancelled but kept on record, so the pull goes
+// on reading the worker's pushed copy as the coordinator's own (neverPulled).
+func (c *Cluster) quiesceChannels(ids []string) {
+	if c.relay == nil {
+		return
+	}
+	for _, id := range ids {
+		key, suffix := chanStreamFor(id), streamPart(id)
+		c.mu.Lock()
+		for _, w := range c.workers {
+			if cancel := w.pushes[suffix]; cancel != nil {
+				cancel()
+			}
+			if cancel := w.consumePushes[suffix]; cancel != nil {
+				cancel()
+			}
+		}
+		c.mu.Unlock()
+		r := c.relay
+		r.mu.Lock()
+		for _, name := range []string{chanvalPrefix + suffix, chanconsPrefix + suffix} {
+			if cancel := r.folding[name]; cancel != nil {
+				cancel()
+				delete(r.folding, name)
+			}
+			r.folded[name] = true
+		}
+		delete(r.channels, key)
+		r.mu.Unlock()
+	}
+}
+
 // retireCanonicals is the one way the relay retires a channel: drop its value and
 // consume streams and forget its counts. A channel is retired only once its
 // creator has finished, and by then every send is home — a worker's ride the

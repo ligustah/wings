@@ -14,13 +14,21 @@ import (
 // as the reader's consume reports come back on the other stream.
 
 // ChannelRetirer is an optional [Store] capability: reclaiming the channels a
-// thread created during an in-process call, once the call returns. The call's
-// result is recorded and a replay re-inserts it rather than re-entering the call,
-// so those channels hold nothing a later replay reads — the same reason a settled
-// job's channels are reclaimed. ids are the channels' shared ids ("<run>/<name>").
-// Best-effort and asynchronous: the store reclaims each when it is safe to.
+// thread created during a call that ran elsewhere, once it returns. Only its
+// return is in the thread's history, and a replay re-inserts it rather than
+// entering the call, so those channels hold nothing a later replay reads. ids are
+// the channels' shared ids ("<run>/<name>"). Best-effort and asynchronous.
 type ChannelRetirer interface {
 	RetireChannels(ctx context.Context, run string, ids []string)
+}
+
+// ChannelQuiescer is an optional [Store] capability: letting go of the channels
+// a thread created during a call that ran on the thread itself, once the call
+// returns, while keeping their data. Such a call's steps are in the thread's own
+// history, so a replay enters it again and reads its receives back from these
+// channels: the store stops following them, and reclaims them with the run.
+type ChannelQuiescer interface {
+	QuiesceChannels(ctx context.Context, run string, ids []string)
 }
 
 // channelID names a channel of this run to other runs.
@@ -148,9 +156,8 @@ func (cs *chanState) activate(ctx context.Context, store Store, id string, mode 
 }
 
 // retire stops the channel's pumps. Called when the call that created the channel
-// has returned: its result is recorded and a replay re-inserts it rather than
-// re-entering the call, so nothing reads the channel again — the same point at
-// which the store reclaims its streams (see [threadState.retireCallChannels]).
+// has returned, so this attempt reads it no more (see
+// [threadState.retireCallChannels]).
 func (cs *chanState) retire() {
 	cs.mu.Lock()
 	stop := cs.stop

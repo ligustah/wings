@@ -526,15 +526,16 @@ func (t *threadState) call(ctx context.Context, name string, payload []byte) ([]
 	if callErr != nil && ctx.Err() != nil {
 		return nil, callErr
 	}
+	inline := t.at() > step+1
 	if t.peek() != nil {
-		defer t.retireCallChannels(ctx, startCh)
+		defer t.retireCallChannels(ctx, startCh, inline)
 		return t.replayReturn(name)
 	}
 
 	// Recorded either way, named for its call: a failed call is a fact the next
 	// attempt replays.
 	t.record(&protos.ReturnEvent{Result: packResult(out, callErr), CallSerial: step})
-	t.retireCallChannels(ctx, startCh)
+	t.retireCallChannels(ctx, startCh, inline)
 	if callErr != nil {
 		return nil, &callError{name: name, err: callErr}
 	}
@@ -567,15 +568,15 @@ func (t *threadState) channelCount() uint64 {
 	return t.channels
 }
 
-// retireCallChannels reclaims the shared channels this thread created during a
-// call that has just returned — its channels numbered [start, now). The call's
-// result is recorded and a replay re-inserts it rather than re-entering the call,
-// so those channels are dead: their pumps are stopped and the chanStates dropped
-// here, and the store reclaims their streams if it is a [ChannelRetirer]. A
-// channel created by a sub-thread it forked is that thread's, numbered under it,
-// and is not among these. When the call ran on a worker the chanStates live in the
-// worker's run, so the local teardown is a no-op and only the streams are reclaimed.
-func (t *threadState) retireCallChannels(ctx context.Context, start uint64) {
+// retireCallChannels lets go of the shared channels this thread created during a
+// call that has just returned — its channels numbered [start, now): their pumps
+// are stopped and the chanStates dropped here. A call that ran elsewhere left
+// only its return here, which a replay re-inserts, so the store reclaims the
+// streams too ([ChannelRetirer]). One that ran inline recorded its steps here, and
+// a replay enters it again and reads its receives back from these streams, so the
+// store only stops following them ([ChannelQuiescer]). A channel created by a
+// sub-thread it forked is that thread's, numbered under it, and is not among these.
+func (t *threadState) retireCallChannels(ctx context.Context, start uint64, inline bool) {
 	end := t.channelCount()
 	if end <= start {
 		return
@@ -588,6 +589,12 @@ func (t *threadState) retireCallChannels(ctx context.Context, start uint64) {
 			t.run.dropChannel(name)
 		}
 		ids = append(ids, t.run.channelID(name))
+	}
+	if inline {
+		if q, ok := t.run.store.(ChannelQuiescer); ok {
+			q.QuiesceChannels(ctx, t.run.name, ids)
+		}
+		return
 	}
 	if retirer, ok := t.run.store.(ChannelRetirer); ok {
 		retirer.RetireChannels(ctx, t.run.name, ids)

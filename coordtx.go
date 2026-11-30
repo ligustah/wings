@@ -426,6 +426,13 @@ func (s *coordStore) RetireChannels(_ context.Context, _ string, ids []string) {
 	s.c.wg.Go(func() { s.c.retireChannels(ids) })
 }
 
+// QuiesceChannels implements [flow.ChannelQuiescer]: the call that created these
+// channels ran inline and has returned. Their streams stay for a replay, and go
+// with the run (retireRunChannels).
+func (s *coordStore) QuiesceChannels(_ context.Context, _ string, ids []string) {
+	s.c.quiesceChannels(ids)
+}
+
 // coordTx appends a thread's events — its history and any channel stream it writes
 // — inside the thread's own transaction, so a send's value and the event that
 // justifies it commit together (pull.go). It resets the producer when it sees a

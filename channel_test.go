@@ -460,57 +460,65 @@ func TestAnActivitysChannelIsReclaimedWhenItReturns(t *testing.T) {
 	}
 }
 
-// THE POINT: a channel created during an in-process activity call is reclaimed
-// when the call returns, not only at run end. Calling fanSum directly (rather
-// than forking it) creates its channel under the run body, which is never a job;
-// the fix retires it on the call's return, so the direct-call shape — the one
-// that avoids a round trip per receive — reclaims per activity too.
-func TestAnInProcessCallsChannelIsReclaimedWhenItReturns(t *testing.T) {
-	reclaimHold.release = make(chan struct{})
-	var once sync.Once
-	release := func() { once.Do(func() { close(reclaimHold.release) }) }
-	t.Cleanup(release)
+// THE POINT: a call that ran in place lets go of the channels it created when it
+// returns: the coordinator stops following them while the run goes on. Their
+// streams stay until the run is over, since a resumed run enters the call again
+// and its receives read their values back; then they are reclaimed.
+func TestAnInPlaceCallsChannelsAreLetGoWhenItReturnsAndReclaimedWithTheRun(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call func(flow.Context, struct{}) (int, error)
+	}{
+		{"forked receiver", fanSum},
+		{"caller receives", recvFan},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reclaimHold.release = make(chan struct{})
+			var once sync.Once
+			release := func() { once.Do(func() { close(reclaimHold.release) }) }
+			t.Cleanup(release)
 
-	c := start(t, Config{Target: InProcess(), Workers: 2, Concurrency: 4})
+			c := start(t, Config{Target: InProcess(), Workers: 2, Concurrency: 4})
 
-	var got int
-	done := make(chan error, 1)
-	go func() {
-		done <- c.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
-			var err error
-			if got, err = fanSum(ctx, struct{}{}); err != nil { // direct call: runs in place
-				return err
+			var got int
+			returned := make(chan struct{})
+			done := make(chan error, 1)
+			go func() {
+				done <- c.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+					var err error
+					if got, err = tc.call(ctx, struct{}{}); err != nil {
+						return err
+					}
+					close(returned)
+					_, err = ctx.Go(heldOpen, struct{}{}).Await(ctx)
+					return err
+				})
+			}()
+			select {
+			case <-returned:
+			case err := <-done:
+				t.Fatalf("run ended before the call returned: %v", err)
+			case <-time.After(30 * time.Second):
+				t.Fatal("the call never returned")
 			}
-			// Hold the run open: fanSum has returned and its channel should be
-			// reclaimed while this waits, though no job's thread ever owned it.
-			_, err = ctx.Go(heldOpen, struct{}{}).Await(ctx)
-			return err
+			if !eventually(t, 20*time.Second, func() bool { return channelFolds(c) == 0 }) {
+				t.Fatalf("the coordinator still follows %d channel streams of the returned call", channelFolds(c))
+			}
+			if n := channelDataStreams(t, c); n == 0 {
+				t.Fatal("the returned call's channel streams are gone while the run, which may resume, is open")
+			}
+
+			release()
+			if err := <-done; err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if got != 15 {
+				t.Fatalf("the call returned %d, want 15", got)
+			}
+			if !eventually(t, 20*time.Second, func() bool { return channelDataStreams(t, c) == 0 }) {
+				t.Fatalf("%d channel streams outlived the run", channelDataStreams(t, c))
+			}
 		})
-	}()
-
-	deadline := time.Now().Add(30 * time.Second)
-	reclaimed := false
-	for time.Now().Before(deadline) {
-		if channelDataStreams(t, c) == 0 {
-			reclaimed = true
-			break
-		}
-		select {
-		case err := <-done:
-			t.Fatalf("run finished before the channel was seen reclaimed mid-run: %v", err)
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-	if !reclaimed {
-		t.Fatalf("the in-process call's channel stream was not reclaimed while the run was open")
-	}
-
-	release()
-	if err := <-done; err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if got != 15 {
-		t.Fatalf("fanSum returned %d, want 15", got)
 	}
 }
 
@@ -538,58 +546,11 @@ var recvFan = flow.Define(func(ctx flow.Context, _ struct{}) (int, error) {
 	return total, nil
 }, flow.WithName("test.recvFan"))
 
-// THE POINT: a channel the caller thread itself receives on is reclaimed when the
-// call returns, not only at run end — even though it is the coordinator's own
-// channel, not a forked job's that settles. This is the trainer's shape (main
-// receives the boards' decisions inside a called activity).
-func TestACallersReceiveChannelIsReclaimedWhenTheCallReturns(t *testing.T) {
-	reclaimHold.release = make(chan struct{})
-	var once sync.Once
-	release := func() { once.Do(func() { close(reclaimHold.release) }) }
-	t.Cleanup(release)
-
-	c := start(t, Config{Target: InProcess(), Workers: 2, Concurrency: 4})
-
-	var got int
-	done := make(chan error, 1)
-	go func() {
-		done <- c.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
-			var err error
-			if got, err = recvFan(ctx, struct{}{}); err != nil {
-				return err
-			}
-			_, err = ctx.Go(heldOpen, struct{}{}).Await(ctx)
-			return err
-		})
-	}()
-
-	// The channel must first appear — its data streams come home — and then be
-	// reclaimed while the run is still held open on heldOpen.
-	waitForChannel := func(want bool, deadline time.Duration, what string) {
-		t.Helper()
-		end := time.Now().Add(deadline)
-		for time.Now().Before(end) {
-			if (channelDataStreams(t, c) > 0) == want {
-				return
-			}
-			select {
-			case err := <-done:
-				t.Fatalf("run ended while waiting for %s: %v", what, err)
-			case <-time.After(100 * time.Millisecond):
-			}
-		}
-		t.Fatalf("timed out waiting for %s", what)
-	}
-	waitForChannel(true, 15*time.Second, "the caller's receive channel to appear")
-	waitForChannel(false, 20*time.Second, "the channel to be reclaimed mid-run")
-
-	release()
-	if err := <-done; err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if got != 15 {
-		t.Fatalf("recvFan returned %d, want 15", got)
-	}
+// channelFolds is how many channel streams the coordinator's relay follows.
+func channelFolds(c *Cluster) int {
+	c.relay.mu.Lock()
+	defer c.relay.mu.Unlock()
+	return len(c.relay.folding)
 }
 
 func streamsWithPrefix(t *testing.T, c *Cluster, prefix string) int {
