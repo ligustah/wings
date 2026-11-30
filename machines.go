@@ -47,11 +47,17 @@ func (c *Cluster) openMachineLog(ctx context.Context) (*machineLog, error) {
 		return nil, fmt.Errorf("wings: check %s: %w", machineStream, err)
 	}
 	if !ok {
-		if err := createStream(ctx, client, machineStream); err != nil {
+		// Compacted by lease, so the log holds the machines that may still exist,
+		// not every machine the cluster ever made.
+		cfg := streamConfig()
+		cfg.Compact = true
+		if err := retryUnanswered(ctx, func() error { return client.CreateStream(ctx, machineStream, cfg) }); err != nil {
 			return nil, fmt.Errorf("wings: create %s: %w", machineStream, err)
 		}
 	}
-	stream, err := client.OpenStream[machineRecord](machineStream)
+	stream, err := client.OpenStream[machineRecord](machineStream,
+		dsclient.WithKey(func(r machineRecord) []byte { return []byte(r.Lease) }),
+		dsclient.WithTombstone(func(r machineRecord) bool { return r.Kind == machineReleased }))
 	if err != nil {
 		return nil, fmt.Errorf("wings: open %s: %w", machineStream, err)
 	}
