@@ -48,6 +48,17 @@ func TestInferredNamesMatchRuntimeCallSites(t *testing.T) {
 		t.Error("the WithName'd definition was also registered under its variable name")
 	}
 
+	// The benchmark is named after its variable too, and knows what it stands for.
+	var bench *flow.BenchmarkInfo
+	for _, b := range flow.Benchmarks() {
+		if b.Name == "BenchAlpha" {
+			bench = &b
+		}
+	}
+	if bench == nil || len(bench.Stands) != 1 || bench.Stands[0] != "Alpha" {
+		t.Errorf("benchmark %+v, want BenchAlpha standing for Alpha", bench)
+	}
+
 	// The Main-marked root is a root under its inferred name.
 	var haveRoot bool
 	for _, w := range flow.Workflows() {

@@ -53,6 +53,8 @@ type Bounds struct {
 type definition struct {
 	name   string
 	bounds Bounds
+	// stands names the functions a benchmark stands for; see [StandsFor].
+	stands []func() string
 }
 
 // Option configures a function at [Define] time.
@@ -105,6 +107,13 @@ func Define[In, Out any](fn func(Context, In) (Out, error), opts ...Option) Func
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	// runtime.Caller(1) is the flow.Define call itself.
+	f, _ := defineAt(fn, cfg, callSite(1))
+	return f
+}
+
+// defineAt is [Define] for a definition made at site, returning the def too.
+func defineAt[In, Out any](fn func(Context, In) (Out, error), cfg definition, site string) (Func[In, Out], *def[In, Out]) {
 	d := &def[In, Out]{
 		name:     cfg.name,
 		fn:       fn,
@@ -115,8 +124,7 @@ func Define[In, Out any](fn func(Context, In) (Out, error), opts ...Option) Func
 	if cfg.name != "" {
 		register(d)
 	} else {
-		// runtime.Caller(1) is the flow.Define call itself.
-		d.callSite = callSite(1)
+		d.callSite = site
 		deferName(d.callSite, func(name string) {
 			d.name = name
 			register(d)
@@ -125,7 +133,7 @@ func Define[In, Out any](fn func(Context, In) (Out, error), opts ...Option) Func
 
 	return func(ctx Context, in In) (Out, error) {
 		return d.dispatch(ctx, in)
-	}
+	}, d
 }
 
 // capture lets [Context.Go] learn a Func's name without running it: it calls the

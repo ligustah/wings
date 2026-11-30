@@ -373,9 +373,10 @@ func callName(call *ast.CallExpr) string {
 	return ""
 }
 
-// collectNames records, for each `var X = flow.Define(…)` with no WithName, the
-// site "<base file>:<line>" → X. The base name matches what Define reads off the
-// call stack under a -trimpath build.
+// collectNames records, for each `var X = flow.Define(…)` or
+// flow.DefineBenchmark(…) with no WithName, the site "<base file>:<line>" → X.
+// The base name matches what Define reads off the call stack under a -trimpath
+// build.
 func collectNames(fset *token.FileSet, d *ast.GenDecl, names map[string]string) error {
 	for _, spec := range d.Specs {
 		vs, ok := spec.(*ast.ValueSpec)
@@ -384,7 +385,7 @@ func collectNames(fset *token.FileSet, d *ast.GenDecl, names map[string]string) 
 		}
 		for i, val := range vs.Values {
 			call, ok := val.(*ast.CallExpr)
-			if !ok || callName(call) != "Define" || i >= len(vs.Names) {
+			if !ok || (callName(call) != "Define" && callName(call) != "DefineBenchmark") || i >= len(vs.Names) {
 				continue
 			}
 			name := vs.Names[i].Name

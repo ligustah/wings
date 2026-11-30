@@ -27,3 +27,10 @@ var Delta = flow.Define(func(ctx flow.Context, in int) (int, error) {
 var Root = flow.Define(func(ctx flow.Context, _ flow.None) (flow.None, error) { return flow.None{}, nil })
 
 var _ = flow.Main(Root)
+
+// A benchmark, its name inferred like a function's, standing for Alpha.
+var BenchAlpha = flow.DefineBenchmark(func(ctx flow.Context, b *flow.B) error {
+	for b.Loop() {
+	}
+	return nil
+}, flow.StandsFor(Alpha))
