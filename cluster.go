@@ -39,6 +39,8 @@ type Cluster struct {
 
 	dir string
 
+	spend spendLedger
+
 	// shared is the cluster's own embedded durable-streams instance (no broker,
 	// no port), where the coordinator keeps its journal whatever the target. The
 	// in-process target runs every worker's streams on it too.
@@ -609,6 +611,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 func (c *Cluster) releaseWorker(ctx context.Context, w *workerConn, record bool) error {
 	c.workerStates.remove(w.id)
 	err := w.close(ctx)
+	c.spend.releasedLease(w.lease, time.Now())
 	c.dropWorkerStreams(ctx, w)
 	if w.lease == "" || !record {
 		return err

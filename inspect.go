@@ -59,8 +59,11 @@ func (c *Cluster) logRuntimeStats() {
 			return
 		case <-t.C:
 			runtime.ReadMemStats(&m)
-			c.log.Info("wings: runtime", "goroutines", runtime.NumGoroutine(),
-				"heapMB", m.HeapAlloc>>20, "sysMB", m.Sys>>20)
+			attrs := []any{"goroutines", runtime.NumGoroutine(), "heapMB", m.HeapAlloc >> 20, "sysMB", m.Sys >> 20}
+			if spent := c.spend.total(time.Now()); spent > 0 {
+				attrs = append(attrs, "usd_spent", fmt.Sprintf("%.2f", spent))
+			}
+			c.log.Info("wings: runtime", attrs...)
 		}
 	}
 }
@@ -101,6 +104,8 @@ type statusView struct {
 	MaxWorkers  int    `json:"maxWorkers"`
 	// Concurrency is the configured slots per worker; 0 lets each worker decide.
 	Concurrency int `json:"concurrency"`
+	// SpentUSD is what the priced machines this coordinator has held cost so far.
+	SpentUSD float64 `json:"spentUSD,omitempty"`
 }
 
 func (c *Cluster) handleStatus(w http.ResponseWriter, _ *http.Request) {
@@ -121,6 +126,7 @@ func (c *Cluster) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		Concurrency: c.cfg.Concurrency,
 	}
 	c.mu.Unlock()
+	out.SpentUSD = c.spend.total(time.Now())
 	writeJSON(w, out)
 }
 

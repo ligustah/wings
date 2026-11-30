@@ -458,8 +458,10 @@ function renderOverview() {
       oldest > 30000 ? "warn" : ""),
     tile("Yielded", byState.yielded || 0, "off every worker by choice"),
     tile("Outstanding", pending.length, "jobs the coordinator holds"),
-    priced.length ? tile("Fleet cost", `$${perHour.toFixed(2)}/h`,
-      priced.length === live.length ? `${live.length} machine${live.length === 1 ? "" : "s"}` : `${priced.length} of ${live.length} machines priced`) : "",
+    priced.length || status?.spentUSD ? tile("Fleet cost", `$${perHour.toFixed(2)}/h`,
+      [status?.spentUSD ? `$${status.spentUSD.toFixed(2)} spent so far` : "",
+       priced.length === live.length ? `${live.length} machine${live.length === 1 ? "" : "s"}` : `${priced.length} of ${live.length} machines priced`]
+        .filter(Boolean).join(" · ")) : "",
     cpuTile(live),
     concurrencyTile(live),
   ].join("");

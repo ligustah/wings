@@ -82,6 +82,9 @@ func (c *Cluster) launchRemote(ctx context.Context, n int) ([]*workerConn, error
 	}
 
 	machines, perr := c.cfg.Target.prov.Provision(ctx, leases)
+	for _, m := range machines {
+		c.spend.acquired(m, time.Now())
+	}
 	if perr != nil {
 		perr = fmt.Errorf("wings: provision %d machines: %w", n, perr)
 		// The intents of those not supplied stay open as failed: a machine may
@@ -139,6 +142,7 @@ func (c *Cluster) deployAll(ctx context.Context, machines []Machine, image *work
 		} else {
 			_ = m.Close(release)
 		}
+		c.spend.releasedLease(m.ID(), time.Now())
 		_ = c.machines.write(release, machineRecord{Kind: machineReleased, Lease: m.ID()})
 	}
 	return up, errors.Join(errs...)
@@ -183,6 +187,7 @@ func (c *Cluster) reattach(ctx context.Context) ([]*workerConn, error) {
 	alive := map[string]Machine{}
 	for _, m := range found {
 		alive[m.ID()] = m
+		c.spend.acquired(m, time.Now())
 	}
 	// A lease nothing came back for is gone; close its record.
 	for _, lease := range leases {
@@ -208,6 +213,7 @@ func (c *Cluster) reattach(ctx context.Context) ([]*workerConn, error) {
 				c.log.Warn("wings: could not resume a recovered machine, destroying it",
 					"lease", m.ID(), "err", err)
 				_ = m.Close(release)
+				c.spend.releasedLease(m.ID(), time.Now())
 				_ = c.machines.write(release, machineRecord{
 					Kind: machineReleased, Lease: m.ID(), Err: err.Error(),
 				})
