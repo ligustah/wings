@@ -131,14 +131,17 @@ type gcpProvisioner struct {
 	clientErr error
 
 	// perHour is what one of its machines costs, as float64 bits; zero until
-	// looked up (pricing.go).
+	// looked up (pricing.go). priced is set once the lookup is over, found or not.
 	priceOnce sync.Once
 	perHour   atomic.Uint64
 	cpus      atomic.Int32
+	priced    atomic.Bool
 
 	// slots is how many jobs a machine of so many vCPUs runs, shared with the
-	// provider's other provisioners; empty until [wings.Start] says.
+	// provider's other provisioners; empty until [wings.Start] says. A
+	// provisioner in a group leaves logging its price to the group.
 	slots       *atomic.Pointer[func(cpus int) int]
+	group       *cheapestFirst
 	priceLogged sync.Once
 
 	// refusal is why this zone is passed over without being asked, until

@@ -137,10 +137,11 @@ func (p *gcpProvisioner) lookUpPrice(ctx context.Context) {
 			perHour, cpus, err := hourlyPrice(context.WithoutCancel(ctx), p.cfg)
 			if err != nil {
 				p.cfg.Logger.Info("wings: machines will be placed without their price", "type", p.cfg.MachineType, "zone", p.cfg.Zone, "err", err)
-				return
+			} else {
+				p.perHour.Store(math.Float64bits(perHour))
+				p.cpus.Store(cpus) // last: perJob takes a known cpus to mean a known price
 			}
-			p.perHour.Store(math.Float64bits(perHour))
-			p.cpus.Store(cpus) // last: perJob takes a known cpus to mean a known price
+			p.priced.Store(true)
 			p.logPrice()
 		}()
 	})
@@ -149,17 +150,22 @@ func (p *gcpProvisioner) lookUpPrice(ctx context.Context) {
 // logPrice says what a job costs on this provisioner's machines, once both the
 // price and how many jobs a machine runs are known.
 func (p *gcpProvisioner) logPrice() {
+	if p.group != nil {
+		p.group.logPrices()
+		return
+	}
 	if p.slots == nil || p.slots.Load() == nil || p.cpus.Load() <= 0 {
 		return
 	}
-	p.priceLogged.Do(func() {
-		cpus := int(p.cpus.Load())
-		jobs := max(1, (*p.slots.Load())(cpus))
-		perHour := math.Float64frombits(p.perHour.Load())
-		p.cfg.Logger.Info("wings: machine price", "type", p.cfg.MachineType, "zone", p.cfg.Zone, "spot", p.cfg.Preemptible,
-			"usd_per_job_hour", fmt.Sprintf("%.4f", perHour/float64(jobs)), "jobs", jobs,
-			"usd_per_hour", fmt.Sprintf("%.4f", perHour))
-	})
+	p.priceLogged.Do(func() { p.logPriceLine(*p.slots.Load()) })
+}
+
+func (p *gcpProvisioner) logPriceLine(slots func(cpus int) int) {
+	jobs := max(1, slots(int(p.cpus.Load())))
+	perHour := math.Float64frombits(p.perHour.Load())
+	p.cfg.Logger.Info("wings: machine price", "type", p.cfg.MachineType, "zone", p.cfg.Zone, "spot", p.cfg.Preemptible,
+		"usd_per_job_hour", fmt.Sprintf("%.4f", perHour/float64(jobs)), "jobs", jobs,
+		"usd_per_hour", fmt.Sprintf("%.4f", perHour))
 }
 
 // perJob is what one job's slot on its machines costs per hour, given how many

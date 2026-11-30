@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/ligustah/wings"
@@ -81,7 +82,7 @@ func (p *provider) New() (wings.Provisioner, error) {
 	c := &cheapestFirst{ps: make([]*gcpProvisioner, len(cfgs))}
 	for i, cfg := range cfgs {
 		p := New(cfg).(*gcpProvisioner)
-		p.slots = &c.slots
+		p.slots, p.group = &c.slots, c
 		c.ps[i] = p
 	}
 	for _, p := range c.ps {
@@ -94,8 +95,9 @@ func (p *provider) New() (wings.Provisioner, error) {
 // price is known, and from then on cheapest per job first, the order given
 // among equals.
 type cheapestFirst struct {
-	ps    []*gcpProvisioner
-	slots atomic.Pointer[func(cpus int) int]
+	ps          []*gcpProvisioner
+	slots       atomic.Pointer[func(cpus int) int]
+	priceLogged sync.Once
 }
 
 var (
@@ -106,9 +108,25 @@ var (
 // SizeJobs implements [wings.JobSized].
 func (c *cheapestFirst) SizeJobs(slots func(cpus int) int) {
 	c.slots.Store(&slots)
-	for _, p := range c.ps {
-		p.logPrice()
+	c.logPrices()
+}
+
+// logPrices logs every provisioner's price, cheapest per job first, once all
+// the lookups are over and jobs are sized.
+func (c *cheapestFirst) logPrices() {
+	s := c.slots.Load()
+	if s == nil || slices.ContainsFunc(c.ps, func(p *gcpProvisioner) bool { return !p.priced.Load() }) {
+		return
 	}
+	c.priceLogged.Do(func() {
+		order := slices.Clone(c.ps)
+		slices.SortStableFunc(order, func(a, b *gcpProvisioner) int { return cmp.Compare(a.perJob(*s), b.perJob(*s)) })
+		for _, p := range order {
+			if p.cpus.Load() > 0 {
+				p.logPriceLine(*s)
+			}
+		}
+	})
 }
 
 func (c *cheapestFirst) order() []*gcpProvisioner {

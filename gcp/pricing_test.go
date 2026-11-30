@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"google.golang.org/api/cloudbilling/v1"
@@ -103,30 +104,57 @@ func TestFallbacksLaunchTheCheapestPerJobFirst(t *testing.T) {
 // said once both that and the machine's price are known, in whichever order.
 func TestThePriceLoggedIsPerJob(t *testing.T) {
 	var buf bytes.Buffer
-	logger := slog.New(slog.NewTextHandler(&buf, nil))
-	priced := pricedProvisioner("c2d-highcpu-8", 0.0483, 8)
-	unpriced := pricedProvisioner("c3d-highcpu-8", 0, 0)
-	c := &cheapestFirst{ps: []*gcpProvisioner{priced, unpriced}}
-	for _, p := range c.ps {
-		p.cfg.Logger, p.slots = logger, &c.slots
-	}
+	p := pricedProvisioner("c2d-highcpu-8", 0, 0)
+	p.cfg.Logger = slog.New(slog.NewTextHandler(&buf, nil))
+	p.slots = new(atomic.Pointer[func(cpus int) int])
 
-	priced.logPrice()
+	p.SizeJobs(func(cpus int) int { return cpus / 2 })
 	if buf.Len() != 0 {
-		t.Fatalf("logged before jobs were sized: %s", buf.String())
+		t.Fatalf("logged before the price was known: %s", buf.String())
+	}
+	p.perHour.Store(math.Float64bits(0.0483))
+	p.cpus.Store(8)
+	p.logPrice()
+	p.logPrice()
+	if got := buf.String(); strings.Count(got, "machine price") != 1 || !strings.Contains(got, "usd_per_job_hour=0.0121 jobs=4 usd_per_hour=0.0483") {
+		t.Fatalf("logged %q", got)
+	}
+}
+
+// THE POINT: fallback machine types' prices are logged together, cheapest per
+// job first, once every lookup is over; one that found no price is left out.
+func TestFallbackPricesAreLoggedCheapestPerJobFirst(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	c := &cheapestFirst{ps: []*gcpProvisioner{
+		pricedProvisioner("n2d-highcpu-8", 0.1647, 8),
+		pricedProvisioner("c2d-highcpu-8", 0.0483, 8),
+		pricedProvisioner("e2-highcpu-8", 0, 0), // its lookup failed
+		pricedProvisioner("c3d-highcpu-16", 0.1939, 16),
+	}}
+	for _, p := range c.ps {
+		p.cfg.Logger, p.slots, p.group = logger, &c.slots, c
 	}
 	c.SizeJobs(func(cpus int) int { return cpus / 2 })
-	if got := buf.String(); !strings.Contains(got, "usd_per_job_hour=0.0121 jobs=4 usd_per_hour=0.0483") {
-		t.Fatalf("logged %q", got)
+	for _, p := range c.ps[:3] {
+		p.priced.Store(true)
+		p.logPrice()
 	}
+	if buf.Len() != 0 {
+		t.Fatalf("logged before every lookup was over: %s", buf.String())
+	}
+	last := c.ps[3]
+	last.priced.Store(true)
+	last.logPrice()
+	last.logPrice()
 
-	buf.Reset()
-	unpriced.perHour.Store(math.Float64bits(0.0969))
-	unpriced.cpus.Store(8)
-	unpriced.logPrice()
-	priced.logPrice()
-	if got := buf.String(); strings.Count(got, "machine price") != 1 || !strings.Contains(got, "usd_per_job_hour=0.0242 jobs=4") {
-		t.Fatalf("logged %q", got)
+	var order []string
+	for line := range strings.Lines(buf.String()) {
+		_, rest, _ := strings.Cut(line, "type=")
+		order = append(order, strings.Fields(rest)[0])
+	}
+	if got := strings.Join(order, " "); got != "c2d-highcpu-8 c3d-highcpu-16 n2d-highcpu-8" {
+		t.Fatalf("logged in order %q:\n%s", got, buf.String())
 	}
 }
 
