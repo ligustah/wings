@@ -42,7 +42,10 @@ func (c *Cluster) pull(w *workerConn) {
 	t := time.NewTicker(pullWatchInterval)
 	defer t.Stop()
 
-	var watch pullWatch
+	var (
+		watch   pullWatch
+		excused bool // the last reading's stall was put down to the coordinator
+	)
 	for w.ctx.Err() == nil && !w.dead.Load() {
 		pullCtx, cancel := context.WithCancel(w.ctx)
 		done := make(chan error, 1)
@@ -96,11 +99,20 @@ func (c *Cluster) pull(w *workerConn) {
 				<-done
 				return
 			case now := <-t.C:
-				ours, behind, perr := c.pullStatus(w.ctx, w, "")
+				ours, behind, localWait, perr := c.pullStatus(w.ctx, w, "")
 				if perr != nil {
 					continue // a reading we could not take is not a stall
 				}
-				reconnect, lost := watch.observe(behind, ours, now)
+				// The pull applies into the same store, so while that store is slow to
+				// answer, a frozen pull is the coordinator's stall and not the worker's:
+				// moving its jobs would only pile more onto the coordinator.
+				localSlow := localWait >= pullLocalStall
+				if localSlow && behind && !excused {
+					c.log.Warn("wings: the coordinator's own store is slow to answer; not holding a stalled pull against the worker",
+						"worker", w.id, "waited", localWait.Round(time.Millisecond))
+				}
+				excused = localSlow && behind
+				reconnect, lost := watch.observe(behind && !localSlow, ours, now)
 				if lost {
 					c.log.Error("wings: coordinator's pull of a worker is wedged; treating the worker as lost",
 						"worker", w.id, "stalled_for", pullFaultGrace)
@@ -270,7 +282,7 @@ func (c *Cluster) pulledOptions(string) []streams.StreamOption {
 // pulledLevel reports whether the coordinator's copies of a job's outputs (or
 // every job's, when job is empty) are as complete as the worker's own.
 func (c *Cluster) pulledLevel(ctx context.Context, w *workerConn, job string) (bool, error) {
-	_, behind, err := c.pullStatus(ctx, w, job)
+	_, behind, _, err := c.pullStatus(ctx, w, job)
 	if err != nil {
 		return false, err
 	}
@@ -282,14 +294,15 @@ func (c *Cluster) pulledLevel(ctx context.Context, w *workerConn, job string) (b
 // short of the worker, and applied is the total committed offset the coordinator
 // holds — a figure that only climbs as the pull applies more, so a frozen one
 // while behind is a wedged pull rather than a slow one.
-func (c *Cluster) pullStatus(ctx context.Context, w *workerConn, job string) (applied int64, behind bool, err error) {
+// localWait is the longest the coordinator's own store took to answer one read.
+func (c *Cluster) pullStatus(ctx context.Context, w *workerConn, job string) (applied int64, behind bool, localWait time.Duration, err error) {
 	client, err := c.sharedClient()
 	if err != nil {
-		return 0, false, err
+		return 0, false, 0, err
 	}
 	names, err := w.client.ListStreams(ctx)
 	if err != nil {
-		return 0, false, err
+		return 0, false, 0, err
 	}
 	for _, name := range names {
 		o, ok := parseOutput(name)
@@ -298,14 +311,16 @@ func (c *Cluster) pullStatus(ctx context.Context, w *workerConn, job string) (ap
 		}
 		theirs, err := committedThrough(ctx, w.client, name)
 		if err != nil {
-			return 0, false, err
+			return 0, false, 0, err
 		}
 		if theirs < 0 {
 			continue
 		}
+		asked := time.Now()
 		ours, err := committedThrough(ctx, client, name)
+		localWait = max(localWait, time.Since(asked))
 		if err != nil {
-			return 0, false, err
+			return 0, false, 0, err
 		}
 		if ours > 0 {
 			applied += ours
@@ -314,7 +329,7 @@ func (c *Cluster) pullStatus(ctx context.Context, w *workerConn, job string) (ap
 			behind = true
 		}
 	}
-	return applied, behind, nil
+	return applied, behind, localWait, nil
 }
 
 // logStuckPull records which of a worker's output streams the coordinator is

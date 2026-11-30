@@ -103,12 +103,14 @@ var pollInterval = 30 * time.Second
 // before the pull is reconnected (which clears a transient stall), and
 // pullFaultGrace how long before the worker is treated as lost and its jobs
 // redispatched, so a run recovers or fails rather than hanging forever. A
-// pull that is merely slow keeps advancing and never trips either. Vars so
-// tests can shorten them.
+// pull that is merely slow keeps advancing and never trips either, and nor does
+// one frozen while a read of the coordinator's own store takes pullLocalStall
+// or longer: that stall is the coordinator's. Vars so tests can change them.
 var (
 	pullWatchInterval  = 5 * time.Second
 	pullInterruptGrace = 45 * time.Second
 	pullFaultGrace     = 2 * time.Minute
+	pullLocalStall     = 10 * time.Second
 )
 
 // Config configures a [Cluster].

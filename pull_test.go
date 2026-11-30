@@ -1,7 +1,12 @@
 package wings
 
 import (
+	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +83,76 @@ func TestPullWatchEscalatesOnlyWhenFrozenAndBehind(t *testing.T) {
 			t.Fatalf("stall clock was not reset by progress: reconnect=%v lost=%v", r, l)
 		}
 	})
+}
+
+var commitsAndMarks = flow.Define(func(ctx flow.Context, marker string) (int, error) {
+	return ctx.Effect(func() (int, error) { return 1, os.WriteFile(marker, nil, 0o644) })
+}, flow.WithName("test.commitsAndMarks"))
+
+// THE POINT: a pull frozen while the coordinator's own store is slow to answer
+// is the coordinator's stall, so the worker is kept; with the store answering
+// promptly, the same frozen pull costs the worker.
+func TestAPullFrozenByTheCoordinatorsOwnStoreKeepsTheWorker(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	defer func(w, i, f, l time.Duration) {
+		pullWatchInterval, pullInterruptGrace, pullFaultGrace, pullLocalStall = w, i, f, l
+	}(pullWatchInterval, pullInterruptGrace, pullFaultGrace, pullLocalStall)
+	pullWatchInterval, pullInterruptGrace, pullFaultGrace = 200*time.Millisecond, time.Second, 2*time.Second
+
+	for _, tc := range []struct {
+		name     string
+		local    time.Duration
+		wantLost bool
+	}{
+		{"store slow", 0, false},
+		{"store prompt", time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pullLocalStall = tc.local
+			release := make(chan struct{})
+			pullHold = func(ctx context.Context, _ string) error {
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			defer func() { pullHold = nil }()
+
+			logs := &syncLog{}
+			c := start(t, Config{
+				Target: LocalProcess(), Workers: 1,
+				Logger: slog.New(slog.NewTextHandler(logs, nil)),
+			})
+			marker := filepath.Join(t.TempDir(), "ran")
+			done := make(chan error, 1)
+			go func() {
+				done <- c.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+					_, err := ctx.Go(commitsAndMarks, marker).Await(ctx)
+					return err
+				})
+			}()
+			if !eventually(t, 60*time.Second, func() bool { _, err := os.Stat(marker); return err == nil }) {
+				t.Fatal("the job never ran")
+			}
+			lost := func() bool { return strings.Contains(logs.String(), "pull of a worker is wedged") }
+			if got := eventually(t, 3*pullFaultGrace, lost); got != tc.wantLost {
+				t.Fatalf("worker declared lost = %v, want %v", got, tc.wantLost)
+			}
+			close(release)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+			case <-time.After(90 * time.Second):
+				t.Fatal("the run never finished once the pull was let go")
+			}
+		})
+	}
 }
 
 // THE POINT: what a job commits on a worker with an engine of its own comes
