@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -171,13 +172,14 @@ func (c *Cluster) scaleOnce() {
 	costliestFirst := func(a, b *workerConn) int { return cmp.Compare(b.price(), a.price()) }
 	slices.SortStableFunc(emptied, costliestFirst)
 	slices.SortStableFunc(idle, costliestFirst)
+	releasing := c.releasing
 	c.mu.Unlock()
 
 	// A worker packing emptied is retired at once: the rest were found to have
 	// room for its threads, and an idle node costs as much as a busy one.
 	if n := min(len(emptied), live-max(1, s.Min)); n > 0 {
 		c.scaleDown(n, emptied)
-		live -= n
+		live, releasing = live-n, releasing+n
 	}
 
 	// A new worker only gets what the live ones will not have started by the
@@ -185,7 +187,7 @@ func (c *Cluster) scaleOnce() {
 	fill := max((unserved+s.JobsPerWorker-1)/s.JobsPerWorker, s.Min-live)
 	switch want := s.want(outstanding); {
 	case want > live && fill > 0 && !now.Before(c.scaleUpAt):
-		c.scaleUp(min(want-live, fill, s.MaxStep), outstanding)
+		c.scaleUp(min(want-live, fill, s.MaxStep, s.Max-live-releasing), outstanding)
 	case want < live:
 		c.scaleDown(live-want, idle)
 	}
@@ -367,6 +369,7 @@ func (c *Cluster) scaleDown(n int, idle []*workerConn) {
 	c.workers = slices.DeleteFunc(c.workers, func(w *workerConn) bool {
 		return slices.Contains(retire, w)
 	})
+	c.releasing += len(retire)
 	c.mu.Unlock()
 	// So the mirror drops them now rather than failing against a closing client.
 	c.pokeOutputs()
@@ -376,16 +379,29 @@ func (c *Cluster) scaleDown(n int, idle []*workerConn) {
 		w.dead.Store(true)
 		c.log.Info("wings: retiring idle worker", "worker", w.id)
 		c.journal.record(journalEntry{Kind: journalWorkerGone, Worker: w.id, Err: "retired while idle"})
-		if err := c.releaseWorker(context.WithoutCancel(c.ctx), w, true); err != nil {
-			c.log.Error("wings: retiring worker", "worker", w.id, "err", err)
+	}
+	// Off the autoscaler: deleting a cloud machine takes most of a minute, and the
+	// next decision, a scale-up for work that has just arrived, must not wait on it.
+	c.wg.Go(func() {
+		var releases sync.WaitGroup
+		for _, w := range retire {
+			releases.Go(func() {
+				if err := c.releaseWorker(context.WithoutCancel(c.ctx), w, true); err != nil {
+					c.log.Error("wings: retiring worker", "worker", w.id, "err", err)
+				}
+			})
 		}
-	}
-	// A drained node is still a member and a registered broker: left in, the
-	// controller keeps dialling it and keeps it in any replica set it did not
-	// drain out of in time. Past Stop the whole cluster is going anyway.
-	if c.ctx.Err() == nil {
-		c.forceRemoveP2PNodes(retire)
-	}
+		releases.Wait()
+		// A drained node is still a member and a registered broker: left in, the
+		// controller keeps dialling it and keeps it in any replica set it did not
+		// drain out of in time. Past Stop the whole cluster is going anyway.
+		if c.ctx.Err() == nil {
+			c.forceRemoveP2PNodes(retire)
+		}
+		c.mu.Lock()
+		c.releasing -= len(retire)
+		c.mu.Unlock()
+	})
 }
 
 // wantsSlot reports whether p is demand for a worker slot: not waiting on a

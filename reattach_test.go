@@ -40,6 +40,17 @@ type fakeCloud struct {
 	// noReattach makes this a plain Provisioner, to check what happens when a
 	// provider cannot recover anything.
 	noReattach bool
+	// deleteGate, when set, holds every Close until it is closed, the way a cloud
+	// takes most of a minute to delete a machine; deleting counts the ones held.
+	deleteGate chan struct{}
+	deleting   int
+}
+
+// existing is how many machines are billing, deleting ones included.
+func (c *fakeCloud) existing() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.live)
 }
 
 func newFakeCloud(t *testing.T) *fakeCloud {
@@ -222,6 +233,17 @@ func (m *fakeMachine) Forward(ctx context.Context, remotePort int) (string, erro
 func (m *fakeMachine) Close(ctx context.Context) error {
 	m.kill()
 	m.cloud.mu.Lock()
+	gate := m.cloud.deleteGate
+	m.cloud.deleting++
+	m.cloud.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+		}
+	}
+	m.cloud.mu.Lock()
+	m.cloud.deleting--
 	delete(m.cloud.live, m.lease)
 	m.cloud.mu.Unlock()
 	return nil

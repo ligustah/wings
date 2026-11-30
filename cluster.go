@@ -56,6 +56,9 @@ type Cluster struct {
 	// scaleFails short scale-ups in a row. Only the autoscale goroutine uses them.
 	scaleUpAt  time.Time
 	scaleFails int
+	// releasing is how many retired workers' machines are still being released:
+	// out of the fleet, but billing, so still counted against Scaling.Max. Under mu.
+	releasing int
 	// bootTime is how long the last launch took to bring a worker up, and
 	// runTime each function's typical run time; both feed the scaling policy.
 	// Under mu.

@@ -447,6 +447,70 @@ func TestAutoscaleRetiresIdleWorkers(t *testing.T) {
 	}
 }
 
+// THE POINT: deleting a retired machine takes a cloud most of a minute, and work
+// that arrives meanwhile is answered with a scale-up at once rather than after the
+// delete; the machine still deleting bills, so it still counts against Max. Seen
+// for real: an epoch's jobs waited 28s behind one VM's delete.
+func TestAScaleUpDoesNotWaitOnAMachineBeingDeleted(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	cloud := newFakeCloud(t)
+	cloud.deleteGate = make(chan struct{})
+	c, err := Start(t.Context(), Config{
+		Target:      Remote(cloud.provisioner()),
+		Dir:         t.TempDir(),
+		Concurrency: 1,
+		Scaling: Scaling{
+			Min:           1,
+			Max:           3,
+			JobsPerWorker: 1,
+			Interval:      50 * time.Millisecond,
+			IdleTimeout:   200 * time.Millisecond,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Stop(context.Background()) })
+	t.Cleanup(func() { close(cloud.deleteGate) })
+
+	busy := func(n int) []time.Duration {
+		in := make([]time.Duration, n)
+		for i := range in {
+			in[i] = 2 * time.Second
+		}
+		return in
+	}
+	if _, err := mapOn(t.Context(), c, slow, busy(2)); err != nil {
+		t.Fatalf("Map: %v", err)
+	}
+	if !eventually(t, 20*time.Second, func() bool {
+		cloud.mu.Lock()
+		defer cloud.mu.Unlock()
+		return cloud.deleting > 0
+	}) {
+		t.Fatal("the idle second worker was never retired")
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := mapOn(t.Context(), c, slow, busy(3))
+		done <- err
+	}()
+	if !eventually(t, 20*time.Second, func() bool { return c.Workers() == 2 }) {
+		t.Fatalf("no scale-up while a retired machine was still being deleted; %d worker(s)", c.Workers())
+	}
+	// Held a little longer, so a scale-up past Max would have been made by now.
+	time.Sleep(time.Second)
+	if n := cloud.existing(); n > 3 {
+		t.Errorf("%d machines billing, above the Max of 3", n)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Map: %v", err)
+	}
+}
+
 // Scaling down must never drop a job. A worker is only retired while idle, and
 // idle is decided under the same lock that assigns work.
 func TestScaleDownNeverDropsWork(t *testing.T) {
