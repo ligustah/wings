@@ -14,8 +14,8 @@ require (
 	github.com/ligustah/commitlog v0.108.0
 	github.com/ligustah/commitlog/blockv3 v0.1.0
 	github.com/ligustah/commitlog/compress v0.1.0
-	github.com/ligustah/durable_streams v0.177.0
-	github.com/ligustah/durable_streams/broker v0.294.2
+	github.com/ligustah/durable_streams v0.177.1
+	github.com/ligustah/durable_streams/broker v0.295.1
 	github.com/ligustah/durable_streams/broker/client v0.75.0
 	github.com/ligustah/durable_streams/broker/protos v0.54.0
 	github.com/ligustah/durable_streams/dsclient v0.61.0
@@ -86,7 +86,7 @@ require (
 	github.com/huin/goupnp v1.3.0 // indirect
 	github.com/jsimonetti/rtnetlink v1.4.2 // indirect
 	github.com/klauspost/compress v1.19.2 // indirect
-	github.com/ligustah/durable_streams/dsembedded v0.95.2 // indirect
+	github.com/ligustah/durable_streams/dsembedded v0.95.3 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
 	github.com/mattn/go-isatty v0.0.23 // indirect
 	github.com/mdlayher/netlink v1.8.0 // indirect
