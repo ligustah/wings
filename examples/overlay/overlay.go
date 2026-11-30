@@ -79,8 +79,8 @@ type Result struct {
 	// Hosts is every distinct host#pid a ping ran on — one per node that did work.
 	Hosts []string `json:"hosts"`
 	// Received and Sum are the count and sum of the values that crossed the channel.
-	Received int `json:"received"`
-	Sum      int `json:"sum"`
+	Received int    `json:"received"`
+	Sum      int    `json:"sum"`
 	Elapsed  string `json:"elapsed"`
 }
 

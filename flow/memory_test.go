@@ -52,10 +52,10 @@ func (s *feedStore) Follow(ctx context.Context, name string, from int64, yield f
 // never read history back.
 type nopTx struct{}
 
-func (nopTx) Append(context.Context, *protos.Event) error         { return nil }
+func (nopTx) Append(context.Context, *protos.Event) error           { return nil }
 func (nopTx) AppendTo(context.Context, string, *protos.Event) error { return nil }
-func (nopTx) Commit(context.Context) error                        { return nil }
-func (nopTx) Flush(context.Context) error                         { return nil }
+func (nopTx) Commit(context.Context) error                          { return nil }
+func (nopTx) Flush(context.Context) error                           { return nil }
 
 func heldData(cs *chanState) int {
 	cs.mu.Lock()
@@ -125,10 +125,10 @@ func TestChanStateRetireStopsPumps(t *testing.T) {
 // threadState itself keeps in memory, so a memory test sees that alone.
 type discardTx struct{ st *discardStore }
 
-func (tx discardTx) Append(context.Context, *protos.Event) error { tx.st.n++; return nil }
+func (tx discardTx) Append(context.Context, *protos.Event) error           { tx.st.n++; return nil }
 func (tx discardTx) AppendTo(context.Context, string, *protos.Event) error { return nil }
-func (tx discardTx) Commit(context.Context) error { return nil }
-func (tx discardTx) Flush(context.Context) error  { return nil }
+func (tx discardTx) Commit(context.Context) error                          { return nil }
+func (tx discardTx) Flush(context.Context) error                           { return nil }
 
 type discardStore struct{ n int }
 
