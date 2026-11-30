@@ -2,6 +2,7 @@ package wings
 
 import (
 	"context"
+	"github.com/ligustah/durable_streams/dswire"
 	"github.com/ligustah/wings/flow"
 	"testing"
 	"time"
@@ -96,5 +97,51 @@ func TestARecoveredThreadWhoseForkIsNotOnRecordWaitsToBeForkedAgain(t *testing.T
 	}
 	if !incomplete || on != nil {
 		t.Fatalf("incomplete %v, on %v: want it held for the fork", incomplete, on)
+	}
+}
+
+// THE POINT: a job is recorded before it is sent, so a coordinator that dies in
+// between leaves a record of a job its worker never got. The next coordinator
+// looks in that worker's job stream, finds it missing, and places it again
+// rather than wait on it forever.
+func TestAJobRecordedButNeverSentIsPlacedAgain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	cloud := newFakeCloud(t)
+	dir := t.TempDir()
+	first := startRemote(t, dir, cloud, 1)
+	payload, err := dswire.EncodeRecord(dswire.ReflectCodec[time.Duration]{}, 10*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := first.fleet()[0]
+	job := jobEnvelope{ID: "never-sent", Func: "test.slow", Payload: payload}
+	if err := <-first.openJobs.put(jobRecord{
+		Job: job, Worker: w.id, Ran: map[int]string{0: w.id}, Placed: true, At: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	abandon(t, first)
+
+	second := startRemote(t, dir, cloud, 1)
+	defer func() {
+		if err := second.Stop(context.Background()); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	}()
+	second.mu.Lock()
+	p := second.pending[job.ID]
+	second.mu.Unlock()
+	if p == nil {
+		t.Fatal("the job was not recovered")
+	}
+	select {
+	case <-p.done:
+		if p.res.Error != "" {
+			t.Fatalf("the job failed: %s", p.res.Error)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the job never ran: it was taken to be on a worker that never got it")
 	}
 }

@@ -1,6 +1,10 @@
 package wings
 
-import "github.com/ligustah/wings/flow"
+import (
+	"time"
+
+	"github.com/ligustah/wings/flow"
+)
 
 // jobStateStream holds every open job's state by job id, so any coordinator can
 // take the jobs over from it alone.
@@ -21,6 +25,8 @@ type jobRecord struct {
 	ConsumeBase uint64 `json:"consumeBase,omitempty"`
 	InfraMoves  int    `json:"infraMoves,omitempty"`
 	Settled     bool   `json:"settled,omitempty"`
+	// At is when the record was made: before the job it describes was sent.
+	At time.Time `json:"at"`
 }
 
 func (r jobRecord) stateKey() string { return r.Job.ID }
@@ -43,5 +49,6 @@ func (p *pendingJob) recordLocked() jobRecord {
 	return jobRecord{
 		Job: p.job, Origin: p.origin, Worker: workerID(p.worker), Ran: ranIDs(p.ran),
 		Placed: p.placed, Yield: p.yield, ConsumeBase: p.consumeBase, InfraMoves: p.infraMoves,
+		At: time.Now(),
 	}
 }

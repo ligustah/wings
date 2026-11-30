@@ -26,6 +26,8 @@ type recoveredJob struct {
 	placed      bool
 	consumeBase uint64
 	infraMoves  int
+	// at is when its record was made, before it was sent; zero from the journal.
+	at time.Time
 }
 
 // outstandingInStore is the jobs the job store holds open.
@@ -39,7 +41,7 @@ func (c *Cluster) outstandingInStore(ctx context.Context) ([]*recoveredJob, erro
 		out[i] = &recoveredJob{
 			job: r.Job, origin: r.Origin, worker: r.Worker, ran: r.Ran, yield: r.Yield,
 			held: r.Worker == "" && r.Yield == nil, complete: true, placed: r.Placed,
-			consumeBase: r.ConsumeBase, infraMoves: r.InfraMoves,
+			consumeBase: r.ConsumeBase, infraMoves: r.InfraMoves, at: r.At,
 		}
 		if out[i].ran == nil {
 			out[i].ran = map[int]string{}
@@ -71,6 +73,10 @@ func (c *Cluster) recoverJobs(ctx context.Context, workers []*workerConn) error 
 	for _, w := range workers {
 		byID[w.id] = w
 	}
+	arrived, err := c.arrived(ctx, left, byID)
+	if err != nil {
+		return err
+	}
 
 	now := time.Now()
 	var entries []journalEntry
@@ -98,6 +104,11 @@ func (c *Cluster) recoverJobs(ctx context.Context, workers []*workerConn) error 
 		switch {
 		case r.yield != nil:
 			where = r.yield.describe()
+		case r.worker != "" && byID[r.worker] != nil && !arrived[r.job.ID]:
+			// Recorded as sent, but the predecessor died before the send: placed
+			// again, and not at the cost of an attempt.
+			p.infraMoves++
+			where = "held: it never reached worker " + r.worker
 		case r.worker != "":
 			if w := byID[r.worker]; w != nil {
 				p.worker = w
@@ -354,4 +365,78 @@ func (c *Cluster) forkRecorded(ctx context.Context, job jobEnvelope) bool {
 		}
 	}
 	return true
+}
+
+// sendClockSlack is how far a worker's broker clock may run behind the
+// coordinator's when a job stream is read back for what was sent.
+const sendClockSlack = time.Minute
+
+// arrived reports which recovered jobs on a live worker are in that worker's
+// job stream at their current attempt. Those without a send time (from the
+// journal, which records a send only once made) count as arrived. Each worker's
+// stream is read back from its end, only as far as the oldest send in question.
+func (c *Cluster) arrived(ctx context.Context, left []*recoveredJob, byID map[string]*workerConn) (map[string]bool, error) {
+	out := map[string]bool{}
+	type sent struct {
+		attempt int
+		at      time.Time
+	}
+	on := map[*workerConn]map[string]sent{}
+	for _, r := range left {
+		w := byID[r.worker]
+		if r.worker == "" || w == nil {
+			continue
+		}
+		if r.at.IsZero() || w.jobs == nil {
+			out[r.job.ID] = true
+			continue
+		}
+		if on[w] == nil {
+			on[w] = map[string]sent{}
+		}
+		on[w][r.job.ID] = sent{r.job.Attempt, r.at}
+	}
+	for w, want := range on {
+		var oldest time.Time
+		for _, s := range want {
+			if oldest.IsZero() || s.at.Before(oldest) {
+				oldest = s.at
+			}
+		}
+		cutoff := oldest.Add(-sendClockSlack).UnixNano()
+		info, err := patiently(ctx, unavailable, func() (dsclient.StreamInfo, error) { return w.jobs.Info(ctx) })
+		if err != nil {
+			return nil, fmt.Errorf("wings: read the jobs sent to worker %s: %w", w.id, err)
+		}
+		// Only a read reaching back past the sends, or to the stream's very start,
+		// can say a job never arrived; one cut short by retention assumes it did.
+		covered := info.Oldest <= 0
+		for end := info.Newest; end >= info.Oldest && len(want) > 0; end -= recordBatch {
+			from := max(info.Oldest, end-recordBatch+1)
+			recs, err := patiently(ctx, unavailable, func() ([]dsclient.OffsetRecord[jobEnvelope], error) {
+				return w.jobs.Read(ctx, from, int(end-from+1))
+			})
+			if err != nil {
+				return nil, fmt.Errorf("wings: read the jobs sent to worker %s: %w", w.id, err)
+			}
+			older := false
+			for _, rec := range recs {
+				if s, ok := want[rec.Record.ID]; ok && s.attempt == rec.Record.Attempt {
+					out[rec.Record.ID] = true
+					delete(want, rec.Record.ID)
+				}
+				older = older || rec.Timestamp < cutoff
+			}
+			if older || len(recs) == 0 {
+				covered = covered || older
+				break
+			}
+		}
+		if !covered {
+			for id := range want {
+				out[id] = true
+			}
+		}
+	}
+	return out, nil
 }
