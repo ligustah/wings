@@ -308,3 +308,32 @@ func TestAQuietedStreamLoggerDropsToDebug(t *testing.T) {
 		t.Fatalf("after quiet, an error still reached an info logger:\n%s", got)
 	}
 }
+
+// THE POINT: in p2p a worker's log stream lives on the workers, never on the
+// coordinator, and a run's logs still read back whole: the coordinator looks
+// for them across the cluster, not on its own node.
+func TestAP2PWorkersLogReadsBack(t *testing.T) {
+	c := start(t, Config{Workers: 2, Concurrency: 1, P2P: &P2P{ReplicationFactor: 2}, Logger: quietP2PLogger()})
+	name := flow.NewName()
+	err := c.Run(t.Context(), name, func(ctx flow.Context) error {
+		_, err := ctx.Go(logsOnWorker, 0).Await(ctx)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !eventually(t, 10*time.Second, func() bool {
+		lines, err := c.RunLogs(t.Context(), name)
+		if err != nil {
+			t.Fatalf("RunLogs: %v", err)
+		}
+		for _, l := range lines {
+			if l.Message == "hello from a worker" {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatal("the worker's log line never read back")
+	}
+}
