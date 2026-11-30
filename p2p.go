@@ -346,19 +346,59 @@ func (c *Cluster) drainP2PNode(ctx context.Context, cat *cluster.Catalog, broker
 // stranded a slot in a set that never looks short. A no-op off p2p. A partition
 // whose only copy was on the removed node is kept and reported.
 func (c *Cluster) forceRemoveP2PNodes(gone []*workerConn) {
+	ids := make([]string, len(gone))
+	for i, w := range gone {
+		ids[i] = w.id
+	}
+	c.forceRemoveBrokers(ids)
+}
+
+func (c *Cluster) forceRemoveBrokers(ids []string) {
 	if c.p2p == nil || c.p2p.node == nil {
 		return
 	}
 	cat := cluster.NewCatalog(c.p2p.node)
-	for _, w := range gone {
-		switch _, kept, err := cat.ForceRemove(w.id); {
+	for _, id := range ids {
+		switch _, kept, err := cat.ForceRemove(id); {
 		case err != nil:
-			c.log.Warn("wings: could not remove a node from the cluster", "broker", w.id, "err", err)
+			c.log.Warn("wings: could not remove a node from the cluster", "broker", id, "err", err)
 		case len(kept) > 0:
 			c.log.Warn("wings: partitions whose only copy was on a removed node",
-				"broker", w.id, "partitions", len(kept))
+				"broker", id, "partitions", len(kept))
 		}
 	}
+}
+
+// forgetGoneP2PNodes removes from the cluster every node that has stopped
+// answering and is none of this coordinator's: one whose machine went while no
+// coordinator was there to remove it, which the cluster would dial for good.
+// Only a fenced node goes, since one still answering may hold the only in-sync
+// copy of a stream.
+func (c *Cluster) forgetGoneP2PNodes() {
+	if c.p2p == nil || c.p2p.node == nil {
+		return
+	}
+	fenced := c.p2p.node.Registry().Fenced()
+	if len(fenced) == 0 {
+		return
+	}
+	ours := map[string]bool{c.p2p.id: true}
+	c.mu.Lock()
+	for _, w := range c.workers {
+		ours[w.id] = true
+	}
+	c.mu.Unlock()
+	var gone []string
+	for _, id := range fenced {
+		if !ours[id] {
+			gone = append(gone, id)
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	c.log.Info("wings: removing nodes that stopped answering and are no worker of this coordinator's", "brokers", gone)
+	c.forceRemoveBrokers(gone)
 }
 
 // leaderOf reports the cluster node currently leading a stream's single

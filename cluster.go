@@ -1799,6 +1799,7 @@ func (c *Cluster) onLost(b beatEnvelope) {
 func (c *Cluster) watchdog() {
 	t := time.NewTicker(watchdogInterval)
 	defer t.Stop()
+	var forgot time.Time
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -1809,6 +1810,10 @@ func (c *Cluster) watchdog() {
 			c.shedOverfull(now)
 			c.pack(now)
 			c.reapDead()
+			if now.Sub(forgot) >= forgetGoneEvery {
+				forgot = now
+				c.forgetGoneP2PNodes()
+			}
 		}
 	}
 }

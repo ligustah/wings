@@ -66,6 +66,9 @@ const (
 	// watchdogInterval is how often outstanding jobs are checked against their
 	// deadlines.
 	watchdogInterval = time.Second
+	// forgetGoneEvery paces the removal of fenced p2p nodes nobody answers for,
+	// so one the cluster refuses to remove isn't retried every watchdog tick.
+	forgetGoneEvery = 10 * time.Second
 
 	// rebalanceAfter is how long a job waits unstarted on one worker's queue,
 	// while another has less to do, before it is moved.
