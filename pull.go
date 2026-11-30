@@ -52,7 +52,7 @@ func (c *Cluster) pull(w *workerConn) {
 				Producer: "wings.pull." + w.id,
 				Open: func(ctx context.Context, from int64) (streams.TransactionSource, error) {
 					if pullHold != nil {
-						if err := pullHold(ctx); err != nil {
+						if err := pullHold(ctx, w.id); err != nil {
 							return nil, err
 						}
 					}
@@ -149,8 +149,9 @@ func (c *Cluster) pull(w *workerConn) {
 	}
 }
 
-// pullHold, when set, holds each pull from opening until it returns. For tests.
-var pullHold func(ctx context.Context) error
+// pullHold, when set, holds each pull of a worker from opening until it
+// returns. For tests.
+var pullHold func(ctx context.Context, worker string) error
 
 // pulls reports whether what a worker's attempts commit comes home by the pull.
 // In-process and p2p workers write where the coordinator reads.
