@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/api/cloudbilling/v1"
 )
@@ -164,4 +165,39 @@ func names(ps []*gcpProvisioner) string {
 		out = append(out, p.cfg.MachineType)
 	}
 	return strings.Join(out, " ")
+}
+
+// THE POINT: the first machines wait for the price lookups started at Start, so
+// they are the cheapest type rather than the first listed; a lookup that never
+// answers holds them up only priceWait. Seen for real: a run's first VM a c3d at
+// twice the c2d's price per job, its prices arriving 8s later.
+func TestTheFirstProvisionWaitsForPrices(t *testing.T) {
+	listedFirst := pricedProvisioner("c3d-highcpu-8", 0, 0)
+	cheaper := pricedProvisioner("c2d-highcpu-8", 0, 0)
+	c := &cheapestFirst{ps: []*gcpProvisioner{listedFirst, cheaper}}
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		for _, p := range []struct {
+			p       *gcpProvisioner
+			perHour float64
+		}{{listedFirst, 0.0969}, {cheaper, 0.0483}} {
+			p.p.perHour.Store(math.Float64bits(p.perHour))
+			p.p.cpus.Store(8)
+			p.p.priced.Store(true)
+		}
+	}()
+	c.awaitPrices(t.Context())
+	if got := names(c.order()); got != "c2d-highcpu-8 c3d-highcpu-8" {
+		t.Fatalf("order %s once the prices are in, want the cheaper type first", got)
+	}
+
+	old := priceWait
+	priceWait = 100 * time.Millisecond
+	t.Cleanup(func() { priceWait = old })
+	never := &cheapestFirst{ps: []*gcpProvisioner{pricedProvisioner("n2d-highcpu-8", 0, 0)}}
+	start := time.Now()
+	never.awaitPrices(t.Context())
+	if waited := time.Since(start); waited > 5*time.Second {
+		t.Fatalf("waited %s on a lookup that never answers, want about priceWait", waited)
+	}
 }

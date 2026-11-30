@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/ligustah/wings"
 )
@@ -151,7 +152,34 @@ func (c *cheapestFirst) chain() wings.Reattacher {
 }
 
 func (c *cheapestFirst) Provision(ctx context.Context, leases []string) ([]wings.Machine, error) {
+	c.awaitPrices(ctx)
 	return c.chain().Provision(ctx, leases)
+}
+
+// priceWait bounds how long a provision waits on price lookups still out, after
+// which it takes the types in the order given.
+var priceWait = 30 * time.Second
+
+// awaitPrices waits for every price lookup to finish, up to priceWait, so the
+// first machines are the cheapest rather than the first listed.
+func (c *cheapestFirst) awaitPrices(ctx context.Context) {
+	unpriced := func() bool {
+		return slices.ContainsFunc(c.ps, func(p *gcpProvisioner) bool { return !p.priced.Load() })
+	}
+	if !unpriced() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, priceWait)
+	defer cancel()
+	t := time.NewTicker(50 * time.Millisecond)
+	defer t.Stop()
+	for unpriced() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 func (c *cheapestFirst) Reattach(ctx context.Context, leases []string) ([]wings.Machine, error) {
