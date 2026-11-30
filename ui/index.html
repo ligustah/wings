@@ -437,7 +437,8 @@ function renderOverview() {
   const per = status && status.concurrency > 0 ? status.concurrency : 0;
   const byState = {};
   for (const p of pending) byState[p.state] = (byState[p.state] || 0) + 1;
-  const running = byState.running || 0;
+  // The sample caps each worker at its slots; the jobs past them wait there.
+  const running = sched?.series?.at(-1)?.total.running ?? (byState.running || 0);
   const blocked = (byState.blocked || 0) + (byState.evicted || 0);
   const queuedHere = byState.dispatched || 0;
   const waiting = pending.filter(p => WAITING.has(p.state));

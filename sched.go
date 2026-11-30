@@ -215,6 +215,16 @@ func (c *Cluster) schedSample(now time.Time) schedSample {
 			sm.Workers[p.worker.id] = *wc
 		}
 	}
+	// A worker runs no more than its slots; the rest it was handed started there
+	// but wait for a slot, as when the whole run lands on the first worker up.
+	for id, wc := range sm.Workers {
+		if wc.slots > 0 && wc.Running > wc.slots {
+			over := wc.Running - wc.slots
+			wc.Running, wc.Queued = wc.slots, wc.Queued+over
+			sm.Total.Running, sm.Total.Queued = sm.Total.Running-over, sm.Total.Queued+over
+			sm.Workers[id] = wc
+		}
+	}
 	// Misplaced: work queued on a full worker while another has a slot free.
 	waiting, free := 0, 0
 	for _, wc := range sm.Workers {

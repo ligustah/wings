@@ -1,9 +1,29 @@
 package wings
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
+
+// THE POINT: a worker handed more started jobs than it has slots, as the first
+// worker up is when a run starts short, runs only its slots' worth; the rest
+// count as waiting there, so utilization never reads above 100%.
+func TestSchedSampleCountsNoMoreRunningThanAWorkerHasSlots(t *testing.T) {
+	first := &workerConn{id: "first", stats: &workerStats{Slots: 4}}
+	now := time.Now()
+	c := &Cluster{workers: []*workerConn{first}, pending: map[string]*pendingJob{}}
+	for i := range 6 {
+		c.pending[fmt.Sprint(i)] = &pendingJob{job: jobEnvelope{Func: "f"}, worker: first, placed: true, started: now}
+	}
+	sm := c.schedSample(now)
+	if sm.Total.Running != 4 || sm.Total.Queued != 2 {
+		t.Fatalf("totals %+v, want 4 running and 2 waiting for a slot", sm.Total)
+	}
+	if wc := sm.Workers["first"]; wc.Running != 4 || wc.Queued != 2 {
+		t.Fatalf("worker counts %+v, want 4 running and 2 waiting for a slot", wc.schedCounts)
+	}
+}
 
 func TestSchedSampleCountsSlotsAndMisplacedWork(t *testing.T) {
 	full, spare := &workerConn{id: "full"}, &workerConn{id: "spare"}
