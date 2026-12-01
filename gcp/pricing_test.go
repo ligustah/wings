@@ -83,13 +83,13 @@ func TestFallbacksLaunchTheCheapestPerJobFirst(t *testing.T) {
 
 	// Three vCPUs a job: each type runs one job, the 8-vCPU type two, so the
 	// 2-vCPU type is cheapest at $0.10 a job, then $0.16, then $0.20.
-	c.SizeJobs(func(cpus int) int { return cpus / 3 })
+	c.SizeJobs(func(cpus, cores int) int { return cpus / 3 })
 	if got := names(c.order()); got != "e2-standard-2 t2d-standard-4 n2-standard-8" {
 		t.Fatalf("three vCPUs a job, order %s", got)
 	}
 	// Four jobs a machine whatever its size: the cheapest machine is the
 	// cheapest job.
-	c.SizeJobs(func(int) int { return 4 })
+	c.SizeJobs(func(int, int) int { return 4 })
 	if got := names(c.order()); got != "e2-standard-2 t2d-standard-4 n2-standard-8" {
 		t.Fatalf("four jobs a machine, order %s", got)
 	}
@@ -107,9 +107,9 @@ func TestThePriceLoggedIsPerJob(t *testing.T) {
 	var buf bytes.Buffer
 	p := pricedProvisioner("c2d-highcpu-8", 0, 0)
 	p.cfg.Logger = slog.New(slog.NewTextHandler(&buf, nil))
-	p.slots = new(atomic.Pointer[func(cpus int) int])
+	p.slots = new(atomic.Pointer[func(cpus, cores int) int])
 
-	p.SizeJobs(func(cpus int) int { return cpus / 2 })
+	p.SizeJobs(func(cpus, cores int) int { return cpus / 2 })
 	if buf.Len() != 0 {
 		t.Fatalf("logged before the price was known: %s", buf.String())
 	}
@@ -136,7 +136,7 @@ func TestFallbackPricesAreLoggedCheapestPerJobFirst(t *testing.T) {
 	for _, p := range c.ps {
 		p.cfg.Logger, p.slots, p.group = logger, &c.slots, c
 	}
-	c.SizeJobs(func(cpus int) int { return cpus / 2 })
+	c.SizeJobs(func(cpus, cores int) int { return cpus / 2 })
 	for _, p := range c.ps[:3] {
 		p.priced.Store(true)
 		p.logPrice()

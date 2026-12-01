@@ -38,6 +38,18 @@ func TestInheritingTakesOnlyTheSettingsLeftUnsaid(t *testing.T) {
 	if scaled.Scaling != (Scaling{}) {
 		t.Fatalf("got %+v; want the policy asked for, not part of the recorded one", settingsOf(scaled))
 	}
+
+	byCores := settings{Key: settingsKey, CoresPerJob: 1}
+	byCPUs := Config{CPUsPerJob: 2}
+	byCPUs.inherit(byCores, nil)
+	if byCPUs.CoresPerJob != 0 || byCPUs.CPUsPerJob != 2 {
+		t.Fatalf("got %+v; want the CPUs a job asked for, not the recorded cores, which would outrank them", settingsOf(byCPUs))
+	}
+	var unsaid Config
+	unsaid.inherit(byCores, nil)
+	if unsaid.CoresPerJob != 1 {
+		t.Fatalf("got %+v; want the recorded cores a job", settingsOf(unsaid))
+	}
 }
 
 // THE POINT: what a coordinator ran with is recorded in the cluster, so the next

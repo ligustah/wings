@@ -105,7 +105,7 @@ func (p *provider) New() (wings.Provisioner, error) {
 // among equals.
 type cheapestFirst struct {
 	ps          []*gcpProvisioner
-	slots       atomic.Pointer[func(cpus int) int]
+	slots       atomic.Pointer[func(cpus, cores int) int]
 	cost        atomic.Pointer[func(kind string) (float64, bool)]
 	priceLogged sync.Once
 }
@@ -139,7 +139,7 @@ func (c *cheapestFirst) Kinds() []wings.Kind {
 func (c *cheapestFirst) RankBy(cost func(kind string) (float64, bool)) { c.cost.Store(&cost) }
 
 // SizeJobs implements [wings.JobSized].
-func (c *cheapestFirst) SizeJobs(slots func(cpus int) int) {
+func (c *cheapestFirst) SizeJobs(slots func(cpus, cores int) int) {
 	c.slots.Store(&slots)
 	c.logPrices()
 }
@@ -163,7 +163,7 @@ func (c *cheapestFirst) logPrices() {
 }
 
 func (c *cheapestFirst) order() []*gcpProvisioner {
-	var slots func(int) int
+	var slots func(int, int) int
 	if s := c.slots.Load(); s != nil {
 		slots = *s
 	}

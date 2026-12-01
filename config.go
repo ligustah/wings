@@ -17,6 +17,7 @@ const (
 	envBroker         = "WINGS_BROKER"
 	envConcurrency    = "WINGS_CONCURRENCY"
 	envCPUsPerJob     = "WINGS_CPUS_PER_JOB"
+	envCoresPerJob    = "WINGS_CORES_PER_JOB"
 	envJobTimeout     = "WINGS_JOB_TIMEOUT"
 	envWorkerID       = "WINGS_WORKER_ID"
 	envCompression    = "WINGS_COMPRESSION"
@@ -136,7 +137,7 @@ type Config struct {
 	Concurrency int
 
 	// Inherit fills the settings left zero — the worker count and scaling,
-	// Concurrency, CPUsPerJob, the bounds and attempts, retention, Compression,
+	// Concurrency, CPUsPerJob or CoresPerJob, the bounds and attempts, retention, Compression,
 	// CommitInterval and PreemptAfter — from those the cluster in Dir last ran
 	// with. Whatever it starts with is recorded for the next coordinator.
 	Inherit bool
@@ -148,6 +149,11 @@ type Config struct {
 	// its size: 2 on an 8-CPU machine runs 4 threads. Rounded down, at least one
 	// per worker; fractions are fine. Zero means 1.
 	CPUsPerJob float64
+	// CoresPerJob is CPUsPerJob counting physical cores rather than hardware
+	// threads, so a job gets as much of a machine with SMT (two threads a core)
+	// as of one without: 1 runs 4 threads on an 8-vCPU n4 and 8 on an 8-vCPU
+	// c4a. It takes precedence over CPUsPerJob.
+	CoresPerJob float64
 
 	// Dir is where the coordinator keeps its durable data. Empty uses
 	// ./wings-data in the working directory, kept across restarts so a run
@@ -342,15 +348,23 @@ func (c *Config) workers() int {
 	return 2
 }
 
-// workerSlots is how many threads a worker on a machine with cpus CPUs runs.
-func workerSlots(concurrency int, cpusPerJob float64, cpus int) int {
-	if concurrency > 0 {
+// workerSlots is how many threads a worker on a machine with cpus hardware
+// threads in cores physical cores runs.
+func workerSlots(concurrency int, cpusPerJob, coresPerJob float64, cpus, cores int) int {
+	switch {
+	case concurrency > 0:
 		return concurrency
-	}
-	if cpusPerJob <= 0 {
+	case coresPerJob > 0:
+		return max(1, int(math.Floor(float64(cores)/coresPerJob+1e-9)))
+	case cpusPerJob <= 0:
 		cpusPerJob = 1
 	}
 	return max(1, int(math.Floor(float64(cpus)/cpusPerJob+1e-9)))
+}
+
+// slots is workerSlots by c's settings.
+func (c Config) slots(cpus, cores int) int {
+	return workerSlots(c.Concurrency, c.CPUsPerJob, c.CoresPerJob, cpus, cores)
 }
 
 // setSlotsEnv tells a worker on another machine how to size itself.
@@ -358,10 +372,12 @@ func (c Config) setSlotsEnv(env map[string]string) {
 	switch {
 	case c.Concurrency > 0:
 		env[envConcurrency] = strconv.Itoa(c.Concurrency)
+	case c.CoresPerJob > 0:
+		env[envCoresPerJob] = strconv.FormatFloat(c.CoresPerJob, 'g', -1, 64)
 	case c.CPUsPerJob > 0:
 		env[envCPUsPerJob] = strconv.FormatFloat(c.CPUsPerJob, 'g', -1, 64)
 	}
 }
 
 // localSlots is workerSlots for a worker on this machine.
-func (c Config) localSlots() int { return workerSlots(c.Concurrency, c.CPUsPerJob, runtime.NumCPU()) }
+func (c Config) localSlots() int { return c.slots(runtime.NumCPU(), physicalCores()) }

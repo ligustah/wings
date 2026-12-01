@@ -53,9 +53,10 @@ type Machine interface {
 
 // JobSized is a [Provisioner] that weighs its machine types by what a job costs
 // on each. Optional: [Start] tells it how many jobs a worker on a machine of so
-// many CPUs runs, before it provisions anything.
+// many hardware threads (vCPUs) and physical cores runs, before it provisions
+// anything.
 type JobSized interface {
-	SizeJobs(slots func(cpus int) int)
+	SizeJobs(slots func(cpus, cores int) int)
 }
 
 // Priced is a [Machine] that knows what it costs to keep running. Optional:

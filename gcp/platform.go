@@ -49,6 +49,19 @@ func defaultDiskType(machineType string) string {
 	return ""
 }
 
+// withoutSMT are the x86 machine families that run one thread a core; every
+// Arm family does too.
+var withoutSMT = []string{"t2d", "h3", "h4d"}
+
+// cores is how many physical cores its machines have.
+func (p *gcpProvisioner) cores() int {
+	cpus := int(p.cpus.Load())
+	if f := family(p.cfg.MachineType); slices.Contains(withoutSMT, f) || slices.Contains(armFamilies, f) {
+		return cpus
+	}
+	return max(1, cpus/2)
+}
+
 // Platform implements [wings.Platformed].
 func (m *gcpMachine) Platform() string { return platformOf(m.cfg.MachineType) }
 

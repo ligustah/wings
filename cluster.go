@@ -512,7 +512,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	}
 	c.settings.put(settingsOf(asked))
 	if sized, ok := cfg.Target.prov.(JobSized); ok {
-		sized.SizeJobs(func(cpus int) int { return workerSlots(cfg.Concurrency, cfg.CPUsPerJob, cpus) })
+		sized.SizeJobs(cfg.slots)
 	}
 	if k, ok := cfg.Target.prov.(Kinded); ok {
 		c.rankByBenchmarks(k)

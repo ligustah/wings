@@ -160,8 +160,8 @@ func (p *gcpProvisioner) logPrice() {
 	p.priceLogged.Do(func() { p.logPriceLine(*p.slots.Load()) })
 }
 
-func (p *gcpProvisioner) logPriceLine(slots func(cpus int) int) {
-	jobs := max(1, slots(int(p.cpus.Load())))
+func (p *gcpProvisioner) logPriceLine(slots func(cpus, cores int) int) {
+	jobs := max(1, slots(int(p.cpus.Load()), p.cores()))
 	perHour := math.Float64frombits(p.perHour.Load())
 	p.cfg.Logger.Info("wings: machine price", "type", p.cfg.MachineType, "zone", p.cfg.Zone, "spot", p.cfg.Preemptible,
 		"usd_per_job_hour", fmt.Sprintf("%.4f", perHour/float64(jobs)), "jobs", jobs,
@@ -169,16 +169,16 @@ func (p *gcpProvisioner) logPriceLine(slots func(cpus int) int) {
 }
 
 // perJob is what one job's slot on its machines costs per hour, given how many
-// jobs a machine of so many vCPUs runs (one per vCPU when slots is nil); zero
-// until known.
-func (p *gcpProvisioner) perJob(slots func(cpus int) int) float64 {
+// jobs a machine of so many vCPUs and cores runs (one per vCPU when slots is
+// nil); zero until known.
+func (p *gcpProvisioner) perJob(slots func(cpus, cores int) int) float64 {
 	n := int(p.cpus.Load())
 	if n <= 0 {
 		return 0
 	}
 	jobs := n
 	if slots != nil {
-		jobs = max(1, slots(n))
+		jobs = max(1, slots(n, p.cores()))
 	}
 	return math.Float64frombits(p.perHour.Load()) / float64(jobs)
 }

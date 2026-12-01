@@ -82,11 +82,11 @@ type Config struct {
 //		Workers: 4,
 //	})
 func New(cfg Config) wings.Provisioner {
-	return &gcpProvisioner{cfg: cfg.withDefaults(), slots: new(atomic.Pointer[func(cpus int) int])}
+	return &gcpProvisioner{cfg: cfg.withDefaults(), slots: new(atomic.Pointer[func(cpus, cores int) int])}
 }
 
 // SizeJobs implements [wings.JobSized].
-func (p *gcpProvisioner) SizeJobs(slots func(cpus int) int) {
+func (p *gcpProvisioner) SizeJobs(slots func(cpus, cores int) int) {
 	p.slots.Store(&slots)
 	p.logPrice()
 }
@@ -150,7 +150,7 @@ type gcpProvisioner struct {
 	// slots is how many jobs a machine of so many vCPUs runs, shared with the
 	// provider's other provisioners; empty until [wings.Start] says. A
 	// provisioner in a group leaves logging its price to the group.
-	slots       *atomic.Pointer[func(cpus int) int]
+	slots       *atomic.Pointer[func(cpus, cores int) int]
 	group       *cheapestFirst
 	priceLogged sync.Once
 

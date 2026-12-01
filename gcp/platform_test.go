@@ -66,3 +66,22 @@ func TestMachineTypesWithoutAWorkerAreSkipped(t *testing.T) {
 		t.Errorf("only Arm types with an amd64 worker: %v, want a refusal naming -worker", err)
 	}
 }
+
+// THE POINT: a machine type's cores are its vCPUs over its threads a core, two
+// on most x86 families and one on Arm and the HPC and t2d families.
+func TestMachineTypesKnowTheirCores(t *testing.T) {
+	for typ, want := range map[string]int{
+		"n4-standard-8":  4,
+		"c4d-highcpu-8":  4,
+		"e2-standard-8":  4,
+		"c4a-standard-8": 8,
+		"t2a-standard-8": 8,
+		"t2d-standard-8": 8,
+	} {
+		p := New(Config{MachineType: typ}).(*gcpProvisioner)
+		p.cpus.Store(8)
+		if got := p.cores(); got != want {
+			t.Errorf("%s: %d cores, want %d", typ, got, want)
+		}
+	}
+}

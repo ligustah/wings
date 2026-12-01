@@ -74,6 +74,7 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		workers          = flag.Int("workers", 0, "number of workers; 0 uses the default for the target")
 		concurrency      = flag.Int("concurrency", 0, "jobs in flight per worker; 0 lets each worker decide by -cpus-per-job")
 		cpusPerJob       = flag.Float64("cpus-per-job", 0, "when -concurrency is 0, CPUs of each worker's own machine per job in flight, so 2 on an 8-CPU machine runs 4 (rounded down, at least one per worker, fractions fine); 0 means 1, so a mixed fleet fills each machine by its size")
+		coresPerJob      = flag.Float64("cores-per-job", 0, "like -cpus-per-job, counting physical cores rather than hardware threads, so 1 runs 4 jobs on an 8-vCPU machine with two threads a core and 8 on one without; it takes precedence over -cpus-per-job")
 		dir              = flag.String("dir", "", "data directory; empty uses ./wings-data")
 		localShared      = flag.Bool("local-shared-broker", false, "for -target local: workers share the coordinator's broker instead of each keeping its own data")
 		ui               = flag.String("ui", "", "serve a read-only inspection UI and API at this address; a bare port or :PORT or 0.0.0.0:PORT binds every interface (reachable over e.g. Tailscale), 127.0.0.1:PORT stays local; empty is off")
@@ -166,6 +167,7 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		Workers:           *workers,
 		Concurrency:       *concurrency,
 		CPUsPerJob:        *cpusPerJob,
+		CoresPerJob:       *coresPerJob,
 		Dir:               *dir,
 		LocalSharedBroker: *localShared,
 		UI:                listenAddr(*ui),
