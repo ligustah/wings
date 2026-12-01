@@ -335,9 +335,42 @@ c, err := wings.Start(ctx, wings.Config{
 defer c.Stop(ctx)   // deletes provisioned machines — they bill until it runs
 ```
 
+## Clouds and credentials
+
+wings ships two providers. They work alike: a comma-separated list of machine
+types and zones falls back across them, tried cheapest per job first once their
+prices are known; a zone out of capacity is passed over for a while; Spot is the
+default, and a worker hears its cloud's notice and hands its jobs over before the
+machine goes.
+
+```sh
+./myapp -target remote -provider gcp -gcp.project my-proj \
+        -gcp.zone europe-west1-b,europe-west1-c -gcp.machine-type n4-highcpu-8,c4a-highcpu-8
+./myapp -target remote -provider aws -aws.region eu-north-1 \
+        -aws.zone eu-north-1a,eu-north-1b -aws.instance-type m7a.2xlarge,c6g.2xlarge
+```
+
+The coordinator needs credentials allowed to manage instances, and no more.
+`wings permissions` prints the commands that make such an identity — a service
+account with a custom role holding [`gcp.Permissions`](gcp/setup.go), or an IAM
+user with an inline policy granting [`aws.Actions`](aws/setup.go) — and runs them
+with `-apply`, as whoever the gcloud or aws CLI is logged in as:
+
+```sh
+wings permissions gcp -project my-proj -key wings-key.json   # then GOOGLE_APPLICATION_CREDENTIALS=wings-key.json
+wings permissions aws -key wings-key.json                    # then AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY from it
+```
+
+On GCP the project's network must let SSH in (the default network's
+`default-allow-ssh` rule does); on AWS wings makes a security group per instance
+unless `aws.Config.SecurityGroupIDs` names one.
+
 ## Other clouds
 
-Implement `Provider` and register it from an `init`, the way a database driver does;
+[`wings/cloud`](cloud) is what both providers share: implement its `Offer` — one
+machine type in one zone, created, found, probed and deleted through your cloud's
+API — and `cloud.New` does the rest. Or implement `Provider` from scratch, and
+register it from an `init`, the way a database driver does;
 `wings build -providers you/cloud` links it in as `-provider yourcloud`. Or export
 `func Provisioner() wings.Provisioner` from your package to bake one in.
 

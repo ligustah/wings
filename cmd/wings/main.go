@@ -52,6 +52,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "wings build: %v\n", err)
 			os.Exit(1)
 		}
+	case "permissions":
+		if err := permissions(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "wings permissions: %v\n", err)
+			os.Exit(1)
+		}
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -66,6 +71,7 @@ func usage() {
 
 Usage:
   wings build -pkg <package> -o <output> [flags]
+  wings permissions gcp|aws [flags]    set up credentials for a provider; see -h
 
 Flags:
   -pkg              package holding your work functions; linked into BOTH halves (default ".")
