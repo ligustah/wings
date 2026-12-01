@@ -6,16 +6,13 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/crypto/ssh"
+	"github.com/aws/smithy-go"
 )
 
 // TestUserDataInstallsKey checks the cloud-init script creates the login user and
 // writes exactly the run's key, base64-encoded as EC2 requires.
 func TestUserDataInstallsKey(t *testing.T) {
-	_, key, err := ephemeralKey()
-	if err != nil {
-		t.Fatalf("ephemeralKey: %v", err)
-	}
+	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq wings"
 	raw, err := base64.StdEncoding.DecodeString(userData("wings", key))
 	if err != nil {
 		t.Fatalf("user data is not base64: %v", err)
@@ -28,29 +25,10 @@ func TestUserDataInstallsKey(t *testing.T) {
 	}
 }
 
-// TestEphemeralKeySignsWhatItAuthorizes checks the returned signer's public key
-// matches the authorized_keys line, so the private key can log in with it.
-func TestEphemeralKeySignsWhatItAuthorizes(t *testing.T) {
-	signer, line, err := ephemeralKey()
-	if err != nil {
-		t.Fatalf("ephemeralKey: %v", err)
-	}
-	if !strings.HasSuffix(line, " wings") {
-		t.Errorf("authorized line lacks the wings comment: %q", line)
-	}
-	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
-	if err != nil {
-		t.Fatalf("parse authorized key: %v", err)
-	}
-	if !strings.EqualFold(string(ssh.MarshalAuthorizedKey(pub)), string(ssh.MarshalAuthorizedKey(signer.PublicKey()))) {
-		t.Error("signer public key does not match the authorized line")
-	}
-}
-
 // TestTagsCarryNameAndLease checks every instance is tagged so Reattach can find
 // it and a human can spot strays.
 func TestTagsCarryNameAndLease(t *testing.T) {
-	p := &awsProvisioner{cfg: Config{Tags: map[string]string{"team": "wings"}}.withDefaults()}
+	p := &offer{cfg: Config{Tags: map[string]string{"team": "wings"}}.withDefaults()}
 	got := map[string]string{}
 	for _, tag := range p.tags("wings-abc", "abc") {
 		got[*tag.Key] = *tag.Value
@@ -96,20 +74,17 @@ func TestGravitonTypesAreArm(t *testing.T) {
 	}
 }
 
-type codeErr struct{ code string }
-
-func (e codeErr) Error() string     { return e.code }
-func (e codeErr) ErrorCode() string { return e.code }
+func codeErr(code string) error { return &smithy.GenericAPIError{Code: code} }
 
 // TestIsNotFound recognizes EC2's missing-instance error and only that.
 func TestIsNotFound(t *testing.T) {
-	if !isNotFound(codeErr{"InvalidInstanceID.NotFound"}) {
+	if !isNotFound(codeErr("InvalidInstanceID.NotFound")) {
 		t.Error("did not recognize InvalidInstanceID.NotFound")
 	}
 	if isNotFound(errors.New("some other failure")) {
 		t.Error("treated an unrelated error as not-found")
 	}
-	if isNotFound(codeErr{"RequestLimitExceeded"}) {
+	if isNotFound(codeErr("RequestLimitExceeded")) {
 		t.Error("treated a throttle as not-found")
 	}
 }

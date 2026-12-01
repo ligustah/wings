@@ -1,18 +1,13 @@
-// Package aws provisions wings workers as EC2 instances. It mirrors the gcp
-// package: instances are reached over SSH through the shared [sshx] transport,
-// so only the compute lifecycle here is AWS-specific.
+// Package aws provisions wings workers as EC2 instances. What every cloud
+// shares is in [cloud]; this package is what talks to EC2.
 package aws
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"maps"
 	"regexp"
 	"strings"
 	"sync"
@@ -23,54 +18,32 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/ec2instanceconnect"
+	"github.com/aws/aws-sdk-go-v2/service/pricing"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	"github.com/aws/smithy-go"
 	"github.com/ligustah/wings"
-	"github.com/ligustah/wings/internal/sshx"
+	"github.com/ligustah/wings/cloud"
 	"golang.org/x/crypto/ssh"
 )
-
-// leaseTag names the tag that records a machine's lease, so [Reattach] can find
-// an instance a previous coordinator created.
-const leaseTag = "wings-lease"
-
-// al2023Param is the SSM public parameter naming the latest Amazon Linux 2023
-// AMI for an architecture in each region, so a default image need not be
-// hard-coded per region.
-const al2023Param = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-"
-
-// graviton matches the instance families built on Arm CPUs: a1, and those with a
-// "g" after the generation, such as c7g, m7gd, t4g and im4gn.
-var graviton = regexp.MustCompile(`^(a1|[a-z]+[0-9]+g[a-z]*)$`)
-
-// platformOf is the GOOS/GOARCH a worker on instanceType is built for.
-func platformOf(instanceType string) string {
-	family, _, _ := strings.Cut(instanceType, ".")
-	if graviton.MatchString(family) {
-		return "linux/arm64"
-	}
-	return "linux/amd64"
-}
-
-// Platform implements [wings.Platformed].
-func (m *awsMachine) Platform() string { return platformOf(m.cfg.InstanceType) }
-
-var _ wings.Platformed = (*awsMachine)(nil)
 
 // Config describes the machines to provision on EC2.
 type Config struct {
 	// Region is where instances are created, e.g. "eu-west-1". Required.
 	Region string
+	// Zone is the availability zone, e.g. "eu-west-1a". Empty uses a subnet of
+	// the region's default VPC, whichever zone it is in.
+	Zone string
 
 	// InstanceType defaults to "m5.xlarge" (4 vCPU, 16 GiB).
 	InstanceType string
 	// AMI is the image to boot. Empty resolves the latest Amazon Linux 2023
 	// image for the region and the instance type's CPU; any image works as long
-	// as it runs a static Linux binary for that CPU and has sshd and scp.
+	// as it runs a static Linux binary for that CPU and has sshd, scp and curl.
 	AMI string
 	// DiskSizeGB is the root volume size. Defaults to 50.
 	DiskSizeGB int32
-	// SubnetID places instances in a specific subnet. Empty uses a subnet of the
-	// region's default VPC.
+	// SubnetID places instances in a specific subnet, and so its zone. Empty
+	// uses the default subnet of Zone.
 	SubnetID string
 	// SecurityGroupIDs attach to each instance and must allow inbound SSH from
 	// the coordinator. Empty makes wings create one per instance that allows TCP
@@ -89,8 +62,7 @@ type Config struct {
 	// User is the Linux account wings creates and connects as. Defaults to
 	// "wings".
 	User string
-	// HostKey verifies the machine's SSH host key. Nil accepts any key — see
-	// [sshx.InsecureIgnoreHostKey] for exactly what that gives up.
+	// HostKey verifies the machine's SSH host key. Nil accepts any key.
 	HostKey ssh.HostKeyCallback
 
 	// BootTimeout bounds waiting for an instance to accept SSH. Defaults to
@@ -105,23 +77,48 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-var (
-	_ wings.Reattacher = (*awsProvisioner)(nil)
-	_ wings.Prober     = (*awsMachine)(nil)
-)
-
-// New returns a [wings.Provisioner] that creates EC2 instances. Instances are
-// terminated by [wings.Cluster.Stop], and billed until then.
+// New returns a [wings.Provisioner] that creates EC2 instances, of the first
+// config's instance type and zone until it cannot, then the next's; once every
+// price is known, cheapest per job first. User, HostKey, BootTimeout and Logger
+// are the first config's. Instances are terminated by [wings.Cluster.Stop], and
+// billed until then.
 //
 //	wings.Start(ctx, wings.Config{
-//		Target:  wings.Remote(aws.New(aws.Config{Region: "eu-west-1"})),
+//		Target:  wings.Remote(aws.New(aws.Config{Region: "eu-west-1", Spot: true})),
 //		Workers: 4,
 //	})
-func New(cfg Config) wings.Provisioner { return &awsProvisioner{cfg: cfg.withDefaults()} }
+func New(cfgs ...Config) wings.Provisioner {
+	return cloud.New(offersOf(cfgs), options(cfgs))
+}
+
+func offersOf(cfgs []Config) []cloud.Offer {
+	apis := map[string]*api{}
+	out := make([]cloud.Offer, len(cfgs))
+	for i, c := range cfgs {
+		c = c.withDefaults()
+		a := apis[c.Region]
+		if a == nil {
+			a = &api{region: c.Region, opts: c.ConfigOptions}
+			apis[c.Region] = a
+		}
+		out[i] = &offer{cfg: c, api: a}
+	}
+	return out
+}
+
+func options(cfgs []Config) cloud.Options {
+	if len(cfgs) == 0 {
+		return cloud.Options{}
+	}
+	c := cfgs[0].withDefaults()
+	return cloud.Options{User: c.User, HostKey: c.HostKey, BootTimeout: c.BootTimeout, Logger: c.Logger}
+}
+
+const defaultInstanceType = "m5.xlarge"
 
 func (c Config) withDefaults() Config {
 	if c.InstanceType == "" {
-		c.InstanceType = "m5.xlarge"
+		c.InstanceType = defaultInstanceType
 	}
 	if c.DiskSizeGB == 0 {
 		c.DiskSizeGB = 50
@@ -141,128 +138,215 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-type awsProvisioner struct {
-	cfg Config
+// api is one region's clients, made on first use and shared by its offers.
+type api struct {
+	region string
+	opts   []func(*config.LoadOptions) error
 
-	// Clients for the provisioner's life, made once on first use — a provisioner
-	// lives as long as its cluster.
-	once      sync.Once
-	ec2       *ec2.Client
-	connect   *ec2instanceconnect.Client
-	ssm       *ssm.Client
-	clientErr error
+	once    sync.Once
+	ec2     *ec2.Client
+	connect *ec2instanceconnect.Client
+	ssm     *ssm.Client
+	pricing *pricing.Client
+	err     error
 }
 
-// clients builds the AWS clients once.
-func (p *awsProvisioner) clients(ctx context.Context) (*ec2.Client, *ec2instanceconnect.Client, *ssm.Client, error) {
-	p.once.Do(func() {
-		opts := append([]func(*config.LoadOptions) error{config.WithRegion(p.cfg.Region)}, p.cfg.ConfigOptions...)
-		cfg, err := config.LoadDefaultConfig(context.WithoutCancel(ctx), opts...)
-		if err != nil {
-			p.clientErr = fmt.Errorf("wings: aws config: %w", err)
+// pricingRegion serves the Price List API for every region.
+const pricingRegion = "us-east-1"
+
+func (a *api) clients(ctx context.Context) (*api, error) {
+	a.once.Do(func() {
+		if a.region == "" {
+			a.err = errors.New("aws: Config needs a Region")
 			return
 		}
-		p.ec2 = ec2.NewFromConfig(cfg)
-		p.connect = ec2instanceconnect.NewFromConfig(cfg)
-		p.ssm = ssm.NewFromConfig(cfg)
+		opts := append([]func(*config.LoadOptions) error{config.WithRegion(a.region)}, a.opts...)
+		cfg, err := config.LoadDefaultConfig(context.WithoutCancel(ctx), opts...)
+		if err != nil {
+			a.err = fmt.Errorf("wings: aws config: %w", err)
+			return
+		}
+		a.ec2 = ec2.NewFromConfig(cfg)
+		a.connect = ec2instanceconnect.NewFromConfig(cfg)
+		a.ssm = ssm.NewFromConfig(cfg)
+		a.pricing = pricing.NewFromConfig(cfg, func(o *pricing.Options) { o.Region = pricingRegion })
 	})
-	return p.ec2, p.connect, p.ssm, p.clientErr
+	return a, a.err
 }
 
-// Provision creates one instance per lease in parallel and returns once each
-// accepts SSH.
-func (p *awsProvisioner) Provision(ctx context.Context, leases []string) ([]wings.Machine, error) {
-	if p.cfg.Region == "" {
-		return nil, errors.New("aws: Config needs a Region")
+// leaseTag names the tag that records a machine's lease, so a reattach can
+// find an instance a previous coordinator created.
+const leaseTag = "wings-lease"
+
+// al2023Param is the SSM public parameter naming the latest Amazon Linux 2023
+// AMI for an architecture in each region.
+const al2023Param = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-"
+
+// graviton matches the instance families built on Arm CPUs: a1, and those with a
+// "g" after the generation, such as c7g, m7gd, t4g and im4gn.
+var graviton = regexp.MustCompile(`^(a1|[a-z]+[0-9]+g[a-z]*)$`)
+
+// platformOf is the GOOS/GOARCH a worker on instanceType is built for.
+func platformOf(instanceType string) string {
+	family, _, _ := strings.Cut(instanceType, ".")
+	if graviton.MatchString(family) {
+		return "linux/arm64"
 	}
-	if _, _, _, err := p.clients(ctx); err != nil {
-		return nil, err
+	return "linux/amd64"
+}
+
+// offer is one instance type in one zone.
+type offer struct {
+	cfg Config
+	api *api
+
+	placeOnce sync.Once
+	subnet    string
+	zone      string
+	placeErr  error
+
+	amiOnce sync.Once
+	ami     string
+	amiErr  error
+}
+
+var _ cloud.Offer = (*offer)(nil)
+
+func (o *offer) Type() string     { return o.cfg.InstanceType }
+func (o *offer) Platform() string { return platformOf(o.cfg.InstanceType) }
+
+// Zone is the availability zone asked for, or the region when any will do.
+func (o *offer) Zone() string {
+	if o.cfg.Zone != "" {
+		return o.cfg.Zone
 	}
-	signer, authorizedKey, err := ephemeralKey()
+	return o.cfg.Region
+}
+
+func (o *offer) PreemptionCheck() string {
+	if o.cfg.Spot {
+		return interruptionCheck
+	}
+	return ""
+}
+
+// interruptionCheck asks the instance metadata service (IMDSv2, which Amazon
+// Linux 2023 requires) for a Spot interruption notice, given about two minutes
+// ahead.
+const interruptionCheck = `t=$(curl -sf -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' http://169.254.169.254/latest/api/token)` +
+	` && if curl -sf -o /dev/null -H "X-aws-ec2-metadata-token: $t" http://169.254.169.254/latest/meta-data/spot/instance-action; then echo TRUE; fi`
+
+// refusedFor is how long an offer out of capacity or quota is passed over, so a
+// fallback chain does not pay a doomed launch in it on every scale-up.
+const refusedFor = 2 * time.Minute
+
+func (o *offer) Refusal(err error) time.Duration {
+	var api smithy.APIError
+	if !errors.As(err, &api) {
+		return 0
+	}
+	switch api.ErrorCode() {
+	case "Unsupported":
+		return cloud.Forever
+	case "InsufficientInstanceCapacity", "InsufficientCapacity", "SpotMaxPriceTooLow",
+		"MaxSpotInstanceCountExceeded", "VcpuLimitExceeded", "InstanceLimitExceeded",
+		"InsufficientFreeAddressesInSubnet":
+		return refusedFor
+	}
+	return 0
+}
+
+// place resolves the subnet instances go into, and so their zone.
+func (o *offer) place(ctx context.Context) (subnet, zone string, err error) {
+	o.placeOnce.Do(func() { o.subnet, o.zone, o.placeErr = o.findSubnet(ctx) })
+	return o.subnet, o.zone, o.placeErr
+}
+
+func (o *offer) findSubnet(ctx context.Context) (string, string, error) {
+	a, err := o.api.clients(ctx)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
-	ami, err := p.resolveAMI(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	machines := make([]wings.Machine, len(leases))
-	errs := make([]error, len(leases))
-
-	var wg sync.WaitGroup
-	for i, lease := range leases {
-		wg.Go(func() {
-			machines[i], errs[i] = p.createOne(ctx, lease, ami, signer, authorizedKey)
-		})
-	}
-	wg.Wait()
-
-	var got []wings.Machine
-	for i, m := range machines {
-		switch {
-		case errs[i] == nil:
-			got = append(got, m)
-		case m != nil:
-			_ = m.Close(context.WithoutCancel(ctx))
+	in := &ec2.DescribeSubnetsInput{}
+	switch {
+	case o.cfg.SubnetID != "":
+		in.SubnetIds = []string{o.cfg.SubnetID}
+	case o.cfg.Zone != "":
+		in.Filters = []ec2types.Filter{
+			{Name: awssdk.String("default-for-az"), Values: []string{"true"}},
+			{Name: awssdk.String("availability-zone"), Values: []string{o.cfg.Zone}},
 		}
+	default:
+		in.Filters = []ec2types.Filter{{Name: awssdk.String("default-for-az"), Values: []string{"true"}}}
 	}
-	return got, errors.Join(errs...)
+	out, err := a.ec2.DescribeSubnets(ctx, in)
+	if err != nil {
+		return "", "", fmt.Errorf("wings: find a subnet: %w", err)
+	}
+	if len(out.Subnets) == 0 {
+		return "", "", fmt.Errorf("wings: no default subnet in %s; set Config.SubnetID", o.Zone())
+	}
+	s := out.Subnets[0]
+	return awssdk.ToString(s.SubnetId), awssdk.ToString(s.AvailabilityZone), nil
 }
 
 // resolveAMI returns the configured AMI, or the region's latest Amazon Linux
-// 2023 image when none is set.
-func (p *awsProvisioner) resolveAMI(ctx context.Context) (string, error) {
-	if p.cfg.AMI != "" {
-		return p.cfg.AMI, nil
-	}
-	arch := "x86_64"
-	if platformOf(p.cfg.InstanceType) == "linux/arm64" {
-		arch = "arm64"
-	}
-	out, err := p.ssm.GetParameter(ctx, &ssm.GetParameterInput{Name: awssdk.String(al2023Param + arch)})
-	if err != nil {
-		return "", fmt.Errorf("wings: resolve default AMI: %w", err)
-	}
-	return awssdk.ToString(out.Parameter.Value), nil
+// 2023 image for the instance type's CPU.
+func (o *offer) resolveAMI(ctx context.Context) (string, error) {
+	o.amiOnce.Do(func() {
+		if o.ami = o.cfg.AMI; o.ami != "" {
+			return
+		}
+		arch := "x86_64"
+		if o.Platform() == "linux/arm64" {
+			arch = "arm64"
+		}
+		out, err := o.api.ssm.GetParameter(ctx, &ssm.GetParameterInput{Name: awssdk.String(al2023Param + arch)})
+		if err != nil {
+			o.amiErr = fmt.Errorf("wings: resolve default AMI: %w", err)
+			return
+		}
+		o.ami = awssdk.ToString(out.Parameter.Value)
+	})
+	return o.ami, o.amiErr
 }
 
-func (p *awsProvisioner) createOne(ctx context.Context, lease, ami string, signer ssh.Signer, authorizedKey string) (wings.Machine, error) {
-	name := p.cfg.NamePrefix + "-" + lease
-	log := p.cfg.Logger.With("instance", name, "lease", lease)
+func (o *offer) instanceName(lease string) string { return o.cfg.NamePrefix + "-" + lease }
 
-	subnet := p.cfg.SubnetID
-	if subnet == "" {
-		var err error
-		if subnet, err = p.defaultSubnet(ctx); err != nil {
-			return nil, err
-		}
-	}
-
-	m := &awsMachine{lease: lease, cfg: p.cfg, ec2: p.ec2, connect: p.connect, log: log}
-	fail := func(err error) (wings.Machine, error) {
-		_ = m.Close(context.WithoutCancel(ctx))
+func (o *offer) Create(ctx context.Context, lease string, acc cloud.Access) (cloud.Instance, error) {
+	a, err := o.api.clients(ctx)
+	if err != nil {
 		return nil, err
 	}
+	subnet, _, err := o.place(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ami, err := o.resolveAMI(ctx)
+	if err != nil {
+		return nil, err
+	}
+	name := o.instanceName(lease)
+	made := &instance{name: name, o: o}
 
 	// A per-instance security group, deleted with the instance, when the caller
 	// gave none: the default VPC's group does not allow inbound SSH.
-	sgs := p.cfg.SecurityGroupIDs
+	sgs := o.cfg.SecurityGroupIDs
 	if len(sgs) == 0 {
-		sg, err := p.createSecurityGroup(ctx, name, subnet)
+		sg, err := o.createSecurityGroup(ctx, name, subnet)
 		if err != nil {
-			return fail(err)
+			return nil, err
 		}
-		m.ownedSG = sg
+		made.ownedSG = sg
 		sgs = []string{sg}
 	}
 
 	input := &ec2.RunInstancesInput{
 		ImageId:      awssdk.String(ami),
-		InstanceType: ec2types.InstanceType(p.cfg.InstanceType),
+		InstanceType: ec2types.InstanceType(o.cfg.InstanceType),
 		MinCount:     awssdk.Int32(1),
 		MaxCount:     awssdk.Int32(1),
-		UserData:     awssdk.String(userData(p.cfg.User, authorizedKey)),
+		UserData:     awssdk.String(userData(acc.User, acc.AuthorizedKey)),
 		NetworkInterfaces: []ec2types.InstanceNetworkInterfaceSpecification{{
 			DeviceIndex:              awssdk.Int32(0),
 			SubnetId:                 awssdk.String(subnet),
@@ -273,16 +357,17 @@ func (p *awsProvisioner) createOne(ctx context.Context, lease, ami string, signe
 		BlockDeviceMappings: []ec2types.BlockDeviceMapping{{
 			DeviceName: awssdk.String("/dev/xvda"),
 			Ebs: &ec2types.EbsBlockDevice{
-				VolumeSize:          awssdk.Int32(p.cfg.DiskSizeGB),
+				VolumeSize:          awssdk.Int32(o.cfg.DiskSizeGB),
+				VolumeType:          ec2types.VolumeTypeGp3,
 				DeleteOnTermination: awssdk.Bool(true),
 			},
 		}},
 		TagSpecifications: []ec2types.TagSpecification{{
 			ResourceType: ec2types.ResourceTypeInstance,
-			Tags:         p.tags(name, lease),
+			Tags:         o.tags(name, lease),
 		}},
 	}
-	if p.cfg.Spot {
+	if o.cfg.Spot {
 		input.InstanceMarketOptions = &ec2types.InstanceMarketOptionsRequest{
 			MarketType: ec2types.MarketTypeSpot,
 			SpotOptions: &ec2types.SpotMarketOptions{
@@ -293,155 +378,78 @@ func (p *awsProvisioner) createOne(ctx context.Context, lease, ami string, signe
 		}
 	}
 
-	log.Info("wings: creating instance", "type", p.cfg.InstanceType, "region", p.cfg.Region)
-	out, err := p.ec2.RunInstances(ctx, input)
+	out, err := a.ec2.RunInstances(ctx, input)
 	if err != nil {
-		return fail(fmt.Errorf("wings: run instance %s: %w", name, err))
+		return made, err
 	}
 	if len(out.Instances) == 0 {
-		return fail(fmt.Errorf("wings: run instance %s returned none", name))
+		return made, errors.New("run instances returned none")
 	}
-	m.id = awssdk.ToString(out.Instances[0].InstanceId)
-
-	ip, err := p.awaitPublicIP(ctx, m.id)
-	if err != nil {
-		return fail(err)
-	}
-	m.ip = ip
-
-	dialCtx, cancel := context.WithTimeout(ctx, p.cfg.BootTimeout)
-	defer cancel()
-
-	log.Info("wings: waiting for ssh", "ip", ip)
-	conn, err := sshx.Dial(dialCtx, sshx.Config{Addr: ip, User: p.cfg.User, Signer: signer, HostKey: p.cfg.HostKey})
-	if err != nil {
-		return fail(fmt.Errorf("wings: instance %s never accepted ssh: %w", name, err))
-	}
-	m.ssh = conn
-
-	log.Info("wings: instance ready")
-	return m, nil
+	made.id = awssdk.ToString(out.Instances[0].InstanceId)
+	made.ip, err = o.awaitPublicIP(ctx, made.id)
+	return made, err
 }
 
-// Reattach finds instances a previous coordinator created and lets this one back
-// in. The per-run SSH key died with that coordinator, so it pushes a fresh key
-// with EC2 Instance Connect and dials within its short validity window.
-func (p *awsProvisioner) Reattach(ctx context.Context, leases []string) ([]wings.Machine, error) {
-	if p.cfg.Region == "" {
-		return nil, errors.New("aws: Config needs a Region")
-	}
-	if _, _, _, err := p.clients(ctx); err != nil {
-		return nil, err
-	}
-	signer, authorizedKey, err := ephemeralKey()
+// Find pushes acc's key with EC2 Instance Connect, valid for about a minute:
+// long enough for the dial that follows.
+func (o *offer) Find(ctx context.Context, lease string, acc cloud.Access) (cloud.Instance, error) {
+	a, err := o.api.clients(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	found := make([]wings.Machine, len(leases))
-	var wg sync.WaitGroup
-	for i, lease := range leases {
-		wg.Go(func() {
-			m, err := p.reattachOne(ctx, lease, signer, authorizedKey)
-			if err != nil {
-				p.cfg.Logger.Info("wings: machine not recovered", "lease", lease, "err", err)
-				return
-			}
-			found[i] = m
-		})
-	}
-	wg.Wait()
-
-	var out []wings.Machine
-	for _, m := range found {
-		if m != nil {
-			out = append(out, m)
-		}
-	}
-	return out, nil
-}
-
-func (p *awsProvisioner) reattachOne(ctx context.Context, lease string, signer ssh.Signer, authorizedKey string) (wings.Machine, error) {
-	name := p.cfg.NamePrefix + "-" + lease
-	log := p.cfg.Logger.With("instance", name, "lease", lease)
-
-	inst, err := p.findByLease(ctx, lease)
-	if err != nil {
-		return nil, err
-	}
-	state := ec2types.InstanceStateNameRunning
-	if inst.State == nil || inst.State.Name != state {
-		got := ""
-		if inst.State != nil {
-			got = string(inst.State.Name)
-		}
-		// Not serving and never resumed; terminate it so it stops billing.
-		id := awssdk.ToString(inst.InstanceId)
-		log.Info("wings: terminating an instance that is not running", "state", got)
-		if _, err := p.ec2.TerminateInstances(ctx, &ec2.TerminateInstancesInput{InstanceIds: []string{id}}); err != nil {
-			log.Warn("wings: could not terminate it", "err", err)
-		}
-		return nil, fmt.Errorf("instance is %q, not running", got)
-	}
-	ip := awssdk.ToString(inst.PublicIpAddress)
-	if ip == "" {
-		return nil, errors.New("instance has no public IP")
-	}
-
-	// created true so Close terminates this recovered instance like any other.
-	m := &awsMachine{
-		id:      awssdk.ToString(inst.InstanceId),
-		lease:   lease,
-		ip:      ip,
-		zone:    awssdk.ToString(inst.Placement.AvailabilityZone),
-		cfg:     p.cfg,
-		ec2:     p.ec2,
-		connect: p.connect,
-		log:     log,
-	}
-
-	log.Info("wings: pushing a fresh key to a recovered instance")
-	if err := m.pushKey(ctx, authorizedKey); err != nil {
-		return nil, err
-	}
-
-	dialCtx, cancel := context.WithTimeout(ctx, p.cfg.BootTimeout)
-	defer cancel()
-	conn, err := sshx.Dial(dialCtx, sshx.Config{Addr: ip, User: p.cfg.User, Signer: signer, HostKey: p.cfg.HostKey})
-	if err != nil {
-		return nil, fmt.Errorf("never accepted the new key: %w", err)
-	}
-	m.ssh = conn
-
-	log.Info("wings: recovered instance", "ip", ip)
-	return m, nil
-}
-
-// findByLease returns the running-or-pending instance tagged with lease.
-func (p *awsProvisioner) findByLease(ctx context.Context, lease string) (ec2types.Instance, error) {
-	out, err := p.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
+	out, err := a.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
 		Filters: []ec2types.Filter{
 			{Name: awssdk.String("tag:" + leaseTag), Values: []string{lease}},
-			{Name: awssdk.String("instance-state-name"), Values: []string{"pending", "running"}},
+			{Name: awssdk.String("instance-state-name"), Values: []string{"pending", "running", "stopping", "stopped"}},
 		},
 	})
 	if err != nil {
-		return ec2types.Instance{}, fmt.Errorf("not found: %w", err)
+		return nil, fmt.Errorf("not found: %w", err)
 	}
+	var inst *ec2types.Instance
 	for _, r := range out.Reservations {
 		if len(r.Instances) > 0 {
-			return r.Instances[0], nil
+			inst = &r.Instances[0]
+			break
 		}
 	}
-	return ec2types.Instance{}, errors.New("no instance for this lease")
+	if inst == nil {
+		return nil, errors.New("no instance for this lease")
+	}
+	name := o.instanceName(lease)
+	found := &instance{name: name, o: o, id: awssdk.ToString(inst.InstanceId), ip: awssdk.ToString(inst.PublicIpAddress)}
+	for _, g := range inst.SecurityGroups {
+		if awssdk.ToString(g.GroupName) == name+"-ssh" {
+			found.ownedSG = awssdk.ToString(g.GroupId)
+		}
+	}
+	if inst.State == nil || inst.State.Name != ec2types.InstanceStateNameRunning {
+		// Not serving and never resumed; terminate it so it stops billing.
+		o.cfg.Logger.Info("wings: terminating an instance that is not running", "instance", name)
+		if err := found.Delete(ctx); err != nil {
+			o.cfg.Logger.Warn("wings: could not terminate it", "instance", name, "err", err)
+		}
+		return nil, errors.New("instance is not running")
+	}
+	if found.ip == "" {
+		return nil, errors.New("instance has no public IP")
+	}
+	if _, err := a.connect.SendSSHPublicKey(ctx, &ec2instanceconnect.SendSSHPublicKeyInput{
+		InstanceId:     awssdk.String(found.id),
+		InstanceOSUser: awssdk.String(acc.User),
+		SSHPublicKey:   awssdk.String(acc.AuthorizedKey),
+	}); err != nil {
+		return nil, fmt.Errorf("push key with instance connect: %w", err)
+	}
+	return found, nil
 }
 
 // awaitPublicIP polls until the instance is running and has a public IP.
-func (p *awsProvisioner) awaitPublicIP(ctx context.Context, id string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, p.cfg.BootTimeout)
+func (o *offer) awaitPublicIP(ctx context.Context, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, o.cfg.BootTimeout)
 	defer cancel()
 	for {
-		out, err := p.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
+		out, err := o.api.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
 		if err == nil {
 			for _, r := range out.Reservations {
 				for _, inst := range r.Instances {
@@ -455,54 +463,28 @@ func (p *awsProvisioner) awaitPublicIP(ctx context.Context, id string) (string, 
 		}
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("wings: instance %s never got a public IP: %w", id, ctx.Err())
+			return "", fmt.Errorf("never got a public IP: %w", ctx.Err())
 		case <-time.After(3 * time.Second):
 		}
 	}
 }
 
-// defaultSubnet returns a subnet of the region's default VPC.
-func (p *awsProvisioner) defaultSubnet(ctx context.Context) (string, error) {
-	vpcs, err := p.ec2.DescribeVpcs(ctx, &ec2.DescribeVpcsInput{
-		Filters: []ec2types.Filter{{Name: awssdk.String("isDefault"), Values: []string{"true"}}},
-	})
-	if err != nil {
-		return "", fmt.Errorf("wings: find default VPC: %w", err)
-	}
-	if len(vpcs.Vpcs) == 0 {
-		return "", errors.New("wings: no default VPC; set Config.SubnetID")
-	}
-	vpc := awssdk.ToString(vpcs.Vpcs[0].VpcId)
-	subnets, err := p.ec2.DescribeSubnets(ctx, &ec2.DescribeSubnetsInput{
-		Filters: []ec2types.Filter{{Name: awssdk.String("vpc-id"), Values: []string{vpc}}},
-	})
-	if err != nil {
-		return "", fmt.Errorf("wings: find default subnet: %w", err)
-	}
-	if len(subnets.Subnets) == 0 {
-		return "", fmt.Errorf("wings: default VPC %s has no subnet; set Config.SubnetID", vpc)
-	}
-	return awssdk.ToString(subnets.Subnets[0].SubnetId), nil
-}
-
 // createSecurityGroup makes a group allowing inbound SSH in the subnet's VPC.
-func (p *awsProvisioner) createSecurityGroup(ctx context.Context, name, subnet string) (string, error) {
-	subs, err := p.ec2.DescribeSubnets(ctx, &ec2.DescribeSubnetsInput{SubnetIds: []string{subnet}})
+func (o *offer) createSecurityGroup(ctx context.Context, name, subnet string) (string, error) {
+	subs, err := o.api.ec2.DescribeSubnets(ctx, &ec2.DescribeSubnetsInput{SubnetIds: []string{subnet}})
 	if err != nil || len(subs.Subnets) == 0 {
 		return "", fmt.Errorf("wings: look up subnet %s: %w", subnet, err)
 	}
-	vpc := awssdk.ToString(subs.Subnets[0].VpcId)
-
-	sg, err := p.ec2.CreateSecurityGroup(ctx, &ec2.CreateSecurityGroupInput{
+	sg, err := o.api.ec2.CreateSecurityGroup(ctx, &ec2.CreateSecurityGroupInput{
 		GroupName:   awssdk.String(name + "-ssh"),
 		Description: awssdk.String("wings worker SSH access"),
-		VpcId:       awssdk.String(vpc),
+		VpcId:       subs.Subnets[0].VpcId,
 	})
 	if err != nil {
 		return "", fmt.Errorf("wings: create security group: %w", err)
 	}
 	id := awssdk.ToString(sg.GroupId)
-	if _, err := p.ec2.AuthorizeSecurityGroupIngress(ctx, &ec2.AuthorizeSecurityGroupIngressInput{
+	if _, err := o.api.ec2.AuthorizeSecurityGroupIngress(ctx, &ec2.AuthorizeSecurityGroupIngressInput{
 		GroupId: awssdk.String(id),
 		IpPermissions: []ec2types.IpPermission{{
 			IpProtocol: awssdk.String("tcp"),
@@ -511,18 +493,18 @@ func (p *awsProvisioner) createSecurityGroup(ctx context.Context, name, subnet s
 			IpRanges:   []ec2types.IpRange{{CidrIp: awssdk.String("0.0.0.0/0"), Description: awssdk.String("wings SSH")}},
 		}},
 	}); err != nil {
-		_, _ = p.ec2.DeleteSecurityGroup(ctx, &ec2.DeleteSecurityGroupInput{GroupId: awssdk.String(id)})
+		_, _ = o.api.ec2.DeleteSecurityGroup(ctx, &ec2.DeleteSecurityGroupInput{GroupId: awssdk.String(id)})
 		return "", fmt.Errorf("wings: open SSH on security group: %w", err)
 	}
 	return id, nil
 }
 
-func (p *awsProvisioner) tags(name, lease string) []ec2types.Tag {
+func (o *offer) tags(name, lease string) []ec2types.Tag {
 	tags := []ec2types.Tag{
 		{Key: awssdk.String("Name"), Value: awssdk.String(name)},
 		{Key: awssdk.String(leaseTag), Value: awssdk.String(lease)},
 	}
-	for k, v := range p.cfg.Tags {
+	for k, v := range o.cfg.Tags {
 		tags = append(tags, ec2types.Tag{Key: awssdk.String(k), Value: awssdk.String(v)})
 	}
 	return tags
@@ -542,66 +524,23 @@ chmod 600 /home/%[1]s/.ssh/authorized_keys
 	return base64.StdEncoding.EncodeToString([]byte(script))
 }
 
-// awsMachine is one EC2 instance.
-type awsMachine struct {
-	id      string
-	lease   string
-	ip      string
-	zone    string
-	cfg     Config
-	ec2     *ec2.Client
-	connect *ec2instanceconnect.Client
-	ssh     *sshx.Client
-	log     *slog.Logger
-	// ownedSG is a security group wings created for this instance and must delete.
-	ownedSG string
-
-	once sync.Once
-	err  error
+// shellQuote wraps s for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// ID is the lease the coordinator recorded before the machine existed, which is
-// what makes recovery possible.
-func (m *awsMachine) ID() string { return m.lease }
-
-func (m *awsMachine) Upload(ctx context.Context, src io.Reader, size int64, remotePath string) error {
-	return m.ssh.Upload(ctx, src, size, remotePath)
+// instance is one EC2 instance, and the security group wings made for it.
+type instance struct {
+	name, id, ip string
+	ownedSG      string
+	o            *offer
 }
 
-func (m *awsMachine) Start(ctx context.Context, cmd string, env map[string]string) error {
-	withStop := map[string]string{wings.StopMachineEnv: stopCommand}
-	maps.Copy(withStop, env)
-	env = withStop
-	return m.ssh.Start(ctx, cmd, env, workerLog)
-}
+func (i *instance) Name() string { return i.name }
+func (i *instance) Addr() string { return i.ip }
 
-// stopCommand stops the instance from inside it; a stopped instance bills only
-// for its volumes.
-const stopCommand = "sudo -n shutdown -h now"
-
-var _ wings.Runner = (*awsMachine)(nil)
-
-// workerLog is where Start sends the worker's output.
-const workerLog = "/tmp/wings-worker.log"
-
-var _ wings.WorkerLogger = (*awsMachine)(nil)
-
-func (m *awsMachine) WorkerLog(ctx context.Context, lines int) (string, error) {
-	return m.ssh.Run(ctx, fmt.Sprintf("tail -n %d %s", lines, workerLog))
-}
-
-func (m *awsMachine) Run(ctx context.Context, cmd string) (string, error) {
-	return m.ssh.Run(ctx, cmd)
-}
-
-func (m *awsMachine) Forward(ctx context.Context, remotePort int) (string, error) {
-	return m.ssh.Forward(ctx, remotePort)
-}
-
-// Alive asks EC2 whether the instance still exists and is running, so a reclaimed
-// worker is given up on in seconds rather than at the reconnect timeout.
-func (m *awsMachine) Alive(ctx context.Context) (bool, error) {
-	out, err := m.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{m.id}})
+func (i *instance) Alive(ctx context.Context) (bool, error) {
+	out, err := i.o.api.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{i.id}})
 	if err != nil {
 		if isNotFound(err) {
 			return false, nil
@@ -609,84 +548,62 @@ func (m *awsMachine) Alive(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	for _, r := range out.Reservations {
-		if len(r.Instances) == 0 {
-			continue
-		}
-		inst := r.Instances[0]
-		if inst.State == nil {
+		for _, inst := range r.Instances {
+			if inst.State == nil {
+				return false, nil
+			}
+			switch inst.State.Name {
+			case ec2types.InstanceStateNameRunning, ec2types.InstanceStateNamePending:
+				return true, nil
+			}
 			return false, nil
 		}
-		switch inst.State.Name {
-		case ec2types.InstanceStateNameRunning, ec2types.InstanceStateNamePending:
-			return true, nil
-		}
-		return false, nil
 	}
 	return false, nil
 }
 
-// pushKey sends authorizedKey to the instance with EC2 Instance Connect, which
-// makes it usable for SSH for a short window — long enough for one dial.
-func (m *awsMachine) pushKey(ctx context.Context, authorizedKey string) error {
-	_, err := m.connect.SendSSHPublicKey(ctx, &ec2instanceconnect.SendSSHPublicKeyInput{
-		InstanceId:     awssdk.String(m.id),
-		InstanceOSUser: awssdk.String(m.cfg.User),
-		SSHPublicKey:   awssdk.String(authorizedKey),
-	})
-	if err != nil {
-		return fmt.Errorf("wings: push key with instance connect: %w", err)
+// Delete terminates the instance, then deletes the security group wings made
+// for it, which cannot go while the instance holds it.
+func (i *instance) Delete(ctx context.Context) error {
+	var err error
+	if i.id != "" {
+		_, err = i.o.api.ec2.TerminateInstances(ctx, &ec2.TerminateInstancesInput{InstanceIds: []string{i.id}})
 	}
-	return nil
+	if i.ownedSG != "" {
+		i.deleteOwnedSG(ctx)
+	}
+	return err
 }
 
-// Close terminates the instance and deletes any security group wings made for
-// it. Idempotent, because both a failed bring-up and a normal Stop reach it.
-func (m *awsMachine) Close(ctx context.Context) error {
-	m.once.Do(func() {
-		if m.ssh != nil {
-			_ = m.ssh.Close()
-		}
-		if m.id != "" {
-			m.log.Info("wings: terminating instance")
-			if _, err := m.ec2.TerminateInstances(ctx, &ec2.TerminateInstancesInput{InstanceIds: []string{m.id}}); err != nil {
-				m.err = fmt.Errorf("wings: terminate instance %s: %w", m.id, err)
-			}
-		}
-		if m.ownedSG != "" {
-			// The group cannot be deleted while the instance still holds it, so wait
-			// for the instance to go before removing it.
-			m.deleteOwnedSG(ctx)
-		}
-	})
-	return m.err
-}
-
-// deleteOwnedSG waits for the instance to terminate, then deletes the security
-// group wings created for it. Best-effort: a leaked group is cheap and named.
-func (m *awsMachine) deleteOwnedSG(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, m.cfg.BootTimeout)
+// deleteOwnedSG waits for the instance to terminate, then deletes its security
+// group. Best-effort: a leaked group costs nothing and is named for its lease.
+func (i *instance) deleteOwnedSG(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, i.o.cfg.BootTimeout)
 	defer cancel()
 	for {
-		out, err := m.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{m.id}})
-		gone := err == nil
-		if err == nil {
-			for _, r := range out.Reservations {
-				for _, inst := range r.Instances {
-					if inst.State != nil && inst.State.Name != ec2types.InstanceStateNameTerminated {
-						gone = false
+		gone := i.id == ""
+		if !gone {
+			out, err := i.o.api.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{i.id}})
+			gone = err == nil
+			if err == nil {
+				for _, r := range out.Reservations {
+					for _, inst := range r.Instances {
+						if inst.State != nil && inst.State.Name != ec2types.InstanceStateNameTerminated {
+							gone = false
+						}
 					}
 				}
 			}
 		}
 		if gone {
-			if _, err := m.ec2.DeleteSecurityGroup(ctx, &ec2.DeleteSecurityGroupInput{GroupId: awssdk.String(m.ownedSG)}); err != nil {
-				m.log.Warn("wings: could not delete security group", "group", m.ownedSG, "err", err)
+			if _, err := i.o.api.ec2.DeleteSecurityGroup(ctx, &ec2.DeleteSecurityGroupInput{GroupId: awssdk.String(i.ownedSG)}); err != nil {
+				i.o.cfg.Logger.Warn("wings: could not delete security group", "group", i.ownedSG, "err", err)
 			}
 			return
 		}
 		select {
 		case <-ctx.Done():
-			m.log.Warn("wings: gave up deleting security group", "group", m.ownedSG)
+			i.o.cfg.Logger.Warn("wings: gave up deleting security group", "group", i.ownedSG)
 			return
 		case <-time.After(5 * time.Second):
 		}
@@ -695,33 +612,6 @@ func (m *awsMachine) deleteOwnedSG(ctx context.Context) {
 
 // isNotFound reports whether EC2 said the instance does not exist.
 func isNotFound(err error) bool {
-	var api interface{ ErrorCode() string }
-	if errors.As(err, &api) {
-		code := api.ErrorCode()
-		return strings.Contains(code, "NotFound") || code == "InvalidInstanceID.NotFound"
-	}
-	return false
-}
-
-// ephemeralKey mints a keypair for this run only, so wings never needs a
-// long-lived private key and its credential dies with the cluster.
-func ephemeralKey() (ssh.Signer, string, error) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, "", fmt.Errorf("wings: generate ssh key: %w", err)
-	}
-	signer, err := ssh.NewSignerFromKey(priv)
-	if err != nil {
-		return nil, "", fmt.Errorf("wings: ssh signer: %w", err)
-	}
-	sshPub, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		return nil, "", fmt.Errorf("wings: ssh public key: %w", err)
-	}
-	return signer, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))) + " wings", nil
-}
-
-// shellQuote wraps s for a POSIX shell.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	var api smithy.APIError
+	return errors.As(err, &api) && strings.Contains(api.ErrorCode(), "NotFound")
 }
