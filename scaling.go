@@ -144,12 +144,13 @@ func (c *Cluster) scaleOnce() {
 		c.mu.Unlock()
 		return
 	}
-	outstanding := 0
+	var wanting []*pendingJob
 	for _, p := range c.pending {
 		if p.wantsSlot() {
-			outstanding++
+			wanting = append(wanting, p)
 		}
 	}
+	outstanding := c.slotsTakenLocked(wanting)
 	unserved := c.unservedLocked(now)
 	idleAfter := c.idleTimeoutLocked()
 	if c.slotsPerWorkerVary {
@@ -212,8 +213,8 @@ func (c *Cluster) idleTimeoutLocked() time.Duration {
 	return defaultIdleTimeout
 }
 
-// unservedLocked is how many queued jobs the live workers' slots will not have
-// started by the time a worker launched now could be up, playing the slots
+// unservedLocked is how many slots are taken by the queued jobs the live workers
+// will not have started by the time a worker launched now could be up, playing the slots
 // forward by each function's typical run time. A slot whose job has no known run
 // time is taken to stay busy. Until a launch has been timed, every queued job.
 // Call with mu held.
@@ -257,13 +258,13 @@ func (c *Cluster) unservedLocked(now time.Time) int {
 		}
 	}
 	if boot <= 0 {
-		return len(queued)
+		return c.slotsTakenLocked(queued)
 	}
 	for len(free) < slots {
 		free = append(free, 0)
 	}
 	if len(free) == 0 {
-		return len(queued)
+		return c.slotsTakenLocked(queued)
 	}
 	slices.SortFunc(queued, func(a, b *pendingJob) int { return a.since.Compare(b.since) })
 
@@ -285,7 +286,26 @@ func (c *Cluster) unservedLocked(now time.Time) int {
 			free[i] = never
 		}
 	}
-	return len(queued) - started
+	return c.slotsTakenLocked(queued[started:])
+}
+
+// slotsTakenLocked is how many slots ps take, each weighed as on the largest
+// live worker. Call with mu held.
+func (c *Cluster) slotsTakenLocked(ps []*pendingJob) int {
+	var big *workerConn
+	for _, w := range c.workers {
+		if w.available() && w.stats != nil && (big == nil || w.stats.Slots > big.stats.Slots) {
+			big = w
+		}
+	}
+	if big == nil {
+		return len(ps)
+	}
+	n := 0
+	for _, p := range ps {
+		n += jobWeight(p.job.Func, c.slotsOf(big), big.sizeOf())
+	}
+	return n
 }
 
 // noteRunTimeLocked folds one job's run time into its function's typical one.

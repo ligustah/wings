@@ -250,8 +250,9 @@ physical cores instead of hardware threads, so a fleet mixing machines with SMT 
 threads a core, most x86) and without (Arm, t2d) gives a job the same share of each.
 `-mem-per-job` adds memory (GiB): a machine runs no more jobs than its scarcest
 resource holds, so 6 GiB a job runs two on a 16 GiB machine with CPUs to spare.
-An activity can declare more than these defaults where it is defined; every
-worker is then sized for the most any activity declares:
+An activity can declare more than these defaults where it is defined; a call of
+it then takes as many of its worker's slots as it needs, so big and small jobs
+share a machine, and a machine too small for the biggest is never launched:
 
 ```go
 var Simulate = flow.Define(simulate, flow.WithResources(flow.Resources{Cores: 1, MemoryGB: 6}))

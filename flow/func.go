@@ -23,9 +23,10 @@ type Func[In, Out any] func(ctx Context, in In) (Out, error)
 // def is everything a Func needs that a function value cannot carry. The Func
 // closes over one and the registry holds the same pointer.
 type def[In, Out any] struct {
-	name   string
-	fn     func(Context, In) (Out, error)
-	bounds Bounds
+	name      string
+	fn        func(Context, In) (Out, error)
+	bounds    Bounds
+	resources Resources
 
 	// callSite is the "<file>:<line>" a nameless def was defined on, for the
 	// build step's table to name later. See names.go.
@@ -151,11 +152,12 @@ func Define[In, Out any](fn func(Context, In) (Out, error), opts ...Option) Func
 // defineAt is [Define] for a definition made at site, returning the def too.
 func defineAt[In, Out any](fn func(Context, In) (Out, error), cfg definition, site string) (Func[In, Out], *def[In, Out]) {
 	d := &def[In, Out]{
-		name:     cfg.name,
-		fn:       fn,
-		bounds:   cfg.bounds,
-		inCodec:  dswire.ReflectCodec[In]{New: allocator[In]()},
-		outCodec: dswire.ReflectCodec[Out]{New: allocator[Out]()},
+		name:      cfg.name,
+		fn:        fn,
+		bounds:    cfg.bounds,
+		resources: cfg.resources,
+		inCodec:   dswire.ReflectCodec[In]{New: allocator[In]()},
+		outCodec:  dswire.ReflectCodec[Out]{New: allocator[Out]()},
 	}
 	declare(cfg.resources)
 	if cfg.name != "" {
@@ -269,6 +271,8 @@ func (d *def[In, Out]) Name() string { return d.name }
 
 func (d *def[In, Out]) limits() Bounds { return d.bounds }
 
+func (d *def[In, Out]) needs() Resources { return d.resources }
+
 // invoke is the type-erased entry point an executor uses: decode, run, encode.
 func (d *def[In, Out]) invoke(ctx context.Context, payload []byte) ([]byte, error) {
 	in, err := dswire.DecodeRecord(d.inCodec, payload)
@@ -298,6 +302,7 @@ func (d *def[In, Out]) invoke(ctx context.Context, payload []byte) ([]byte, erro
 type handler interface {
 	Name() string
 	limits() Bounds
+	needs() Resources
 	invoke(ctx context.Context, payload []byte) ([]byte, error)
 }
 
@@ -361,6 +366,16 @@ func lookup(name string) (handler, bool) {
 	defer registryMu.RUnlock()
 	h, ok := registry[name]
 	return h, ok
+}
+
+// ResourcesOf returns the resources declared for a function with
+// [WithResources], and whether it is defined in this process. For executors.
+func ResourcesOf(name string) (Resources, bool) {
+	h, ok := lookup(name)
+	if !ok {
+		return Resources{}, false
+	}
+	return h.needs(), true
 }
 
 // BoundsOf returns the bounds declared for a function, and whether it is defined

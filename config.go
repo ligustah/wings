@@ -160,8 +160,8 @@ type Config struct {
 	CoresPerJob float64
 	// MemoryPerJob is how many GiB of its machine's memory a worker gives each
 	// thread when Concurrency is zero, on top of the CPU share, so a machine runs
-	// no more jobs than its memory holds. Zero leaves memory out. An activity
-	// declaring more with [flow.WithResources] raises it.
+	// no more jobs than its memory holds. Zero leaves memory out. A call of an
+	// activity declaring more with [flow.WithResources] takes several slots.
 	MemoryPerJob float64
 
 	// Prefer is which machine kind a [Kinded] provisioner launches first, given
@@ -365,7 +365,7 @@ func (c *Config) workers() int {
 // jobShape is what one job needs of its machine.
 type jobShape struct{ cpus, cores, memGB float64 }
 
-func (c Config) jobShape() jobShape { return c.shapeWith(flow.LargestResources()) }
+func (c Config) jobShape() jobShape { return c.shapeWith(flow.Resources{}) }
 
 // shapeWith is the per-job settings, CoresPerJob over CPUsPerJob, raised to
 // what r declares.
@@ -400,15 +400,17 @@ func workerSlots(concurrency int, s jobShape, m MachineSize) int {
 	return max(1, n)
 }
 
-// jobsOn is slots, but 0 for a machine whose memory, when known, holds no job.
+// jobsOn is slots, but 0 for a machine whose memory, when known, holds not even
+// the largest job an activity declares.
 func (c Config) jobsOn(m MachineSize) int {
-	if c.Concurrency == 0 && m.MemoryGB > 0 && c.jobShape().memGB > m.MemoryGB+1e-9 {
+	if m.MemoryGB > 0 && c.shapeWith(flow.LargestResources()).memGB > m.MemoryGB+1e-9 {
 		return 0
 	}
 	return c.slots(m)
 }
 
-// slots is workerSlots by c's settings.
+// slots is workerSlots by c's settings. An activity declaring more than a slot's
+// share takes several; see jobWeight.
 func (c Config) slots(m MachineSize) int { return workerSlots(c.Concurrency, c.jobShape(), m) }
 
 // setSlotsEnv tells a worker on another machine how to size itself.

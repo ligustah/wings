@@ -456,7 +456,7 @@ type reloadPlan struct {
 }
 
 func (n *workerNode) runJob(ctx context.Context, job jobEnvelope) {
-	slot := &jobSlot{n: n, job: job}
+	slot := &jobSlot{n: n, job: job, weight: jobWeight(job.Func, n.concurrency, thisMachine())}
 	defer n.reports.forget(job.ID, job.Attempt)
 	if err := slot.take(ctx, false); err != nil {
 		return

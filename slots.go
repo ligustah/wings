@@ -44,6 +44,7 @@ func slotFor(urgent bool) metric.RecordOption {
 
 type slotWaiter struct {
 	ch    chan struct{}
+	n     int
 	since time.Time
 }
 
@@ -60,17 +61,18 @@ func (s *slots) contended() bool {
 	return len(s.urgent) > 0 || len(s.normal) > 0
 }
 
-// acquire takes a slot, waiting for one if none is free. urgent puts the
-// caller ahead of every non-urgent waiter.
-func (s *slots) acquire(ctx context.Context, urgent bool) error {
+// acquire takes n slots, waiting until they are free. urgent puts the caller
+// ahead of every non-urgent waiter; waiters are served in order, so a big job is
+// not passed over by small ones for good.
+func (s *slots) acquire(ctx context.Context, urgent bool, n int) error {
 	s.mu.Lock()
-	if s.free > 0 {
-		s.free--
+	if s.free >= n && (urgent && len(s.urgent) == 0 || len(s.urgent) == 0 && len(s.normal) == 0) {
+		s.free -= n
 		s.mu.Unlock()
 		s.wait.Record(ctx, 0, slotFor(urgent))
 		return nil
 	}
-	w := slotWaiter{ch: make(chan struct{}, 1), since: time.Now()}
+	w := slotWaiter{ch: make(chan struct{}, 1), n: n, since: time.Now()}
 	ch := w.ch
 	if urgent {
 		s.urgent = append(s.urgent, w)
@@ -90,9 +92,12 @@ func (s *slots) acquire(ctx context.Context, urgent bool) error {
 		s.mu.Unlock()
 		select {
 		case <-ch:
-			// Handed a slot as we left; give it back.
-			s.release()
+			// Handed the slots as we left; give them back.
+			s.release(n)
 		default:
+			s.mu.Lock()
+			s.handOut()
+			s.mu.Unlock()
 		}
 		return ctx.Err()
 	}
@@ -118,22 +123,29 @@ func (s *slots) usage(total int, now time.Time) slotUsage {
 	return u
 }
 
-// release gives a slot up: to the first urgent waiter, else the first other
-// waiter, else back to the pool.
-func (s *slots) release() {
+// release gives n slots up: to the waiters in turn, urgent ones first, for as
+// long as the first in line fits, the rest back to the pool.
+func (s *slots) release(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.urgent) > 0 {
-		s.urgent[0].ch <- struct{}{}
-		s.urgent = s.urgent[1:]
-		return
+	s.free += n
+	s.handOut()
+}
+
+// handOut serves the waiters the free slots fit. Call with mu held.
+func (s *slots) handOut() {
+	for {
+		q := &s.urgent
+		if len(*q) == 0 {
+			q = &s.normal
+		}
+		if len(*q) == 0 || (*q)[0].n > s.free {
+			return
+		}
+		s.free -= (*q)[0].n
+		(*q)[0].ch <- struct{}{}
+		*q = (*q)[1:]
 	}
-	if len(s.normal) > 0 {
-		s.normal[0].ch <- struct{}{}
-		s.normal = s.normal[1:]
-		return
-	}
-	s.free++
 }
 
 func without(waiters []slotWaiter, ch chan struct{}) []slotWaiter {
@@ -153,6 +165,9 @@ var parkReport = 100 * time.Millisecond
 type jobSlot struct {
 	n   *workerNode
 	job jobEnvelope
+
+	// weight is how many of the worker's slots the job takes; see jobWeight.
+	weight int
 
 	mu   sync.Mutex
 	held bool
@@ -191,14 +206,14 @@ func (s *jobSlot) take(ctx context.Context, urgent bool) error {
 		return nil
 	}
 	s.mu.Unlock()
-	if err := s.n.slots.acquire(ctx, urgent); err != nil {
+	if err := s.n.slots.acquire(ctx, urgent, max(1, s.weight)); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.held {
-		// Another thread of the job took one meanwhile; one is enough.
-		s.n.slots.release()
+		// Another thread of the job took the job's share meanwhile; one is enough.
+		s.n.slots.release(max(1, s.weight))
 		return nil
 	}
 	s.held = true
@@ -239,7 +254,7 @@ func (s *jobSlot) give() {
 	}
 	s.mu.Unlock()
 	if held {
-		s.n.slots.release()
+		s.n.slots.release(max(1, s.weight))
 	}
 }
 

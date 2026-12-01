@@ -113,7 +113,7 @@ func (c *Cluster) recoverJobs(ctx context.Context, workers []*workerConn) error 
 			if w := byID[r.worker]; w != nil {
 				p.worker = w
 				p.since, p.started, p.beat = now, now, now
-				c.charge(w)
+				c.charge(w, p)
 				where = "still on worker " + w.id
 			} else {
 				where = "held: worker " + r.worker + " is gone"
@@ -122,7 +122,7 @@ func (c *Cluster) recoverJobs(ctx context.Context, workers []*workerConn) error 
 		if res, ok := settled[p.job.ID]; ok {
 			// Finished before the predecessor died; its result is on the mirror.
 			if p.worker != nil {
-				c.release(p.worker)
+				c.release(p.worker, p)
 				p.worker = nil
 			}
 			p.yield = nil

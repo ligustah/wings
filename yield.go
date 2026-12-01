@@ -232,7 +232,7 @@ func (y *yieldEnvelope) describe() string {
 // stay for the next worker. Call with mu held.
 func (c *Cluster) yieldLocked(p *pendingJob, y *yieldEnvelope) {
 	c.unblockLocked(p)
-	c.release(p.worker)
+	c.release(p.worker, p)
 	p.left, p.worker = p.worker, nil
 	p.since, p.started, p.beat = time.Time{}, time.Time{}, time.Time{}
 	p.yield = y

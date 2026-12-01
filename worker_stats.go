@@ -21,8 +21,11 @@ type workerStats struct {
 	Waiting int `json:"waiting"`
 	// CPUs is what the process may use (GOMAXPROCS); CPU how many cores it kept
 	// busy, on average, since the last report.
-	CPUs       int     `json:"cpus"`
-	CPU        float64 `json:"cpu"`
+	CPUs int     `json:"cpus"`
+	CPU  float64 `json:"cpu"`
+	// Cores and MemoryGB are the machine's physical cores and GiB of memory.
+	Cores      int     `json:"cores,omitempty"`
+	MemoryGB   float64 `json:"memoryGB,omitempty"`
 	HeapMB     float64 `json:"heapMB"`
 	MappedMB   float64 `json:"mappedMB"`
 	Goroutines int     `json:"goroutines"`
@@ -63,6 +66,8 @@ func (n *workerNode) reportStats(ctx context.Context) {
 			At:         now,
 			Slots:      n.concurrency,
 			CPUs:       runtime.GOMAXPROCS(0),
+			Cores:      physicalCores(),
+			MemoryGB:   machineMemoryGB(),
 			HeapMB:     float64(uint64Of(samples[0])) / (1 << 20),
 			MappedMB:   float64(uint64Of(samples[1])) / (1 << 20),
 			Goroutines: int(uint64Of(samples[2])),

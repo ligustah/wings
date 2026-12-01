@@ -367,6 +367,9 @@ type pendingJob struct {
 	historyAt  time.Time
 	// wait is what the job's thread reported waiting on, while blocked.
 	wait string
+	// weight is how many of its worker's slots the job was charged; see
+	// jobWeight.
+	weight int
 	// checkpoint is the last progress reported, handed to the next attempt, and
 	// checkpointAt when it came.
 	checkpoint   []byte
@@ -1295,7 +1298,7 @@ func (c *Cluster) deliver(res resultEnvelope) {
 		}
 		stop, stopped := p.worker, p.job.Attempt
 		c.unblockLocked(p)
-		c.release(stop)
+		c.release(stop, p)
 		// The adopted attempt's slot was given back when it was moved away.
 		p.worker = nil
 		p.job.Attempt = res.Attempt
@@ -1328,11 +1331,11 @@ func (c *Cluster) deliver(res resultEnvelope) {
 			// Recovered and not yet re-forked: the result is kept, unclaimed,
 			// for the fork that will, and taken off its worker.
 			c.unblockLocked(p)
-			c.release(p.worker)
+			c.release(p.worker, p)
 			p.worker = nil
 		} else {
 			c.forget(p)
-			c.release(p.worker)
+			c.release(p.worker, p)
 		}
 	}
 	c.mu.Unlock()
@@ -1366,8 +1369,8 @@ func (c *Cluster) unblockLocked(p *pendingJob) {
 		return
 	}
 	p.blocked = false
-	if p.worker != nil && p.worker.blocked > 0 {
-		p.worker.blocked--
+	if p.worker != nil {
+		p.worker.blocked = max(0, p.worker.blocked-max(1, p.weight))
 	}
 }
 
@@ -1516,23 +1519,23 @@ func workerID(w *workerConn) string {
 	return w.id
 }
 
-// release credits a finished job back to its worker. Call with mu held. A nil
-// worker is expected: a job briefly has none while moveJob fails it.
-func (c *Cluster) release(w *workerConn) {
+// release credits job p back to worker w. Call with mu held. A nil worker is
+// expected: a job briefly has none while moveJob fails it.
+func (c *Cluster) release(w *workerConn, p *pendingJob) {
 	if w == nil {
 		return
 	}
-	if w.inflight > 0 {
-		w.inflight--
-	}
+	w.inflight = max(0, w.inflight-max(1, p.weight))
 	if w.inflight == 0 {
 		w.idleSince = time.Now()
 	}
 }
 
-// charge assigns a job to a worker. Call with mu held.
-func (c *Cluster) charge(w *workerConn) {
-	w.inflight++
+// charge assigns job p to worker w, weighed by the slots it takes there. Call
+// with mu held.
+func (c *Cluster) charge(w *workerConn, p *pendingJob) {
+	p.weight = jobWeight(p.job.Func, c.slotsOf(w), w.sizeOf())
+	w.inflight += p.weight
 	w.idleSince = time.Time{}
 }
 
@@ -1609,7 +1612,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 		// Recovered from the journal, which has no input: nothing to send until
 		// the replay forks it again. Held until then.
 		if from != nil {
-			c.release(from)
+			c.release(from, p)
 		}
 		p.worker = nil
 		p.since, p.started, p.beat = time.Time{}, time.Time{}, time.Time{}
@@ -1626,7 +1629,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 	}
 	if counted && p.placed && p.job.Attempt+1 >= c.cfg.attempts()+p.infraMoves {
 		if from != nil {
-			c.release(from)
+			c.release(from, p)
 			p.worker = nil
 		}
 		c.mu.Unlock()
@@ -1641,7 +1644,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 		// coming; the job waits with no worker and its clocks stopped until adopt
 		// places it, rather than failing on the spot.
 		if from != nil {
-			c.release(from)
+			c.release(from, p)
 		}
 		p.worker = nil
 		p.since, p.started, p.beat = time.Time{}, time.Time{}, time.Time{}
@@ -1659,7 +1662,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 		return
 	}
 	if from != nil {
-		c.release(from)
+		c.release(from, p)
 	}
 	if p.left != nil && p.left != w {
 		p.moves++
@@ -1682,7 +1685,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 	p.since = time.Now()
 	p.started = time.Time{}
 	p.beat = time.Time{}
-	c.charge(w)
+	c.charge(w, p)
 	recorded := c.openJobs.put(p.recordLocked())
 	c.mu.Unlock()
 
@@ -1781,7 +1784,7 @@ func (c *Cluster) onBeat(b beatEnvelope) {
 	if b.Wait != "" && !p.blocked {
 		p.blocked, p.wait = true, b.Wait
 		if p.worker != nil {
-			p.worker.blocked++
+			p.worker.blocked += max(1, p.weight)
 		}
 	}
 	if b.Evicted {
@@ -1792,7 +1795,7 @@ func (c *Cluster) onBeat(b beatEnvelope) {
 		if !p.blocked {
 			p.blocked = true
 			if p.worker != nil {
-				p.worker.blocked++
+				p.worker.blocked += max(1, p.weight)
 			}
 		}
 	}
@@ -2157,7 +2160,7 @@ func (c *Cluster) submitJob(ctx context.Context, job jobEnvelope) (*pendingJob, 
 	if key != "" {
 		c.byOrigin[key] = p
 	}
-	c.charge(w)
+	c.charge(w, p)
 	recorded := c.openJobs.put(p.recordLocked())
 	c.mu.Unlock()
 
@@ -2205,7 +2208,7 @@ func (c *Cluster) await(ctx context.Context, p *pendingJob) (resultEnvelope, err
 		if p.waiters <= 0 {
 			if cur, ok := c.pending[p.job.ID]; ok && cur == p {
 				c.forget(p)
-				c.release(p.worker)
+				c.release(p.worker, p)
 				// Just credited back a job the worker may still be running; tell
 				// it to stop. Off this goroutine, and not once Stop is waiting.
 				if w := p.worker; w != nil && !c.closed {
