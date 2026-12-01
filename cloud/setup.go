@@ -10,6 +10,9 @@ type Step struct {
 	Argv []string
 	// Output, when set, is the file the command's output is written to.
 	Output string
+	// Sets, when set, names a variable that holds the command's output, trimmed;
+	// a later argument "$NAME" stands for it.
+	Sets string
 	// IfExists, when set, runs instead of failing when Argv reports that what it
 	// makes already exists; an empty IfExists with Skippable just goes on.
 	IfExists  []string

@@ -94,3 +94,38 @@ func TestPermissionsPrintsWithoutApply(t *testing.T) {
 		t.Errorf("aws setup:\n%s", out.String())
 	}
 }
+
+// THE POINT: a step's output can name what a later step acts on: applied, the
+// later argument is that output; printed, it is a shell variable.
+func TestAStepCanUseAnEarlierOnesOutput(t *testing.T) {
+	t.Setenv("WINGS_HELPER_COMMAND", "1")
+	got := filepath.Join(t.TempDir(), "got")
+	steps := []cloud.Step{
+		{Why: "find", Argv: helper("app-123"), Sets: "APP_ID"},
+		{Why: "use", Argv: helper("$APP_ID"), Output: got},
+	}
+	var out bytes.Buffer
+	if err := runSteps(&out, steps); err != nil {
+		t.Fatalf("runSteps: %v\n%s", err, out.String())
+	}
+	if b, _ := os.ReadFile(got); string(b) != "ran ran app-123" {
+		t.Errorf("the later step ran with %q, want the earlier one's output", b)
+	}
+
+	out.Reset()
+	if err := permissions([]string{"azure", "-subscription", "s", "-location", "swedencentral"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"APP_ID=$(az ad sp list", `--assignee "$APP_ID" --role wingsSizeReader --scope /subscriptions/s`,
+		"--scopes /subscriptions/s/resourceGroups/wings --output json > wings-azure.json",
+		"Microsoft.Compute/virtualMachines/write",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("azure setup lacks %q:\n%s", want, out.String())
+		}
+	}
+	if err := permissions([]string{"azure", "-location", "x"}, &out); err == nil {
+		t.Error("azure without -subscription went ahead")
+	}
+}

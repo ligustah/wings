@@ -345,7 +345,8 @@ defer c.Stop(ctx)   // deletes provisioned machines — they bill until it runs
 
 ## Clouds and credentials
 
-wings ships two providers. They work alike: a comma-separated list of machine
+wings ships three providers: `gcp`, `aws` and `azure`, each registered by
+importing its package. They work alike: a comma-separated list of machine
 types and zones falls back across them, tried cheapest per job first once their
 prices are known; a zone that does not sell a type is dropped, and one out of
 capacity is passed over for a while; Spot is the default, and a worker hears its
@@ -355,7 +356,8 @@ to whatever is cheapest now.
 
 `auto` in the type list (`auto-16` for another size than 8 vCPUs) stands for
 every current family in compute, general and memory shapes, x86 and Arm
-([`gcp.Candidates`](gcp/candidates.go), [`aws.Candidates`](aws/candidates.go)):
+([`gcp.Candidates`](gcp/candidates.go), [`aws.Candidates`](aws/candidates.go),
+[`azure.Candidates`](azure/candidates.go)):
 the jobs' CPU, core and memory needs then pick the type cheapest per job, and a
 type too small for a job is never launched.
 
@@ -369,26 +371,34 @@ price), `fastest`, or `cheapest` (per job-hour, measurements aside).
         -gcp.zone europe-west1-b,europe-west1-c -gcp.machine-type n4-highcpu-8,c4a-highcpu-8
 ./myapp -target remote -provider aws -aws.region eu-north-1 \
         -aws.zone eu-north-1a,eu-north-1b -aws.instance-type m7a.2xlarge,c6g.2xlarge
+./myapp -target remote -provider azure -azure.subscription $SUB -azure.location swedencentral \
+        -azure.zone 1,2,3 -azure.vm-size auto -azure.credentials wings-azure.json
 ```
 
 The coordinator needs credentials allowed to manage instances, and no more.
 `wings permissions` prints the commands that make such an identity — a service
-account with a custom role holding [`gcp.Permissions`](gcp/setup.go), or an IAM
-user with an inline policy granting [`aws.Actions`](aws/setup.go) — and runs them
-with `-apply`, as whoever the gcloud or aws CLI is logged in as:
+account with a custom role holding [`gcp.Permissions`](gcp/setup.go), an IAM
+user with an inline policy granting [`aws.Actions`](aws/setup.go), or a service
+principal with custom roles holding [`azure.Actions`](azure/setup.go) in one
+resource group and reading VM sizes across the subscription — and runs them with
+`-apply`, as whoever the gcloud, aws or az CLI is logged in as:
 
 ```sh
 wings permissions gcp -project my-proj -key wings-key.json   # then GOOGLE_APPLICATION_CREDENTIALS=wings-key.json
 wings permissions aws -key wings-key.json                    # then AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY from it
+wings permissions azure -subscription $SUB -location swedencentral   # then -azure.credentials wings-azure.json
 ```
 
 On GCP the project's network must let SSH in (the default network's
 `default-allow-ssh` rule does); on AWS wings makes a security group per instance
-unless `aws.Config.SecurityGroupIDs` names one.
+unless `aws.Config.SecurityGroupIDs` names one; on Azure it keeps one virtual
+network and SSH security group per location in the resource group, and a public
+IP and network interface per VM, deleted with it. A new Azure subscription's
+Spot vCPU quota is small: ask for more before a big run.
 
 ## Other clouds
 
-[`wings/cloud`](cloud) is what both providers share: implement its `Offer` — one
+[`wings/cloud`](cloud) is what the providers share: implement its `Offer` — one
 machine type in one zone, created, found, probed and deleted through your cloud's
 API — and `cloud.New` does the rest. Or implement `Provider` from scratch, and
 register it from an `init`, the way a database driver does;
