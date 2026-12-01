@@ -367,8 +367,10 @@ type pendingJob struct {
 	historyAt  time.Time
 	// wait is what the job's thread reported waiting on, while blocked.
 	wait string
-	// checkpoint is the last progress reported, handed to the next attempt.
-	checkpoint []byte
+	// checkpoint is the last progress reported, handed to the next attempt, and
+	// checkpointAt when it came.
+	checkpoint   []byte
+	checkpointAt time.Time
 	// channels are the shared channels this job's last run received from, read
 	// once when a lost worker's jobs are redispatched so the retry can prefer a
 	// peer that still leads the channel data. Set and read under mu; p2p only.
@@ -1799,7 +1801,7 @@ func (c *Cluster) onBeat(b beatEnvelope) {
 		c.unblockLocked(p)
 	}
 	if len(b.Checkpoint) > 0 {
-		p.checkpoint = b.Checkpoint
+		p.checkpoint, p.checkpointAt = b.Checkpoint, now
 	}
 }
 

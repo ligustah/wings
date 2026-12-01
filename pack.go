@@ -23,7 +23,7 @@ const (
 	// packMaxBytes bounds the history an emptying may have replayed in all.
 	packMaxBytes = 64 << 20
 	// packMaxRedo bounds the work a running thread may lose: the time since its
-	// history last grew, which a move has it do again.
+	// history last grew or it last checkpointed, which a move has it do again.
 	packMaxRedo = 15 * time.Second
 )
 
@@ -49,8 +49,10 @@ func (c *Cluster) packCost(p *pendingJob, now time.Time, settle time.Duration) (
 		return p.stateBytes, true
 	}
 	last := p.started
-	if p.historyAt.After(last) {
-		last = p.historyAt
+	for _, t := range []time.Time{p.historyAt, p.checkpointAt} {
+		if t.After(last) {
+			last = t
+		}
 	}
 	return p.stateBytes, now.Sub(last) <= packMaxRedo
 }
