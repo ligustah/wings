@@ -234,15 +234,15 @@ func TestAMachineTooSmallForAJobIsDropped(t *testing.T) {
 	for i := range pricesLogged + 3 {
 		many = append(many, priced(fmt.Sprintf("t%d", i), 0.01*float64(i+1), 4))
 	}
-	buf.Reset()
-	f = fleet(t, slog.New(slog.NewTextHandler(&buf, nil)), many...)
+	var log bytes.Buffer
+	f = fleet(t, slog.New(slog.NewTextHandler(&log, nil)), many...)
 	f.SizeJobs(func(m wings.MachineSize) int { return m.CPUs })
 	settle(f)
-	if n := strings.Count(buf.String(), "wings: machine price"); n != pricesLogged {
+	if n := strings.Count(log.String(), "wings: machine price"); n != pricesLogged {
 		t.Errorf("%d prices logged, want the cheapest %d", n, pricesLogged)
 	}
-	if !strings.Contains(buf.String(), "offers=3") {
-		t.Errorf("the rest not counted:\n%s", buf.String())
+	if !strings.Contains(log.String(), "offers=3") {
+		t.Errorf("the rest not counted:\n%s", log.String())
 	}
 }
 

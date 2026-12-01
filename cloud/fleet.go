@@ -306,11 +306,11 @@ func (e *entry) refreshPrice(ctx context.Context) {
 					"was", fmt.Sprintf("%.4f", old.PerHour))
 			}
 		}
+		e.priced.Store(true)
+		e.s.logPrices()
 		e.priceMu.Lock()
 		e.looking, e.checked, e.validFor = false, time.Now(), valid
 		e.priceMu.Unlock()
-		e.priced.Store(true)
-		e.s.logPrices()
 	}()
 }
 
