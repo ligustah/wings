@@ -39,8 +39,8 @@ func (o *offer) Price(ctx context.Context) (cloud.Price, error) {
 	}
 
 	if o.cfg.Spot {
-		_, zone, err := o.place(ctx)
-		if err != nil {
+		var zone string
+		if _, zone, err = o.place(ctx); err != nil {
 			return cloud.Price{}, err
 		}
 		p.PerHour, err = o.spotPrice(ctx, zone)

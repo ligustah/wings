@@ -84,6 +84,21 @@ func TestOffersArePricedFromEC2AndThePriceList(t *testing.T) {
 	}
 }
 
+// THE POINT: a Spot offer whose price cannot be found says so, rather than
+// passing for free.
+func TestAMissingSpotPriceIsAnError(t *testing.T) {
+	opts := fakeAWS(t, map[string]string{
+		"DescribeInstanceTypes": m7a,
+		"DescribeSubnets": `<subnetSet><item><subnetId>subnet-1</subnetId><vpcId>vpc-1</vpcId>` +
+			`<availabilityZone>eu-north-1a</availabilityZone></item></subnetSet>`,
+		"DescribeSpotPriceHistory": `<spotPriceHistorySet></spotPriceHistorySet>`,
+	}, nil)
+	o := offersOf([]Config{{Region: "eu-north-1", Zone: "eu-north-1a", InstanceType: "m7a.2xlarge", Spot: true, ConfigOptions: opts}})[0]
+	if p, err := o.Price(t.Context()); err == nil {
+		t.Errorf("price %+v with no Spot price listed, want an error", p)
+	}
+}
+
 // THE POINT: a zone without the instance type is not asked again, one out of
 // capacity or quota is passed over for a while, and anything else says nothing
 // about the offer.
