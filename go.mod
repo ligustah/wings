@@ -21,10 +21,10 @@ require (
 	github.com/ligustah/commitlog v0.109.0
 	github.com/ligustah/commitlog/blockv3 v0.1.0
 	github.com/ligustah/commitlog/compress v0.1.0
-	github.com/ligustah/durable_streams v0.178.2
-	github.com/ligustah/durable_streams/broker v0.295.6
+	github.com/ligustah/durable_streams v0.178.3
+	github.com/ligustah/durable_streams/broker v0.296.0
 	github.com/ligustah/durable_streams/broker/client v0.75.2
-	github.com/ligustah/durable_streams/broker/protos v0.54.0
+	github.com/ligustah/durable_streams/broker/protos v0.55.0
 	github.com/ligustah/durable_streams/dsclient v0.61.0
 	github.com/ligustah/durable_streams/dswire v0.46.1
 	go.opentelemetry.io/contrib/instrumentation/runtime v0.72.0
@@ -96,7 +96,7 @@ require (
 	github.com/jsimonetti/rtnetlink v1.4.2 // indirect
 	github.com/klauspost/compress v1.19.2 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
-	github.com/ligustah/durable_streams/dsembedded v0.95.6 // indirect
+	github.com/ligustah/durable_streams/dsembedded v0.95.7 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
 	github.com/mattn/go-isatty v0.0.23 // indirect
 	github.com/mdlayher/netlink v1.8.0 // indirect
