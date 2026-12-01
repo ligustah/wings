@@ -59,6 +59,14 @@ type JobSized interface {
 	SizeJobs(slots func(MachineSize) int)
 }
 
+// Combiner is a [Provisioner] that -provider auto can join with the others the
+// command line configures: mixed, every machine going to the best offer of any;
+// otherwise the cheapest used alone until it cannot supply. Optional; without
+// it the clouds are tried in name order.
+type Combiner interface {
+	Combine(others []Provisioner, mix bool) (Provisioner, error)
+}
+
 // MachineSize is what a machine has to run jobs on.
 type MachineSize struct {
 	CPUs     int     // hardware threads (vCPUs)

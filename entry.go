@@ -71,6 +71,7 @@ func CoordinatorMain(opts CoordinatorOptions) {
 	var (
 		target           = flag.String("target", "inprocess", "where workers run: inprocess | local | remote")
 		provider         = flag.String("provider", "", providerUsage())
+		mix              = flag.String("mix", "auto", "with -provider auto: on puts each machine on the best offer of any cloud; off picks the cheapest cloud and uses it alone until it cannot supply; auto mixes unless -p2p, whose nodes talk to each other too much to span clouds")
 		workers          = flag.Int("workers", 0, "number of workers; 0 uses the default for the target")
 		concurrency      = flag.Int("concurrency", 0, "jobs in flight per worker; 0 lets each worker decide by -cpus-per-job")
 		cpusPerJob       = flag.Float64("cpus-per-job", 0, "when -concurrency is 0, CPUs of each worker's own machine per job in flight, so 2 on an 8-CPU machine runs 4 (rounded down, at least one per worker, fractions fine); 0 means 1, so a mixed fleet fills each machine by its size")
@@ -205,7 +206,7 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		prov := opts.Provisioner
 		if prov == nil {
 			var err error
-			if prov, err = resolveProvider(*provider); err != nil {
+			if prov, err = resolveProvider(*provider, mixClouds(*mix, *p2p)); err != nil {
 				fmt.Fprintf(os.Stderr, "wings: %v\n", err)
 				os.Exit(2)
 			}
@@ -349,4 +350,15 @@ func readInput(flagValue string, w flow.WorkflowInfo) ([]byte, error) {
 		return b, nil
 	}
 	return []byte(flagValue), nil
+}
+
+// mixClouds is whether -provider auto mixes clouds, by -mix and -p2p.
+func mixClouds(mix string, p2p bool) bool {
+	switch mix {
+	case "on":
+		return true
+	case "off":
+		return false
+	}
+	return !p2p
 }

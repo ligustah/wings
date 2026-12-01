@@ -375,6 +375,13 @@ price), `fastest`, or `cheapest` (per job-hour, measurements aside).
         -azure.zone 1,2,3 -azure.vm-size auto -azure.credentials wings-azure.json
 ```
 
+`-provider auto` uses every linked cloud its flags configure (a cloud missing its
+region or zone flags is left out, and the log says why). With `-mix on` each new
+machine goes to the best offer of any of them; with `-mix off` the cloud with
+the cheapest offer is used alone, and the next only when it cannot supply. The
+default, `-mix auto`, mixes unless `-p2p`: p2p nodes replicate one another's
+streams, so spanning clouds would pay egress on all of it.
+
 The coordinator needs credentials allowed to manage instances, and no more.
 `wings permissions` prints the commands that make such an identity — a service
 account with a custom role holding [`gcp.Permissions`](gcp/setup.go), an IAM

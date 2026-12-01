@@ -1,6 +1,7 @@
 package wings
 
 import (
+	"errors"
 	"flag"
 	"testing"
 )
@@ -28,7 +29,7 @@ func registerFake(t *testing.T, name string) {
 
 func TestResolveProviderSingle(t *testing.T) {
 	registerFake(t, "fakeone")
-	prov, err := resolveProvider("fakeone")
+	prov, err := resolveProvider("fakeone", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func TestResolveProviderListBuildsChainInOrder(t *testing.T) {
 	registerFake(t, "fakea")
 	registerFake(t, "fakeb")
 
-	prov, err := resolveProvider("fakea:3,fakeb")
+	prov, err := resolveProvider("fakea:3,fakeb", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,14 +66,14 @@ func TestResolveProviderListBuildsChainInOrder(t *testing.T) {
 
 func TestResolveProviderRejectsBadCap(t *testing.T) {
 	registerFake(t, "fakec")
-	if _, err := resolveProvider("fakec:nope"); err == nil {
+	if _, err := resolveProvider("fakec:nope", false); err == nil {
 		t.Error("want an error for a non-integer cap")
 	}
 }
 
 func TestResolveProviderUnknownName(t *testing.T) {
 	registerFake(t, "faked")
-	if _, err := resolveProvider("faked,ghost"); err == nil {
+	if _, err := resolveProvider("faked,ghost", false); err == nil {
 		t.Error("want an error naming the unknown provider")
 	}
 }
@@ -110,5 +111,48 @@ func TestProviderFlagsAcceptHyphenSpelling(t *testing.T) {
 		if project != "p1" || spot {
 			t.Errorf("parse %v: project=%q spot=%v, want p1 and false", args, project, spot)
 		}
+	}
+}
+
+type combiningProvisioner struct {
+	stubProvisioner
+	got []Provisioner
+	mix bool
+}
+
+func (c *combiningProvisioner) Combine(others []Provisioner, mix bool) (Provisioner, error) {
+	c.got, c.mix = others, mix
+	return c, nil
+}
+
+type combiningProvider struct{ prov *combiningProvisioner }
+
+func (p combiningProvider) Name() string              { return "fakeacombine" }
+func (p combiningProvider) Flags(*flag.FlagSet)       {}
+func (p combiningProvider) New() (Provisioner, error) { return p.prov, nil }
+
+// THE POINT: -provider auto takes every provider its flags configure, leaving
+// out the rest, and joins them through the first's Combiner, mixed as asked.
+func TestAutoCombinesTheConfiguredProviders(t *testing.T) {
+	first := &combiningProvisioner{}
+	RegisterProvider(combiningProvider{prov: first})
+	registerFake(t, "fakebconfigured")
+	RegisterProvider(fakeProvider{name: "fakecunset", err: errors.New("-fakecunset.region is required")})
+	t.Cleanup(func() {
+		providerMu.Lock()
+		delete(providers, "fakeacombine")
+		delete(providers, "fakecunset")
+		providerMu.Unlock()
+	})
+
+	prov, err := resolveProvider("auto", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prov != first || len(first.got) != 1 || first.got[0].(*stubProvisioner).name != "fakebconfigured" || !first.mix {
+		t.Errorf("combined %v mix %v, want the configured other, mixed", first.got, first.mix)
+	}
+	if !mixClouds("auto", false) || mixClouds("auto", true) || !mixClouds("on", true) || mixClouds("off", false) {
+		t.Error("-mix auto should mix unless -p2p; on and off should force it")
 	}
 }

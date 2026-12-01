@@ -3,6 +3,7 @@ package wings
 import (
 	"flag"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"strconv"
@@ -69,7 +70,7 @@ func providerUsage() string {
 		return "which cloud to provision from (none linked into this binary)"
 	}
 	return "clouds to provision from for -target remote, priority order, each with an " +
-		"optional :cap (e.g. gcp:8,aws): " + strings.Join(names, " | ")
+		"optional :cap (e.g. gcp:8,aws), or auto for every one its flags configure (see -mix): " + strings.Join(names, " | ")
 }
 
 func lookupProvider(name string) (Provider, bool) {
@@ -102,7 +103,11 @@ func registerProviderFlags(fs *flag.FlagSet) {
 // is a priority-ordered, comma-separated list, each entry an optional cap after a
 // colon (-provider gcp:8,aws): fill gcp up to 8, the rest on aws. A single entry
 // resolves to that provisioner alone; several become a [Provisioners] chain.
-func resolveProvider(list string) (Provisioner, error) {
+// "auto" is every linked provider its flags configure, combined as mix says.
+func resolveProvider(list string, mix bool) (Provisioner, error) {
+	if list == "auto" {
+		return resolveAuto(mix)
+	}
 	names := ProviderNames()
 	if len(names) == 0 {
 		return nil, fmt.Errorf("-target=remote needs a provider and none is linked in.\n" +
@@ -127,6 +132,37 @@ func resolveProvider(list string) (Provisioner, error) {
 	}
 	if len(specs) == 1 {
 		return specs[0].Provisioner, nil
+	}
+	return Provisioners(specs...), nil
+}
+
+// resolveAuto combines every provider that builds from the flags given, through
+// the first's [Combiner] when it is one; those that do not build are left out.
+func resolveAuto(mix bool) (Provisioner, error) {
+	var provs []Provisioner
+	var used, skipped []string
+	for _, name := range ProviderNames() {
+		p, _ := lookupProvider(name)
+		prov, err := p.New()
+		if err != nil {
+			skipped = append(skipped, name+": "+err.Error())
+			continue
+		}
+		provs, used = append(provs, prov), append(used, name)
+	}
+	if len(provs) == 0 {
+		return nil, fmt.Errorf("-provider auto: no provider is configured:\n  %s", strings.Join(skipped, "\n  "))
+	}
+	slog.Info("wings: clouds for -provider auto", "using", used, "mix", mix, "left_out", skipped)
+	if len(provs) == 1 {
+		return provs[0], nil
+	}
+	if c, ok := provs[0].(Combiner); ok {
+		return c.Combine(provs[1:], mix)
+	}
+	specs := make([]ProvisionerSpec, len(provs))
+	for i, p := range provs {
+		specs[i] = ProvisionerSpec{Provisioner: p}
 	}
 	return Provisioners(specs...), nil
 }
