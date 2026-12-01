@@ -2,7 +2,6 @@ package wings
 
 import (
 	"log/slog"
-	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -51,62 +50,81 @@ func TestBenchKeepsWhatEachKindMeasured(t *testing.T) {
 	}
 }
 
-// THE POINT: a kind's cost is each benchmark's cost there weighed by the queued
-// jobs it stands for, and unknown when a benchmark that counts has no price there.
-func TestBenchCostWeighsBenchmarksByTheQueue(t *testing.T) {
+// THE POINT: a kind's time per operation is each benchmark's time there weighed
+// by the queued jobs it stands for, and unknown when a benchmark that counts was
+// not measured there.
+func TestBenchPerOpWeighsBenchmarksByTheQueue(t *testing.T) {
 	recs := map[string]map[string]benchRecord{
-		"board": {"a": {USDPerOp: 1}, "b": {USDPerOp: 3}},
-		"fork":  {"a": {USDPerOp: 4}},
+		"board": {"a": {PerOp: time.Second}, "b": {PerOp: 3 * time.Second}},
+		"fork":  {"a": {PerOp: 4 * time.Second}},
 	}
 	stands := map[string][]string{"board": {"Board"}, "fork": {"Fork"}}
 
-	if got, ok := benchCost(recs, stands, map[string]int{"Board": 3, "Fork": 1}, "a"); !ok || !nearly(got, (3*1+1*4)/4.0) {
-		t.Errorf("cost on a %.3f %v, want 1.75", got, ok)
+	if got, ok := benchPerOp(recs, stands, map[string]int{"Board": 3, "Fork": 1}, "a"); !ok || got != 1750*time.Millisecond {
+		t.Errorf("per op on a %s %v, want 1.75s", got, ok)
 	}
-	if _, ok := benchCost(recs, stands, map[string]int{"Board": 3, "Fork": 1}, "b"); ok {
-		t.Error("b has no fork figure, yet was given a cost while forks are queued")
+	if _, ok := benchPerOp(recs, stands, map[string]int{"Board": 3, "Fork": 1}, "b"); ok {
+		t.Error("b has no fork figure, yet was given one while forks are queued")
 	}
-	if got, ok := benchCost(recs, stands, map[string]int{"Board": 2}, "b"); !ok || got != 3 {
-		t.Errorf("only boards queued: cost on b %.3f %v, want 3", got, ok)
+	if got, ok := benchPerOp(recs, stands, map[string]int{"Board": 2}, "b"); !ok || got != 3*time.Second {
+		t.Errorf("only boards queued: per op on b %s %v, want 3s", got, ok)
 	}
-	if got, ok := benchCost(recs, stands, nil, "a"); !ok || !nearly(got, 2.5) {
-		t.Errorf("nothing queued: cost on a %.3f %v, want every benchmark alike, 2.5", got, ok)
+	if got, ok := benchPerOp(recs, stands, nil, "a"); !ok || got != 2500*time.Millisecond {
+		t.Errorf("nothing queued: per op on a %s %v, want every benchmark alike, 2.5s", got, ok)
 	}
 }
 
 type rankRecorder struct {
 	stubProvisioner
-	cost func(string) (float64, bool)
+	r *Ranking
 }
 
-func (r *rankRecorder) Kinds() []Kind                            { return nil }
-func (r *rankRecorder) RankBy(cost func(string) (float64, bool)) { r.cost = cost }
+func (r *rankRecorder) Kinds() []Kind       { return nil }
+func (r *rankRecorder) RankBy(rank Ranking) { r.r = &rank }
 
-// THE POINT: a cluster hands a kinded provisioner the costs kept for this build
-// only; another build's results rank nothing.
+// THE POINT: a cluster hands a kinded provisioner the times kept for this build
+// only, with the preference asked for; another build's results rank nothing.
 func TestStartRanksKindsByThisBuildsBenchmarks(t *testing.T) {
 	path := useBenchStore(t)
 	id, _ := binaryID()
 	f := benchFile{
-		id:           {benchNap.Name(): {"cheap": {USDPerOp: 0.001}, "dear": {USDPerOp: 0.004}}},
-		"otherbuild": {benchNap.Name(): {"cheap": {USDPerOp: 9}}},
+		id:           {benchNap.Name(): {"quick": {PerOp: time.Second}, "slow": {PerOp: 4 * time.Second}}},
+		"otherbuild": {benchNap.Name(): {"quick": {PerOp: time.Hour}}},
 	}
 	if err := f.save(path); err != nil {
 		t.Fatal(err)
 	}
 	k := &rankRecorder{}
-	c := &Cluster{log: slog.New(slog.DiscardHandler), pending: map[string]*pendingJob{}}
+	c := &Cluster{log: slog.New(slog.DiscardHandler), pending: map[string]*pendingJob{}, cfg: Config{Prefer: PreferFastest}}
 	c.rankByBenchmarks(k)
-	if k.cost == nil {
+	if k.r == nil {
 		t.Fatal("the provisioner was given nothing to rank by")
 	}
-	cheap, ok1 := k.cost("cheap")
-	dear, ok2 := k.cost("dear")
-	if !ok1 || !ok2 || math.Abs(cheap-0.001) > 1e-12 || math.Abs(dear-0.004) > 1e-12 {
-		t.Errorf("costs cheap %v %v, dear %v %v; want this build's figures", cheap, ok1, dear, ok2)
+	if k.r.Prefer != PreferFastest {
+		t.Errorf("prefer %q, want fastest", k.r.Prefer)
 	}
-	if _, ok := k.cost("unmeasured"); ok {
-		t.Error("a kind never measured was given a cost")
+	quick, ok1 := k.r.PerOp("quick")
+	slow, ok2 := k.r.PerOp("slow")
+	if !ok1 || !ok2 || quick != time.Second || slow != 4*time.Second {
+		t.Errorf("per op quick %s %v, slow %s %v; want this build's figures", quick, ok1, slow, ok2)
+	}
+	if _, ok := k.r.PerOp("unmeasured"); ok {
+		t.Error("a kind never measured was given a figure")
+	}
+}
+
+// THE POINT: with no benchmarks kept, the provisioner still learns the
+// preference, so -prefer cheapest or the default value order applies.
+func TestStartRanksWithoutBenchmarks(t *testing.T) {
+	useBenchStore(t)
+	k := &rankRecorder{}
+	c := &Cluster{log: slog.New(slog.DiscardHandler), pending: map[string]*pendingJob{}}
+	c.rankByBenchmarks(k)
+	if k.r == nil || k.r.Prefer != PreferValue {
+		t.Fatalf("ranking %+v, want the default preference", k.r)
+	}
+	if _, ok := k.r.PerOp("any"); ok {
+		t.Error("a figure was given with nothing measured")
 	}
 }
 
@@ -115,8 +133,8 @@ type kindedCloud struct {
 	kinds []Kind
 }
 
-func (k kindedCloud) Kinds() []Kind                       { return k.kinds }
-func (k kindedCloud) RankBy(func(string) (float64, bool)) {}
+func (k kindedCloud) Kinds() []Kind  { return k.kinds }
+func (k kindedCloud) RankBy(Ranking) {}
 
 // THE POINT: every kind is measured at once, each on a machine of its own, and
 // each kind's result is kept under its name.

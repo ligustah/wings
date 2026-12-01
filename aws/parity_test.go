@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -71,7 +72,7 @@ func TestOffersArePricedFromEC2AndThePriceList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p != (cloud.Price{PerHour: 0.0682, CPUs: 8, Cores: 8, Spot: true}) {
+	if p != (cloud.Price{PerHour: 0.0682, CPUs: 8, Cores: 8, Spot: true, ValidFor: spotPriceValidity}) {
 		t.Fatalf("spot price %+v, want the latest $0.0682 and 8 vCPUs on 8 cores", p)
 	}
 
@@ -79,23 +80,26 @@ func TestOffersArePricedFromEC2AndThePriceList(t *testing.T) {
 	if p, err = onDemand.Price(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if p != (cloud.Price{PerHour: 0.4637, CPUs: 8, Cores: 8}) {
+	if p != (cloud.Price{PerHour: 0.4637, CPUs: 8, Cores: 8, ValidFor: onDemandPriceValidity}) {
 		t.Fatalf("on-demand price %+v, want $0.4637", p)
 	}
 }
 
-// THE POINT: a Spot offer whose price cannot be found says so, rather than
-// passing for free.
-func TestAMissingSpotPriceIsAnError(t *testing.T) {
-	opts := fakeAWS(t, map[string]string{
-		"DescribeInstanceTypes": m7a,
-		"DescribeSubnets": `<subnetSet><item><subnetId>subnet-1</subnetId><vpcId>vpc-1</vpcId>` +
-			`<availabilityZone>eu-north-1a</availabilityZone></item></subnetSet>`,
-		"DescribeSpotPriceHistory": `<spotPriceHistorySet></spotPriceHistorySet>`,
-	}, nil)
-	o := offersOf([]Config{{Region: "eu-north-1", Zone: "eu-north-1a", InstanceType: "m7a.2xlarge", Spot: true, ConfigOptions: opts}})[0]
-	if p, err := o.Price(t.Context()); err == nil {
-		t.Errorf("price %+v with no Spot price listed, want an error", p)
+// THE POINT: a region without the instance type, or a zone with no Spot price
+// for it, is reported as not offered, so the fleet never tries it.
+func TestAnInstanceTypeNotSoldIsNotOffered(t *testing.T) {
+	subnets := `<subnetSet><item><subnetId>subnet-1</subnetId><vpcId>vpc-1</vpcId>` +
+		`<availabilityZone>eu-north-1a</availabilityZone></item></subnetSet>`
+	for name, answers := range map[string]map[string]string{
+		"no such type": {"DescribeInstanceTypes": `<instanceTypeSet></instanceTypeSet>`, "DescribeSubnets": subnets},
+		"no spot price": {"DescribeInstanceTypes": m7a, "DescribeSubnets": subnets,
+			"DescribeSpotPriceHistory": `<spotPriceHistorySet></spotPriceHistorySet>`},
+	} {
+		opts := fakeAWS(t, answers, nil)
+		o := offersOf([]Config{{Region: "eu-north-1", Zone: "eu-north-1a", InstanceType: "m7a.2xlarge", Spot: true, ConfigOptions: opts}})[0]
+		if _, err := o.Price(t.Context()); !errors.Is(err, cloud.ErrNotOffered) {
+			t.Errorf("%s: %v, want not offered", name, err)
+		}
 	}
 }
 

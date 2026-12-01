@@ -155,6 +155,11 @@ type Config struct {
 	// c4a. It takes precedence over CPUsPerJob.
 	CoresPerJob float64
 
+	// Prefer is which machine kind a [Kinded] provisioner launches first, given
+	// the benchmarks -bench kept for this build: the best value (the default),
+	// the fastest, or the cheapest per job-hour.
+	Prefer Preference
+
 	// Dir is where the coordinator keeps its durable data. Empty uses
 	// ./wings-data in the working directory, kept across restarts so a run
 	// resumes; set it to put that state somewhere else.

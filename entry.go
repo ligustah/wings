@@ -93,6 +93,7 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		workflow         = flag.String("workflow", "", "which defined workflow to run; unneeded when the program defines only one")
 		input            = flag.String("input", "", "the workflow's input as JSON, or @file to read it from a file; leave off to resume a run already in -dir")
 		bench            = flag.String("bench", "", "run the benchmarks matching this regexp, defined with flow.DefineBenchmark, on one machine of each kind the target makes, keep the results for this build, and exit; a later run of the same build prefers the kind they found cheapest")
+		prefer           = flag.String("prefer", "", "which machine kind to launch first, by the benchmarks -bench kept for this build: value (least cost per operation at today's prices, the default), fastest, or cheapest (per job-hour, benchmarks aside)")
 		benchTime        = flag.Duration("benchtime", 30*time.Second, "with -bench, how long each benchmark loops in every slot")
 
 		// Autoscaling, off unless -max-workers is set.
@@ -168,6 +169,7 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		Concurrency:       *concurrency,
 		CPUsPerJob:        *cpusPerJob,
 		CoresPerJob:       *coresPerJob,
+		Prefer:            Preference(*prefer),
 		Dir:               *dir,
 		LocalSharedBroker: *localShared,
 		UI:                listenAddr(*ui),

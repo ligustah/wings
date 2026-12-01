@@ -53,6 +53,9 @@ type Price struct {
 	// CPUs counts hardware threads (vCPUs); Cores counts physical cores.
 	CPUs, Cores int
 	Spot        bool
+	// ValidFor is how long the price holds before it is read again; zero
+	// means an hour.
+	ValidFor time.Duration
 }
 
 // Access is the SSH login a machine must accept: User, with the public key in

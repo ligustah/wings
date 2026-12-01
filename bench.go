@@ -30,9 +30,34 @@ type Kinded interface {
 	// Kinds returns a provisioner for each kind of machine, under its name.
 	Kinds() []Kind
 
-	// RankBy has Provision prefer the kinds cost puts lowest. cost reports false
-	// for a kind it has no figure for; the provisioner then keeps its own order.
-	RankBy(cost func(kind string) (usdPerOp float64, ok bool))
+	// RankBy has Provision order its kinds as r says.
+	RankBy(r Ranking)
+}
+
+// Ranking is how a [Kinded] provisioner orders its kinds.
+type Ranking struct {
+	Prefer Preference
+	// PerOp is how long one operation of the work queued takes on one slot of
+	// kind, as benchmarks of this build measured it; false for a kind without a
+	// figure, and then the provisioner keeps its price order.
+	PerOp func(kind string) (time.Duration, bool)
+}
+
+// Preference is what a [Ranking] puts first.
+type Preference string
+
+const (
+	// PreferValue puts first the kind whose PerOp costs least at its price now.
+	// The default.
+	PreferValue Preference = "value"
+	// PreferFastest puts first the kind with the shortest PerOp.
+	PreferFastest Preference = "fastest"
+	// PreferCheapest puts first the kind cheapest per job-hour, benchmarks aside.
+	PreferCheapest Preference = "cheapest"
+)
+
+func (p Preference) valid() bool {
+	return p == "" || p == PreferValue || p == PreferFastest || p == PreferCheapest
 }
 
 // Kind is one kind of machine a [Kinded] provisioner makes.
@@ -279,9 +304,11 @@ func (c *Cluster) benchWorker(ctx context.Context) (slots int, price float64, er
 	}
 }
 
-// rankByBenchmarks has a Kinded provisioner prefer the kind the kept results for
-// this build price lowest for the work now queued.
+// rankByBenchmarks has a Kinded provisioner order its kinds as Config.Prefer
+// says, by the results kept for this build for the work now queued.
 func (c *Cluster) rankByBenchmarks(k Kinded) {
+	r := Ranking{Prefer: cmp.Or(c.cfg.Prefer, PreferValue), PerOp: func(string) (time.Duration, bool) { return 0, false }}
+	defer func() { k.RankBy(r) }()
 	id, err := binaryID()
 	if err != nil {
 		return
@@ -301,17 +328,17 @@ func (c *Cluster) rankByBenchmarks(k Kinded) {
 			stands[b.Name] = b.Stands
 		}
 	}
-	c.log.Info("wings: ranking machines by benchmark", "benchmarks", len(stands), "build", id)
-	k.RankBy(func(kind string) (float64, bool) {
-		return benchCost(recs, stands, c.queuedFuncs(), kind)
-	})
+	c.log.Info("wings: ranking machines by benchmark", "benchmarks", len(stands), "build", id, "prefer", r.Prefer)
+	r.PerOp = func(kind string) (time.Duration, bool) {
+		return benchPerOp(recs, stands, c.queuedFuncs(), kind)
+	}
 }
 
-// benchCost is what the work queued would cost per operation on kind: each
-// benchmark's cost there weighed by how many queued jobs it stands for, every
-// benchmark alike when it stands for none. False when a benchmark that counts
-// has no price for kind.
-func benchCost(recs map[string]map[string]benchRecord, stands map[string][]string, queued map[string]int, kind string) (float64, bool) {
+// benchPerOp is how long an operation of the work queued takes on one slot of
+// kind: each benchmark's time there weighed by how many queued jobs it stands
+// for, every benchmark alike when it stands for none. False when a benchmark
+// that counts was not measured on kind.
+func benchPerOp(recs map[string]map[string]benchRecord, stands map[string][]string, queued map[string]int, kind string) (time.Duration, bool) {
 	weights := map[string]float64{}
 	var total float64
 	for name, fns := range stands {
@@ -329,18 +356,18 @@ func benchCost(recs map[string]map[string]benchRecord, stands map[string][]strin
 	if total == 0 {
 		return 0, false
 	}
-	var cost float64
+	var perOp float64
 	for name, w := range weights {
 		if w == 0 {
 			continue
 		}
 		r, ok := recs[name][kind]
-		if !ok || r.USDPerOp <= 0 {
+		if !ok || r.PerOp <= 0 {
 			return 0, false
 		}
-		cost += w * r.USDPerOp
+		perOp += w * float64(r.PerOp)
 	}
-	return cost / total, true
+	return time.Duration(perOp / total), true
 }
 
 // queuedFuncs counts the jobs waiting for a slot, by function.

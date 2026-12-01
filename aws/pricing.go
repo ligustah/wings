@@ -13,6 +13,7 @@ import (
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/pricing"
 	pricingtypes "github.com/aws/aws-sdk-go-v2/service/pricing/types"
+	"github.com/aws/smithy-go"
 	"github.com/ligustah/wings/cloud"
 )
 
@@ -26,11 +27,13 @@ func (o *offer) Price(ctx context.Context) (cloud.Price, error) {
 	types, err := a.ec2.DescribeInstanceTypes(ctx, &ec2.DescribeInstanceTypesInput{
 		InstanceTypes: []ec2types.InstanceType{ec2types.InstanceType(o.cfg.InstanceType)},
 	})
+	var api smithy.APIError
+	if errors.As(err, &api) && api.ErrorCode() == "InvalidInstanceType" ||
+		err == nil && (len(types.InstanceTypes) == 0 || types.InstanceTypes[0].VCpuInfo == nil) {
+		return cloud.Price{}, fmt.Errorf("instance type %s in %s: %w", o.cfg.InstanceType, o.cfg.Region, cloud.ErrNotOffered)
+	}
 	if err != nil {
 		return cloud.Price{}, fmt.Errorf("instance type %s: %w", o.cfg.InstanceType, err)
-	}
-	if len(types.InstanceTypes) == 0 || types.InstanceTypes[0].VCpuInfo == nil {
-		return cloud.Price{}, fmt.Errorf("instance type %s is not offered in %s", o.cfg.InstanceType, o.cfg.Region)
 	}
 	v := types.InstanceTypes[0].VCpuInfo
 	p := cloud.Price{CPUs: int(awssdk.ToInt32(v.DefaultVCpus)), Cores: int(awssdk.ToInt32(v.DefaultCores)), Spot: o.cfg.Spot}
@@ -44,11 +47,19 @@ func (o *offer) Price(ctx context.Context) (cloud.Price, error) {
 			return cloud.Price{}, err
 		}
 		p.PerHour, err = o.spotPrice(ctx, zone)
+		p.ValidFor = spotPriceValidity
 	} else {
 		p.PerHour, err = o.onDemandPrice(ctx)
+		p.ValidFor = onDemandPriceValidity
 	}
 	return p, err
 }
+
+// Spot prices drift through the day; list prices change rarely.
+const (
+	spotPriceValidity     = time.Hour
+	onDemandPriceValidity = 24 * time.Hour
+)
 
 func (o *offer) spotPrice(ctx context.Context, zone string) (float64, error) {
 	out, err := o.api.ec2.DescribeSpotPriceHistory(ctx, &ec2.DescribeSpotPriceHistoryInput{
@@ -71,7 +82,7 @@ func latestSpotPrice(history []ec2types.SpotPrice) (float64, error) {
 		}
 	}
 	if latest == nil {
-		return 0, errors.New("no spot price listed")
+		return 0, fmt.Errorf("no spot price listed: %w", cloud.ErrNotOffered)
 	}
 	return strconv.ParseFloat(awssdk.ToString(latest.SpotPrice), 64)
 }

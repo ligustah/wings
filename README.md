@@ -339,9 +339,16 @@ defer c.Stop(ctx)   // deletes provisioned machines — they bill until it runs
 
 wings ships two providers. They work alike: a comma-separated list of machine
 types and zones falls back across them, tried cheapest per job first once their
-prices are known; a zone out of capacity is passed over for a while; Spot is the
-default, and a worker hears its cloud's notice and hands its jobs over before the
-machine goes.
+prices are known; a zone that does not sell a type is dropped, and one out of
+capacity is passed over for a while; Spot is the default, and a worker hears its
+cloud's notice and hands its jobs over before the machine goes. Prices are read
+again as they run out (Spot on AWS hourly, the rest daily), so new machines go
+to whatever is cheapest now.
+
+`-bench` measures each machine type on your own workload and keeps the result
+for that build; it never runs unasked. Later runs of the build then pick by
+`-prefer`: `value` (the default, least measured time per operation at today's
+price), `fastest`, or `cheapest` (per job-hour, measurements aside).
 
 ```sh
 ./myapp -target remote -provider gcp -gcp.project my-proj \

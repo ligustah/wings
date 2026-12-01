@@ -152,7 +152,10 @@ func (o *offer) Price(ctx context.Context) (cloud.Price, error) {
 	if err != nil {
 		return cloud.Price{}, err
 	}
-	return cloud.Price{PerHour: perHour, CPUs: int(cpus), Cores: coresOf(o.cfg.MachineType, int(cpus)), Spot: o.cfg.Preemptible}, nil
+	return cloud.Price{
+		PerHour: perHour, CPUs: int(cpus), Cores: coresOf(o.cfg.MachineType, int(cpus)),
+		Spot: o.cfg.Preemptible, ValidFor: priceValidity,
+	}, nil
 }
 
 func (o *offer) PreemptionCheck() string {

@@ -122,8 +122,12 @@ func (m *machine) Alive(ctx context.Context) (bool, error) { return m.inst.Alive
 // Platform implements [wings.Platformed].
 func (m *machine) Platform() string { return m.e.o.Platform() }
 
-// HourlyPrice implements [wings.Priced].
-func (m *machine) HourlyPrice() float64 { return m.e.price().PerHour }
+// HourlyPrice implements [wings.Priced]: the price now, read again once it has
+// run out.
+func (m *machine) HourlyPrice() float64 {
+	m.e.refreshPrice(context.Background())
+	return m.e.price().PerHour
+}
 
 // Close deletes the machine. Idempotent, because both a failed bring-up and a
 // normal Stop reach it.

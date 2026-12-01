@@ -9,6 +9,7 @@ import (
 
 	compute "cloud.google.com/go/compute/apiv1"
 	"cloud.google.com/go/compute/apiv1/computepb"
+	"github.com/ligustah/wings/cloud"
 	"google.golang.org/api/cloudbilling/v1"
 	"google.golang.org/api/option"
 )
@@ -19,27 +20,37 @@ const computeEngineService = "services/6F81-5844-456A"
 // rates is what a machine family's vCPU and GiB of memory cost per hour.
 type rates struct{ core, ram float64 }
 
-// catalog is the Compute Engine price list, read once per process: it lists
-// thousands of SKUs and changes at most monthly.
+// priceValidity is how long a price read from the catalog holds: it lists
+// thousands of SKUs, and Spot and on-demand prices change at most monthly.
+const priceValidity = 24 * time.Hour
+
+// catalog is the Compute Engine price list, shared by every offer and read
+// again once it is priceValidity old.
 var catalog struct {
-	once sync.Once
+	mu   sync.Mutex
+	at   time.Time
 	skus []*cloudbilling.Sku
-	err  error
 }
 
 func computeSkus(ctx context.Context, opts []option.ClientOption) ([]*cloudbilling.Sku, error) {
-	catalog.once.Do(func() {
-		svc, err := cloudbilling.NewService(ctx, opts...)
-		if err != nil {
-			catalog.err = err
-			return
-		}
-		catalog.err = svc.Services.Skus.List(computeEngineService).Pages(ctx, func(page *cloudbilling.ListSkusResponse) error {
-			catalog.skus = append(catalog.skus, page.Skus...)
-			return nil
-		})
-	})
-	return catalog.skus, catalog.err
+	catalog.mu.Lock()
+	defer catalog.mu.Unlock()
+	if catalog.skus != nil && time.Since(catalog.at) < priceValidity {
+		return catalog.skus, nil
+	}
+	svc, err := cloudbilling.NewService(ctx, opts...)
+	if err != nil {
+		return nil, err
+	}
+	var skus []*cloudbilling.Sku
+	if err := svc.Services.Skus.List(computeEngineService).Pages(ctx, func(page *cloudbilling.ListSkusResponse) error {
+		skus = append(skus, page.Skus...)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	catalog.skus, catalog.at = skus, time.Now()
+	return skus, nil
 }
 
 // familyRates finds the on-demand or Spot rates of a machine family ("E2",
@@ -111,6 +122,9 @@ func hourlyPrice(ctx context.Context, cfg Config) (perHour float64, cpus int32, 
 	}
 	defer types.Close()
 	mt, err := types.Get(ctx, &computepb.GetMachineTypeRequest{Project: cfg.Project, Zone: cfg.Zone, MachineType: cfg.MachineType})
+	if isNotFound(err) {
+		return 0, 0, fmt.Errorf("machine type %s: %w", cfg.MachineType, cloud.ErrNotOffered)
+	}
 	if err != nil {
 		return 0, 0, fmt.Errorf("machine type %s: %w", cfg.MachineType, err)
 	}

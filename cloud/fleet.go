@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,9 +50,20 @@ type shared struct {
 	all  []*entry
 
 	slots       atomic.Pointer[func(cpus, cores int) int]
-	cost        atomic.Pointer[func(kind string) (float64, bool)]
+	rank        atomic.Pointer[wings.Ranking]
 	priceLogged sync.Once
 }
+
+// ErrNotOffered is what [Offer.Price] returns, wrapped or not, when its zone
+// does not sell its machine type. The offer is then never tried.
+var ErrNotOffered = errors.New("not offered here")
+
+// Refresh periods for a price that does not say how long it holds, and for
+// one whose lookup failed.
+var (
+	defaultPriceValidity = time.Hour
+	failedPriceRetry     = 10 * time.Minute
+)
 
 // priceWait bounds how long a provision waits on price lookups still out, after
 // which it takes the offers in the order given.
@@ -59,16 +72,21 @@ var priceWait = 30 * time.Second
 // SizeJobs implements [wings.JobSized], and starts looking up prices.
 func (f *Fleet) SizeJobs(slots func(cpus, cores int) int) {
 	f.s.slots.Store(&slots)
-	f.lookUpPrices(context.Background())
+	f.refreshPrices(context.Background())
 	f.s.logPrices()
 }
 
-// Kinds implements [wings.Kinded]: one kind per machine type, tried across its
-// zones.
+// Kinds implements [wings.Kinded]: one kind per machine type its zones sell,
+// tried across them. It waits up to priceWait to learn which do.
 func (f *Fleet) Kinds() []wings.Kind {
+	f.refreshPrices(context.Background())
+	f.awaitPrices(context.Background())
 	var out []wings.Kind
 	byType := map[string]*Fleet{}
 	for _, e := range f.entries {
+		if e.notOffered.Load() {
+			continue
+		}
 		t := e.o.Type()
 		k := byType[t]
 		if k == nil {
@@ -82,7 +100,7 @@ func (f *Fleet) Kinds() []wings.Kind {
 }
 
 // RankBy implements [wings.Kinded].
-func (f *Fleet) RankBy(cost func(kind string) (float64, bool)) { f.s.cost.Store(&cost) }
+func (f *Fleet) RankBy(r wings.Ranking) { f.s.rank.Store(&r) }
 
 // String names its offers, e.g. "europe-west1-b/n4-highcpu-8".
 func (f *Fleet) String() string {
@@ -93,18 +111,33 @@ func (f *Fleet) String() string {
 }
 
 func (f *Fleet) Provision(ctx context.Context, leases []string) ([]wings.Machine, error) {
-	f.lookUpPrices(ctx)
+	f.refreshPrices(ctx)
 	f.awaitPrices(ctx)
-	return f.chain().Provision(ctx, leases)
-}
-
-func (f *Fleet) Reattach(ctx context.Context, leases []string) ([]wings.Machine, error) {
-	f.lookUpPrices(ctx)
-	return f.chain().Reattach(ctx, leases)
-}
-
-func (f *Fleet) chain() wings.Reattacher {
 	order := f.order()
+	if len(order) == 0 {
+		return nil, fmt.Errorf("wings: no zone listed sells %s", f.typesListed())
+	}
+	return chain(order).Provision(ctx, leases)
+}
+
+// Reattach asks every offer, sold or not: a machine made before its type
+// stopped being offered still runs.
+func (f *Fleet) Reattach(ctx context.Context, leases []string) ([]wings.Machine, error) {
+	f.refreshPrices(ctx)
+	return chain(f.entries).Reattach(ctx, leases)
+}
+
+func (f *Fleet) typesListed() string {
+	var types []string
+	for _, e := range f.entries {
+		if !slices.Contains(types, e.o.Type()) {
+			types = append(types, e.o.Type())
+		}
+	}
+	return strings.Join(types, ", ")
+}
+
+func chain(order []*entry) wings.Reattacher {
 	specs := make([]wings.ProvisionerSpec, len(order))
 	for i, e := range order {
 		specs[i] = wings.ProvisionerSpec{Provisioner: e}
@@ -112,32 +145,41 @@ func (f *Fleet) chain() wings.Reattacher {
 	return wings.Provisioners(specs...).(wings.Reattacher)
 }
 
-// order is the offers as they are to be tried.
+// order is the offers sold, as they are to be tried: in the order given until
+// every price is known, then cheapest per job, then as the ranking prefers once
+// benchmarks cover every type.
 func (f *Fleet) order() []*entry {
 	slots := f.s.slotsFunc()
-	order := slices.Clone(f.entries)
-	if !slices.ContainsFunc(order, func(e *entry) bool { return e.perJob(slots) == 0 }) {
+	order := slices.DeleteFunc(slices.Clone(f.entries), func(e *entry) bool { return e.notOffered.Load() })
+	priced := !slices.ContainsFunc(order, func(e *entry) bool { return e.perJob(slots) == 0 })
+	if priced {
 		slices.SortStableFunc(order, func(a, b *entry) int { return cmp.Compare(a.perJob(slots), b.perJob(slots)) })
 	}
-	if cost := f.s.cost.Load(); cost != nil {
-		measured := map[string]float64{}
-		for _, e := range order {
-			v, ok := (*cost)(e.o.Type())
-			if !ok {
-				return order
-			}
-			measured[e.o.Type()] = v
-		}
-		slices.SortStableFunc(order, func(a, b *entry) int {
-			return cmp.Compare(measured[a.o.Type()], measured[b.o.Type()])
-		})
+	r := f.s.rank.Load()
+	if r == nil || r.PerOp == nil || r.Prefer == wings.PreferCheapest || r.Prefer != wings.PreferFastest && !priced {
+		return order
 	}
+	perOp := map[string]time.Duration{}
+	for _, e := range order {
+		v, ok := r.PerOp(e.o.Type())
+		if !ok {
+			return order
+		}
+		perOp[e.o.Type()] = v
+	}
+	key := func(e *entry) float64 {
+		if r.Prefer == wings.PreferFastest {
+			return float64(perOp[e.o.Type()])
+		}
+		return e.perJob(slots) * perOp[e.o.Type()].Hours()
+	}
+	slices.SortStableFunc(order, func(a, b *entry) int { return cmp.Compare(key(a), key(b)) })
 	return order
 }
 
-func (f *Fleet) lookUpPrices(ctx context.Context) {
+func (f *Fleet) refreshPrices(ctx context.Context) {
 	for _, e := range f.entries {
-		e.lookUpPrice(ctx)
+		e.refreshPrice(ctx)
 	}
 }
 
@@ -198,9 +240,14 @@ type entry struct {
 	o Offer
 	s *shared
 
-	priceOnce sync.Once
-	quote     atomic.Pointer[Price]
-	priced    atomic.Bool
+	quote      atomic.Pointer[Price]
+	priced     atomic.Bool // a lookup has finished
+	notOffered atomic.Bool
+
+	priceMu  sync.Mutex
+	looking  bool
+	checked  time.Time
+	validFor time.Duration
 
 	mu           sync.Mutex
 	refusal      error
@@ -211,24 +258,47 @@ var _ wings.Reattacher = (*entry)(nil)
 
 func (e *entry) String() string { return e.o.Zone() + "/" + e.o.Type() }
 
-// lookUpPrice starts reading the offer's price, once and in the background, so
-// a create does not wait on it. Failure is logged and leaves the price unknown.
-func (e *entry) lookUpPrice(ctx context.Context) {
-	e.priceOnce.Do(func() {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-			defer cancel()
-			p, err := e.o.Price(ctx)
-			if err != nil {
-				e.s.opts.Logger.Info("wings: machines will be placed without their price",
-					"type", e.o.Type(), "zone", e.o.Zone(), "err", err)
-			} else {
-				e.quote.Store(&p)
+// refreshPrice starts reading the offer's price in the background, so a create
+// does not wait on it, when it has not been read yet or has run out. A failed
+// read keeps the last price, and is tried again a while later.
+func (e *entry) refreshPrice(ctx context.Context) {
+	e.priceMu.Lock()
+	due := !e.looking && !e.notOffered.Load() && (e.checked.IsZero() || time.Since(e.checked) >= e.validFor)
+	e.looking = e.looking || due
+	e.priceMu.Unlock()
+	if !due {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		p, err := e.o.Price(ctx)
+		valid := cmp.Or(p.ValidFor, defaultPriceValidity)
+		old := e.quote.Load()
+		log := e.s.opts.Logger.With("type", e.o.Type(), "zone", e.o.Zone())
+		switch {
+		case errors.Is(err, ErrNotOffered):
+			e.notOffered.Store(true)
+			log.Info("wings: machine type not offered here; not tried", "err", err)
+		case err != nil && old == nil:
+			valid = failedPriceRetry
+			log.Info("wings: machines will be placed without their price", "err", err)
+		case err != nil:
+			valid = failedPriceRetry
+			log.Info("wings: could not refresh a machine price; keeping the last", "usd_per_hour", old.PerHour, "err", err)
+		default:
+			e.quote.Store(&p)
+			if old != nil && math.Abs(p.PerHour-old.PerHour) > old.PerHour/100 {
+				log.Info("wings: machine price changed", "usd_per_hour", fmt.Sprintf("%.4f", p.PerHour),
+					"was", fmt.Sprintf("%.4f", old.PerHour))
 			}
-			e.priced.Store(true)
-			e.s.logPrices()
-		}()
-	})
+		}
+		e.priceMu.Lock()
+		e.looking, e.checked, e.validFor = false, time.Now(), valid
+		e.priceMu.Unlock()
+		e.priced.Store(true)
+		e.s.logPrices()
+	}()
 }
 
 func (e *entry) price() Price {

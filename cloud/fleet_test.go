@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -106,16 +107,32 @@ func fleet(t *testing.T, log *slog.Logger, offers ...*fakeOffer) *Fleet {
 	return f
 }
 
+// settle has every ungated offer's price read, or read again once expire has
+// run it out, and waits for the reads.
 func settle(f *Fleet) {
 	for _, e := range f.entries {
 		if e.o.(*fakeOffer).priceGate == nil {
-			e.lookUpPrice(context.Background())
+			e.refreshPrice(context.Background())
 		}
 	}
 	for _, e := range f.entries {
-		for e.o.(*fakeOffer).priceGate == nil && !e.priced.Load() {
+		for e.o.(*fakeOffer).priceGate == nil && (!e.priced.Load() || e.lookingNow()) {
 			time.Sleep(time.Millisecond)
 		}
+	}
+}
+
+func (e *entry) lookingNow() bool {
+	e.priceMu.Lock()
+	defer e.priceMu.Unlock()
+	return e.looking
+}
+
+func expire(f *Fleet) {
+	for _, e := range f.entries {
+		e.priceMu.Lock()
+		e.checked = time.Now().Add(-48 * time.Hour)
+		e.priceMu.Unlock()
 	}
 }
 
@@ -238,13 +255,15 @@ func TestTheFirstProvisionWaitsForPrices(t *testing.T) {
 }
 
 // THE POINT: -bench sees one kind per machine type, its zones together, and once
-// benchmarks price every type a run tries the cheapest by them first, whatever
-// the vCPU prices say; a type they do not cover leaves the price order alone.
+// benchmarks cover every type a run tries first the one -prefer asks for: least
+// measured time at today's price, the fastest, or the cheapest per job whatever
+// was measured. A type they do not cover leaves the price order alone.
 func TestMachineTypesAreKindsRankedByBenchmarks(t *testing.T) {
 	inZone := func(o *fakeOffer, z string) *fakeOffer { o.zone = z; return o }
+	c3d := inZone(priced("c3d-highcpu-8", 0.0969, 8), "b")
 	f := fleet(t, quiet,
 		inZone(priced("c2d-highcpu-8", 0.0483, 8), "b"),
-		inZone(priced("c3d-highcpu-8", 0.0969, 8), "b"),
+		c3d,
 		inZone(priced("c2d-highcpu-8", 0.0483, 8), "c"))
 	settle(f)
 	kinds := f.Kinds()
@@ -253,14 +272,90 @@ func TestMachineTypesAreKindsRankedByBenchmarks(t *testing.T) {
 		t.Fatalf("kinds %+v, want c2d (two zones) then c3d", kinds)
 	}
 
-	measured := map[string]float64{"c2d-highcpu-8": 0.004, "c3d-highcpu-8": 0.003}
-	f.RankBy(func(kind string) (float64, bool) { v, ok := measured[kind]; return v, ok })
-	if got := names(f.order()); got != "c3d-highcpu-8 c2d-highcpu-8 c2d-highcpu-8" {
-		t.Errorf("order %s, want the type benchmarks found cheaper first", got)
+	measured := map[string]time.Duration{"c2d-highcpu-8": 4 * time.Second, "c3d-highcpu-8": 1500 * time.Millisecond}
+	perOp := func(kind string) (time.Duration, bool) { v, ok := measured[kind]; return v, ok }
+	const c3dFirst, c2dFirst = "c3d-highcpu-8 c2d-highcpu-8 c2d-highcpu-8", "c2d-highcpu-8 c2d-highcpu-8 c3d-highcpu-8"
+	for _, tc := range []struct {
+		prefer wings.Preference
+		want   string
+	}{
+		{wings.PreferValue, c3dFirst}, // 0.0969×1.5 < 0.0483×4
+		{wings.PreferFastest, c3dFirst},
+		{wings.PreferCheapest, c2dFirst},
+	} {
+		f.RankBy(wings.Ranking{Prefer: tc.prefer, PerOp: perOp})
+		if got := names(f.order()); got != tc.want {
+			t.Errorf("prefer %s: order %s, want %s", tc.prefer, got, tc.want)
+		}
 	}
+
+	f.RankBy(wings.Ranking{Prefer: wings.PreferValue, PerOp: perOp})
+	c3d.price.PerHour = 0.2 // 0.2×1.5 > 0.0483×4
+	expire(f)
+	settle(f)
+	if got := names(f.order()); got != c2dFirst {
+		t.Errorf("after c3d's price rose, order %s; want c2d first", got)
+	}
+
 	delete(measured, "c2d-highcpu-8")
-	if got := names(f.order()); got != "c2d-highcpu-8 c2d-highcpu-8 c3d-highcpu-8" {
+	if got := names(f.order()); got != c2dFirst {
 		t.Errorf("with c2d unmeasured, order %s; want the price order", got)
+	}
+}
+
+// THE POINT: a price is read again once it has run out, so new machines go to
+// what is cheapest now; a failed read keeps the last price rather than
+// forgetting it.
+func TestPricesAreReadAgainWhenTheyRunOut(t *testing.T) {
+	a, b := priced("a", 0.10, 4), priced("b", 0.12, 4)
+	a.price.ValidFor = time.Hour
+	f := fleet(t, quiet, a, b)
+	settle(f)
+	if got := names(f.order()); got != "a b" {
+		t.Fatalf("order %s, want a first", got)
+	}
+
+	a.price.PerHour = 0.20
+	settle(f)
+	if got := names(f.order()); got != "a b" {
+		t.Errorf("order %s before a's price ran out; want the price it was read at", got)
+	}
+
+	expire(f)
+	settle(f)
+	if got := names(f.order()); got != "b a" {
+		t.Errorf("order %s after a's price ran out and rose; want b first", got)
+	}
+
+	b.priceErr = errors.New("pricing API down")
+	expire(f)
+	settle(f)
+	if got := f.entries[1].price().PerHour; got != 0.12 {
+		t.Errorf("b's price after a failed read %v, want the last, 0.12", got)
+	}
+}
+
+// THE POINT: an offer whose zone does not sell its type is never tried and is no
+// kind to benchmark, and a fleet with nothing sold says so rather than trying.
+func TestAnOfferNotSoldIsDropped(t *testing.T) {
+	gone := priced("gone", 0.01, 4)
+	gone.priceErr = fmt.Errorf("machine type gone: %w", ErrNotOffered)
+	f := fleet(t, quiet, gone, priced("kept", 0.10, 4))
+	settle(f)
+	if got := names(f.order()); got != "kept" {
+		t.Errorf("order %s, want only kept", got)
+	}
+	if kinds := f.Kinds(); len(kinds) != 1 || kinds[0].Name != "kept" {
+		t.Errorf("kinds %+v, want only kept", kinds)
+	}
+
+	only := fleet(t, quiet, gone)
+	settle(only)
+	if _, err := only.Provision(context.Background(), []string{"l1"}); err == nil || !strings.Contains(err.Error(), "gone") {
+		t.Errorf("provision with nothing sold: %v, want an error naming the type", err)
+	}
+	if gone.creates.Load() != 0 {
+		t.Error("an offer not sold was asked to create a machine")
 	}
 }
 

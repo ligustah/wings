@@ -1,6 +1,9 @@
 package wings
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // configStateStream holds the settings the cluster last ran with, under one key.
 const configStateStream = statePrefix + "config"
@@ -25,6 +28,7 @@ type settings struct {
 	Compression       Compression   `json:"compression,omitempty"`
 	CommitInterval    time.Duration `json:"commitInterval,omitempty"`
 	PreemptAfter      time.Duration `json:"preemptAfter,omitempty"`
+	Prefer            Preference    `json:"prefer,omitempty"`
 }
 
 func (s settings) stateKey() string { return s.Key }
@@ -40,6 +44,7 @@ func settingsOf(cfg Config) settings {
 		RetainHistory: cfg.RetainHistory, RetainChannelData: cfg.RetainChannelData,
 		JobTimeout: cfg.JobTimeout, ReconnectTimeout: cfg.ReconnectTimeout, MaxAttempts: cfg.MaxAttempts,
 		Compression: cfg.Compression, CommitInterval: cfg.CommitInterval, PreemptAfter: cfg.PreemptAfter,
+		Prefer: cfg.Prefer,
 	}
 }
 
@@ -66,6 +71,7 @@ func (cfg *Config) inherit(s settings, given map[string]bool) {
 	take(&cfg.Compression, s.Compression, given["compression"])
 	take(&cfg.CommitInterval, s.CommitInterval, given["commit-interval"])
 	take(&cfg.PreemptAfter, s.PreemptAfter, given["preempt-after"])
+	take(&cfg.Prefer, s.Prefer, given["prefer"])
 }
 
 func take[T comparable](field *T, recorded T, given bool) {
@@ -80,6 +86,9 @@ func take[T comparable](field *T, recorded T, given bool) {
 func settle(cfg Config) (Config, bool, error) {
 	if err := cfg.Scaling.validate(); err != nil {
 		return cfg, false, err
+	}
+	if !cfg.Prefer.valid() {
+		return cfg, false, fmt.Errorf("wings: prefer %q: want value, fastest or cheapest", cfg.Prefer)
 	}
 	// A fixed worker count is a policy of that many kept at that many, so a lost
 	// machine is replaced rather than left short until Stop.
