@@ -52,6 +52,14 @@ func TestACommitTurnedAwayForNowIsSentAgain(t *testing.T) {
 	if err := commitTx(ctx, tx); err == nil || tx.calls != 1 {
 		t.Fatalf("got %v after %d commits; want one once the caller has given up", err, tx.calls)
 	}
+
+	// Decided, even when what cut its completion short looks like a refusal for
+	// now: sending it again could only be refused, and read as not committed.
+	decidedBehind := fmt.Errorf("%w: %w", dswire.ErrCommitDecided, behind)
+	tx = &scriptedTx{answers: []error{decidedBehind, refused}}
+	if err := commitTx(t.Context(), tx); !decided(err) || tx.calls != 1 {
+		t.Fatalf("got %v after %d commits; want the decided commit reported after one", err, tx.calls)
+	}
 }
 
 // THE POINT: a write is sent again only while a broker turns it away

@@ -209,7 +209,7 @@ const (
 func commitTx(ctx context.Context, tx dsclient.Tx) error {
 	var err error
 	for try := 0; try < txCommitTries; try++ {
-		if err = tx.Commit(ctx); err == nil || !refusedForNow(err) {
+		if err = tx.Commit(ctx); err == nil || decided(err) || !refusedForNow(err) {
 			return err
 		}
 		select {
