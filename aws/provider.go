@@ -3,6 +3,9 @@ package aws
 import (
 	"errors"
 	"flag"
+	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/ligustah/wings"
 )
@@ -41,6 +44,11 @@ func (p *provider) Flags(fs *flag.FlagSet) {
 func (p *provider) New() (wings.Provisioner, error) {
 	if p.region == "" {
 		return nil, errors.New("-aws.region is required")
+	}
+	cfg := Config{InstanceType: p.instanceType}.withDefaults()
+	if embedded := wings.EmbeddedWorkers(); len(embedded) > 0 && !slices.Contains(embedded, platformOf(cfg.InstanceType)) {
+		return nil, fmt.Errorf("%s needs a %s worker and this binary carries %s; rebuild with wings build -worker naming it",
+			cfg.InstanceType, platformOf(cfg.InstanceType), strings.Join(embedded, ", "))
 	}
 	return New(Config{
 		Region:       p.region,

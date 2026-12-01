@@ -33,11 +33,16 @@ type Config struct {
 
 	// MachineType defaults to "e2-standard-4".
 	MachineType string
-	// SourceImage defaults to the latest Debian 12. Any image works as long as
-	// it runs a static linux/amd64 binary and has sshd.
+	// SourceImage defaults to the latest Debian 12 for the machine type's CPU.
+	// Any image works as long as it runs a static Linux binary for that CPU and
+	// has sshd.
 	SourceImage string
 	// DiskSizeGB defaults to 50.
 	DiskSizeGB int64
+	// DiskType is the boot disk's type, such as "pd-balanced". It defaults to
+	// one the machine type takes: Hyperdisk Balanced on the fourth generation
+	// (n4, c4, c4a), which takes nothing else.
+	DiskType string
 	// Network defaults to "global/networks/default".
 	Network string
 	// Preemptible requests Spot instances — much cheaper, reclaimable mid-job.
@@ -88,12 +93,17 @@ func (p *gcpProvisioner) SizeJobs(slots func(cpus int) int) {
 
 var _ wings.JobSized = (*gcpProvisioner)(nil)
 
+const defaultMachineType = "e2-standard-4"
+
 func (c Config) withDefaults() Config {
 	if c.MachineType == "" {
-		c.MachineType = "e2-standard-4"
+		c.MachineType = defaultMachineType
 	}
 	if c.SourceImage == "" {
-		c.SourceImage = "projects/debian-cloud/global/images/family/debian-12"
+		c.SourceImage = defaultImage(c.MachineType)
+	}
+	if c.DiskType == "" {
+		c.DiskType = defaultDiskType(c.MachineType)
 	}
 	if c.DiskSizeGB == 0 {
 		c.DiskSizeGB = 50
@@ -424,6 +434,9 @@ func (p *gcpProvisioner) createOne(ctx context.Context, client *compute.Instance
 			// stopped instance still bills for its disk.
 			InstanceTerminationAction: new("DELETE"),
 		}
+	}
+	if p.cfg.DiskType != "" {
+		inst.Disks[0].InitializeParams.DiskType = new(fmt.Sprintf("zones/%s/diskTypes/%s", p.cfg.Zone, p.cfg.DiskType))
 	}
 
 	// The instance may exist even when the create call itself fails: a context

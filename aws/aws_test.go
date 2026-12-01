@@ -74,6 +74,28 @@ func TestWithDefaults(t *testing.T) {
 	}
 }
 
+// THE POINT: Graviton instance types take the arm64 worker, the rest amd64.
+func TestGravitonTypesAreArm(t *testing.T) {
+	for typ, want := range map[string]string{
+		"c7g.xlarge":    "linux/arm64",
+		"m7gd.2xlarge":  "linux/arm64",
+		"t4g.medium":    "linux/arm64",
+		"im4gn.large":   "linux/arm64",
+		"a1.large":      "linux/arm64",
+		"m5.xlarge":     "linux/amd64",
+		"c7i.4xlarge":   "linux/amd64",
+		"g5.xlarge":     "linux/amd64",
+		"c6a.8xlarge":   "linux/amd64",
+		"r7iz.2xlarge":  "linux/amd64",
+		"g5g.2xlarge":   "linux/arm64",
+		"x2gd.12xlarge": "linux/arm64",
+	} {
+		if got := platformOf(typ); got != want {
+			t.Errorf("%s: %s, want %s", typ, got, want)
+		}
+	}
+}
+
 type codeErr struct{ code string }
 
 func (e codeErr) Error() string     { return e.code }

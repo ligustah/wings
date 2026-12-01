@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -33,8 +34,27 @@ import (
 const leaseTag = "wings-lease"
 
 // al2023Param is the SSM public parameter naming the latest Amazon Linux 2023
-// x86_64 AMI in each region, so a default image need not be hard-coded per region.
-const al2023Param = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+// AMI for an architecture in each region, so a default image need not be
+// hard-coded per region.
+const al2023Param = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-"
+
+// graviton matches the instance families built on Arm CPUs: a1, and those with a
+// "g" after the generation, such as c7g, m7gd, t4g and im4gn.
+var graviton = regexp.MustCompile(`^(a1|[a-z]+[0-9]+g[a-z]*)$`)
+
+// platformOf is the GOOS/GOARCH a worker on instanceType is built for.
+func platformOf(instanceType string) string {
+	family, _, _ := strings.Cut(instanceType, ".")
+	if graviton.MatchString(family) {
+		return "linux/arm64"
+	}
+	return "linux/amd64"
+}
+
+// Platform implements [wings.Platformed].
+func (m *awsMachine) Platform() string { return platformOf(m.cfg.InstanceType) }
+
+var _ wings.Platformed = (*awsMachine)(nil)
 
 // Config describes the machines to provision on EC2.
 type Config struct {
@@ -44,8 +64,8 @@ type Config struct {
 	// InstanceType defaults to "m5.xlarge" (4 vCPU, 16 GiB).
 	InstanceType string
 	// AMI is the image to boot. Empty resolves the latest Amazon Linux 2023
-	// x86_64 image for the region; any image works as long as it runs a static
-	// linux/amd64 binary and has sshd and scp.
+	// image for the region and the instance type's CPU; any image works as long
+	// as it runs a static Linux binary for that CPU and has sshd and scp.
 	AMI string
 	// DiskSizeGB is the root volume size. Defaults to 50.
 	DiskSizeGB int32
@@ -196,7 +216,11 @@ func (p *awsProvisioner) resolveAMI(ctx context.Context) (string, error) {
 	if p.cfg.AMI != "" {
 		return p.cfg.AMI, nil
 	}
-	out, err := p.ssm.GetParameter(ctx, &ssm.GetParameterInput{Name: awssdk.String(al2023Param)})
+	arch := "x86_64"
+	if platformOf(p.cfg.InstanceType) == "linux/arm64" {
+		arch = "arm64"
+	}
+	out, err := p.ssm.GetParameter(ctx, &ssm.GetParameterInput{Name: awssdk.String(al2023Param + arch)})
 	if err != nil {
 		return "", fmt.Errorf("wings: resolve default AMI: %w", err)
 	}

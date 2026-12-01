@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -26,6 +27,7 @@ type provider struct {
 	machineType string
 	image       string
 	diskGB      int64
+	diskType    string
 	preemptible bool
 	namePrefix  string
 	user        string
@@ -41,8 +43,9 @@ func (p *provider) Flags(fs *flag.FlagSet) {
 	fs.StringVar(&p.machineType, "machine-type", "", "machine type (default e2-standard-4); "+
 		"a comma-separated list falls back type by type, each tried in every zone before the next, "+
 		"cheapest per job first once the billing catalog has priced them all")
-	fs.StringVar(&p.image, "image", "", "source image (default the latest Debian 12)")
+	fs.StringVar(&p.image, "image", "", "source image (default the latest Debian 12 for each machine type's CPU)")
 	fs.Int64Var(&p.diskGB, "disk-gb", 0, "boot disk size in GB (default 50)")
+	fs.StringVar(&p.diskType, "disk-type", "", "boot disk type, e.g. pd-balanced (default one each machine type takes)")
 	fs.BoolVar(&p.preemptible, "spot", true,
 		"use preemptible Spot instances: much cheaper, reclaimable mid-job, and the "+
 			"default; pass -gcp.spot=false for on-demand")
@@ -69,6 +72,7 @@ func (p *provider) New() (wings.Provisioner, error) {
 		Project:     p.project,
 		SourceImage: p.image,
 		DiskSizeGB:  p.diskGB,
+		DiskType:    p.diskType,
 		Preemptible: p.preemptible,
 		NamePrefix:  p.namePrefix,
 		User:        p.user,
@@ -76,6 +80,10 @@ func (p *provider) New() (wings.Provisioner, error) {
 	cfgs := fallbacks(cfg, splitList(p.zone), splitList(p.machineType))
 	if len(cfgs) == 0 {
 		return nil, errors.New("-gcp.zone is required")
+	}
+	cfgs, err := withWorkers(cfgs, wings.EmbeddedWorkers(), slog.Default())
+	if err != nil {
+		return nil, err
 	}
 	if len(cfgs) == 1 {
 		return New(cfgs[0]), nil
