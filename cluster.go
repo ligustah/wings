@@ -67,6 +67,8 @@ type Cluster struct {
 	// tearingDown is set once Stop starts taking the workers away; the
 	// coordinator's p2p node logs quietly from then.
 	tearingDown atomic.Bool
+	// heldRetry is set while a placeHeld is scheduled for jobs a worker refused.
+	heldRetry atomic.Bool
 	// advisedAt is when the concurrency advice was last logged. Guarded by mu.
 	advisedAt time.Time
 	// engine is the instance itself, for what only the engine can do: pull
@@ -756,6 +758,27 @@ func (c *Cluster) placeHeld() {
 	for _, p := range held {
 		c.moveJob(p, "a worker arrived", "", false)
 	}
+}
+
+// heldRetryAfter is how long a job a worker refused waits before it is placed
+// again, when that worker is the only one.
+const heldRetryAfter = time.Second
+
+// placeHeldSoon runs placeHeld once heldRetryAfter has passed, at most one
+// pending at a time.
+func (c *Cluster) placeHeldSoon() {
+	if !c.heldRetry.CompareAndSwap(false, true) {
+		return
+	}
+	c.wg.Go(func() {
+		select {
+		case <-c.ctx.Done():
+			c.heldRetry.Store(false)
+		case <-time.After(heldRetryAfter):
+			c.heldRetry.Store(false)
+			c.placeHeld()
+		}
+	})
 }
 
 // launch brings up n workers for the configured target.
@@ -1639,6 +1662,12 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 		return
 	}
 	w := c.pickPreferring(from, c.preferredWorkerLocked(p))
+	if reason == moveSendFailed && w == from {
+		// The worker it could not be handed to is the only choice: sending again at
+		// once loops faster than its loss is noticed, so the job waits a moment.
+		w = nil
+		c.placeHeldSoon()
+	}
 	if w == nil {
 		// Nowhere to send it now. The fleet is kept at size, so a replacement is
 		// coming; the job waits with no worker and its clocks stopped until adopt
@@ -1740,7 +1769,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 		if err := c.send(c.ctx, w, job); err != nil {
 			c.log.Warn("wings: could not hand a moved job to a worker; moving it again",
 				"job", job.ID, "worker", w.id, "err", err)
-			c.move(p, fmt.Sprintf("could not hand it to %s: %v", w.id, err), moveSendFailed, true, false)
+			c.move(p, fmt.Sprintf("could not hand it to %s: %v", w.id, err), moveSendFailed, true, unavailable(err))
 		}
 	})
 }
@@ -2178,7 +2207,7 @@ func (c *Cluster) submitJob(ctx context.Context, job jobEnvelope) (*pendingJob, 
 		// nothing can ever be handed to fails rather than loops.
 		c.log.Warn("wings: could not hand a job to a worker; moving it",
 			"job", job.ID, "worker", w.id, "err", err)
-		c.move(p, fmt.Sprintf("could not hand it to %s: %v", w.id, err), moveSendFailed, true, false)
+		c.move(p, fmt.Sprintf("could not hand it to %s: %v", w.id, err), moveSendFailed, true, unavailable(err))
 		return p, nil
 	}
 	c.journal.record(journalEntry{

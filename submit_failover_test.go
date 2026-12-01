@@ -1,6 +1,7 @@
 package wings
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -47,5 +48,49 @@ func TestAJobHandedToAWorkerThatJustDiedIsMoved(t *testing.T) {
 	}
 	if !moved {
 		t.Fatalf("the job was not moved off the dead worker it was handed to; journal: %+v", entries)
+	}
+}
+
+// THE POINT: when the worker a job could not be handed to is the only one, the
+// job waits for it to be given up on and replaced, rather than being sent to it
+// again at once until its attempts run out before anyone noticed the loss.
+func TestAJobRefusedByTheOnlyWorkerWaitsForItsReplacement(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	cloud := newFakeCloud(t)
+	c, err := Start(t.Context(), Config{
+		Target:           Remote(cloud.provisioner()),
+		Dir:              t.TempDir(),
+		Workers:          1,
+		Concurrency:      1,
+		ReconnectTimeout: 3 * time.Second,
+		Scaling:          Scaling{Min: 1, Max: 1, Interval: 200 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer c.Stop(context.Background())
+	ctx := c.Bind(t.Context())
+
+	// The worker dies without its machine saying so: the coordinator learns of it
+	// only by trying, then by the reconnect timeout.
+	cloud.mu.Lock()
+	var m *fakeMachine
+	for _, live := range cloud.live {
+		m = live
+	}
+	cloud.mu.Unlock()
+	m.mu.Lock()
+	_ = m.proc.Kill()
+	<-m.exited
+	m.mu.Unlock()
+
+	got, err := double(ctx, 21)
+	if err != nil {
+		t.Fatalf("double: %v", err)
+	}
+	if got != 42 {
+		t.Fatalf("got %d, want 42", got)
 	}
 }
