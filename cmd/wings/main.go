@@ -1,14 +1,14 @@
 // Command wings builds a self-contained coordinator with its worker embedded.
 //
-//	go run github.com/ligustah/wings/cmd/wings build -pkg ./job -worker linux/amd64 -o myapp
+//	go run github.com/ligustah/wings/cmd/wings build -pkg ./job -o myapp
 //
 // You write a library package — work functions declared with flow.Define and a
 // root marked with flow.Main — not a main. build generates two mains into a
 // scratch directory under the module root and compiles them:
 //
 //	worker       imports your package for its Define calls and runs
-//	             wings.WorkerMain; cross-compiled for -worker.
-//	coordinator  imports your package, embeds the worker with //go:embed, and
+//	             wings.WorkerMain; cross-compiled for each -worker platform.
+//	coordinator  imports your package, embeds each worker with //go:embed, and
 //	             runs wings.CoordinatorMain; built for -coordinator (default: this machine).
 //
 // Providers named by -providers are linked into the coordinator only, so a
@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -32,10 +33,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 )
 
-const blobName = "wings_worker.bin.gz"
+// blobName is the file the worker for p is embedded from.
+func blobName(p platform) string { return "wings-worker-" + p.os + "-" + p.arch + ".bin.gz" }
 
 func main() {
 	if len(os.Args) < 2 {
@@ -68,7 +72,8 @@ Flags:
   -coordinator-pkg  package holding the workflows; defaults to -pkg. Split it out to keep
                     anything only the coordinator needs out of the worker.
   -coordinator      os/arch to run the coordinator on (default: this machine)
-  -worker           os/arch to run workers on (default "linux/amd64")
+  -worker           os/arch to run workers on, comma-separated to embed one for each;
+                    each machine gets its own (default "linux/amd64,linux/arm64")
   -o                output path for the coordinator binary (required)
   -worker-out       also write the bare worker binary here (for inspection)
   -providers        clouds to link into the coordinator, comma-separated (default "gcp").
@@ -85,7 +90,7 @@ Your package must declare, at package scope:
   func Provisioner() wings.Provisioner    (optional; overrides -provider)
 
 Example:
-  wings build -pkg ./job -coordinator windows/amd64 -worker linux/amd64 -o myapp.exe
+  wings build -pkg ./job -coordinator windows/amd64 -o myapp.exe
 
 `)
 }
@@ -102,14 +107,81 @@ func parsePlatform(s, what string) (platform, error) {
 	return platform{os_, arch}, nil
 }
 
+// defaultWorkers are the platforms a coordinator carries a worker for unless
+// -worker says otherwise.
+const defaultWorkers = "linux/amd64,linux/arm64"
+
+func parsePlatforms(s string) ([]platform, error) {
+	var out []platform
+	for f := range strings.SplitSeq(s, ",") {
+		if f = strings.TrimSpace(f); f == "" {
+			continue
+		}
+		p, err := parsePlatform(f, "worker")
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("-worker names no platform")
+	}
+	return out, nil
+}
+
+func joinPlatforms(ps []platform) string {
+	s := make([]string, len(ps))
+	for i, p := range ps {
+		s[i] = p.String()
+	}
+	return strings.Join(s, ", ")
+}
+
+// buildWorkers compiles the worker in workerDir for every platform at once and
+// gzips each into coordDir to be embedded.
+func buildWorkers(workers []platform, scratch, workerDir, coordDir, workerOut string, opts buildOpts) error {
+	lines := make([]string, len(workers))
+	errs := make([]error, len(workers))
+	var wg sync.WaitGroup
+	for i, w := range workers {
+		wg.Go(func() {
+			bin := filepath.Join(scratch, "worker-"+w.os+"-"+w.arch+".bin")
+			if errs[i] = goBuild(bin, workerDir, w, opts); errs[i] != nil {
+				return
+			}
+			if workerOut != "" {
+				out := workerOut
+				if len(workers) > 1 {
+					out += "-" + w.os + "-" + w.arch
+				}
+				if errs[i] = copyFile(bin, out); errs[i] != nil {
+					return
+				}
+			}
+			blob := filepath.Join(coordDir, blobName(w))
+			if errs[i] = gzipTo(blob, bin); errs[i] != nil {
+				return
+			}
+			lines[i] = fmt.Sprintf("worker       %-14s %s, embedded %s gzipped\n", w, sizeOf(bin), sizeOf(blob))
+		})
+	}
+	wg.Wait()
+	for _, l := range lines {
+		fmt.Fprint(os.Stderr, l)
+	}
+	return errors.Join(errs...)
+}
+
 func build(args []string) error {
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
 	pkg := fs.String("pkg", ".", "package holding your work functions")
 	coordPkg := fs.String("coordinator-pkg", "", "package holding the workflows and Provisioner; defaults to -pkg")
 	coordFlag := fs.String("coordinator", runtime.GOOS+"/"+runtime.GOARCH, "os/arch to run the coordinator on")
-	workerFlag := fs.String("worker", "linux/amd64", "os/arch to run workers on")
+	workerFlag := fs.String("worker", defaultWorkers, "os/arch to run workers on, comma-separated to embed a worker for each")
 	out := fs.String("o", "", "output path for the coordinator binary (required)")
-	workerOut := fs.String("worker-out", "", "also write the bare worker binary here")
+	workerOut := fs.String("worker-out", "", "also write the bare worker binary here; with several, each gets -os-arch appended")
 	providers := fs.String("providers", "gcp",
 		"comma-separated cloud providers to link into the coordinator; a bare name means "+
 			"github.com/ligustah/wings/<name>, a slash means an import path. Empty links none.")
@@ -131,7 +203,7 @@ func build(args []string) error {
 	if err != nil {
 		return err
 	}
-	worker, err := parsePlatform(*workerFlag, "worker")
+	workers, err := parsePlatforms(*workerFlag)
 	if err != nil {
 		return err
 	}
@@ -214,32 +286,16 @@ func build(args []string) error {
 		return err
 	}
 
-	workerBin := filepath.Join(scratch, "worker.bin")
-	fmt.Fprintf(os.Stderr, "worker       %-14s ", worker)
-	if err := goBuild(workerBin, workerDir, worker, opts); err != nil {
-		fmt.Fprintln(os.Stderr)
-		return err
-	}
-	fmt.Fprintln(os.Stderr, sizeOf(workerBin))
-
-	if *workerOut != "" {
-		if err := copyFile(workerBin, *workerOut); err != nil {
-			return err
-		}
-	}
-
 	// ---- coordinator ----
 	coordDir := filepath.Join(scratch, "coordinator")
 	if err := os.MkdirAll(coordDir, 0o755); err != nil {
 		return err
 	}
-	blobPath := filepath.Join(coordDir, blobName)
-	if err := gzipTo(blobPath, workerBin); err != nil {
+	if err := buildWorkers(workers, scratch, workerDir, coordDir, *workerOut, opts); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "embedded     %-14s %s (gzipped)\n", worker, sizeOf(blobPath))
 
-	coordSrc, err := coordinatorMain(work.ImportPath, coordinate.ImportPath, worker,
+	coordSrc, err := coordinatorMain(work.ImportPath, coordinate.ImportPath, workers,
 		api.hasProvisioner, providerImports(*providers), api.names)
 	if err != nil {
 		return err
@@ -255,7 +311,7 @@ func build(args []string) error {
 	}
 	fmt.Fprintln(os.Stderr, sizeOf(absOut))
 
-	fmt.Fprintf(os.Stderr, "\n%s carries a %s worker.\n", absOut, worker)
+	fmt.Fprintf(os.Stderr, "\n%s carries workers for %s.\n", absOut, joinPlatforms(workers))
 	switch links := providerImports(*providers); {
 	case api.hasProvisioner:
 		fmt.Fprintf(os.Stderr, "-target remote uses the Provisioner your package exports.\n")

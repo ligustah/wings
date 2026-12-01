@@ -51,8 +51,8 @@ func workerMain(workPkg string, names map[string]string) ([]byte, error) {
 
 // coordinatorMain generates the coordinator program: it imports the coordinator
 // package for its flow.Main calls (by name when it exports a Provisioner),
-// embeds the worker blob, and calls wings.CoordinatorMain.
-func coordinatorMain(workPkg, coordPkg string, worker platform, hasProvisioner bool, providers []string, names map[string]string) ([]byte, error) {
+// embeds a worker blob per platform, and calls wings.CoordinatorMain.
+func coordinatorMain(workPkg, coordPkg string, workers []platform, hasProvisioner bool, providers []string, names map[string]string) ([]byte, error) {
 	f := jen.NewFile("main")
 	f.HeaderComment(generatedBy)
 
@@ -77,20 +77,27 @@ func coordinatorMain(workPkg, coordPkg string, worker platform, hasProvisioner b
 		}
 	}
 
-	// The //go:embed comment and its var must be one statement: a blank line
-	// between them demotes the directive, and the binary then carries no worker.
-	f.Add(
-		jen.Comment("//go:embed " + blobName).Line().
-			Var().Id("wingsWorker").Index().Byte(),
-	)
+	var binaries []jen.Code
+	for i, w := range workers {
+		v := fmt.Sprintf("wingsWorker%d", i)
+		// The //go:embed comment and its var must be one statement: a blank line
+		// between them demotes the directive, and the binary then carries no worker.
+		f.Add(
+			jen.Comment("//go:embed " + blobName(w)).Line().
+				Var().Id(v).Index().Byte(),
+		)
+		binaries = append(binaries, jen.Values(jen.Dict{
+			jen.Id("GOOS"):   jen.Lit(w.os),
+			jen.Id("GOARCH"): jen.Lit(w.arch),
+			jen.Id("Gzip"):   jen.Id(v),
+		}))
+	}
 
 	f.Func().Id("main").Params().Block(
 		registerNames(names),
 		jen.Qual(wingsPkg, "CoordinatorMain").Call(
 			jen.Qual(wingsPkg, "CoordinatorOptions").Values(jen.Dict{
-				jen.Id("Worker"):      jen.Id("wingsWorker"),
-				jen.Id("WorkerOS"):    jen.Lit(worker.os),
-				jen.Id("WorkerArch"):  jen.Lit(worker.arch),
+				jen.Id("Workers"):     jen.Index().Qual(wingsPkg, "WorkerBinary").Values(binaries...),
 				jen.Id("Provisioner"): provisionerValue(coordPkg, hasProvisioner),
 			}),
 		),

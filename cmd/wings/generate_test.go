@@ -29,35 +29,37 @@ func mustGenerate(t *testing.T, b []byte, err error) string {
 // jennifer separates top-level statements with a blank line, so the directive
 // and the var have to be one statement. This is the test that they still are.
 func TestEmbedDirectiveStaysAttachedToItsVar(t *testing.T) {
-	b, err := coordinatorMain("example.com/app", "example.com/app", platform{"linux", "amd64"}, true, nil, nil)
+	workers := []platform{{"linux", "amd64"}, {"linux", "arm64"}}
+	b, err := coordinatorMain("example.com/app", "example.com/app", workers, true, nil, nil)
 	src := mustGenerate(t, b, err)
 
 	lines := strings.Split(src, "\n")
-	idx := -1
+	var directives int
 	for i, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "//go:embed") {
-			idx = i
-			break
+		if !strings.HasPrefix(strings.TrimSpace(l), "//go:embed") {
+			continue
+		}
+		directives++
+		if i+1 >= len(lines) {
+			t.Fatal("//go:embed is the last line")
+		}
+		if next := strings.TrimSpace(lines[i+1]); !strings.HasPrefix(next, "var wingsWorker") {
+			t.Fatalf("the line after //go:embed is %q, not the var declaration.\n"+
+				"The directive is inert and the coordinator would carry no worker.\n\n%s", next, src)
 		}
 	}
-	if idx < 0 {
-		t.Fatalf("no //go:embed directive was generated:\n\n%s", src)
+	if directives != len(workers) {
+		t.Fatalf("%d //go:embed directives for %d workers:\n\n%s", directives, len(workers), src)
 	}
-	if idx+1 >= len(lines) {
-		t.Fatal("//go:embed is the last line")
-	}
-	next := strings.TrimSpace(lines[idx+1])
-	if !strings.HasPrefix(next, "var wingsWorker") {
-		t.Fatalf("the line after //go:embed is %q, not the var declaration.\n"+
-			"The directive is inert and the coordinator would carry no worker.\n\n%s", next, src)
-	}
-	if !strings.Contains(src, blobName) {
-		t.Errorf("the directive should name %s", blobName)
+	for _, w := range workers {
+		if !strings.Contains(src, blobName(w)) {
+			t.Errorf("no directive names %s", blobName(w))
+		}
 	}
 }
 
 func TestCoordinatorMainWiresTheOptions(t *testing.T) {
-	b, err := coordinatorMain("example.com/app", "example.com/app", platform{"linux", "arm64"}, true, nil, nil)
+	b, err := coordinatorMain("example.com/app", "example.com/app", []platform{{"linux", "arm64"}}, true, nil, nil)
 	src := mustGenerate(t, b, err)
 
 	for _, want := range []string{
@@ -65,9 +67,11 @@ func TestCoordinatorMainWiresTheOptions(t *testing.T) {
 		`app "example.com/app"`,
 		"wings.CoordinatorMain",
 		"wings.CoordinatorOptions",
-		"Worker:",
-		`WorkerOS:    "linux"`,
-		`WorkerArch:  "arm64"`,
+		"Workers:",
+		"wings.WorkerBinary",
+		`GOOS:   "linux"`,
+		`GOARCH: "arm64"`,
+		"Gzip:   wingsWorker0",
 		"app.Provisioner()",
 	} {
 		if !strings.Contains(src, want) {
@@ -79,7 +83,7 @@ func TestCoordinatorMainWiresTheOptions(t *testing.T) {
 // Without an exported Provisioner the field must be nil rather than absent or a
 // call to a function that does not exist.
 func TestCoordinatorMainWithoutProvisioner(t *testing.T) {
-	b, err := coordinatorMain("example.com/app", "example.com/app", platform{"linux", "amd64"}, false, nil, nil)
+	b, err := coordinatorMain("example.com/app", "example.com/app", []platform{{"linux", "amd64"}}, false, nil, nil)
 	src := mustGenerate(t, b, err)
 
 	// With nothing in main to name it, the package must still be linked in,
@@ -98,7 +102,7 @@ func TestCoordinatorMainWithoutProvisioner(t *testing.T) {
 // A split build still has to link the work package, or the coordinator has
 // nothing registered to dispatch against.
 func TestSplitBuildStillLinksTheWorkPackage(t *testing.T) {
-	b, err := coordinatorMain("example.com/app/job", "example.com/app/coord", platform{"linux", "amd64"}, false, nil, nil)
+	b, err := coordinatorMain("example.com/app/job", "example.com/app/coord", []platform{{"linux", "amd64"}}, false, nil, nil)
 	src := mustGenerate(t, b, err)
 
 	if !strings.Contains(src, `_ "example.com/app/job"`) {
@@ -110,7 +114,7 @@ func TestSplitBuildStillLinksTheWorkPackage(t *testing.T) {
 
 	// When main has to call its Provisioner, the same package is imported by
 	// name instead — once, not both ways.
-	b, err = coordinatorMain("example.com/app/job", "example.com/app/coord", platform{"linux", "amd64"}, true, nil, nil)
+	b, err = coordinatorMain("example.com/app/job", "example.com/app/coord", []platform{{"linux", "amd64"}}, true, nil, nil)
 	src = mustGenerate(t, b, err)
 	if !strings.Contains(src, `app "example.com/app/coord"`) {
 		t.Errorf("the coordinator package must be imported as app when its Provisioner is called:\n\n%s", src)
@@ -122,7 +126,7 @@ func TestSplitBuildStillLinksTheWorkPackage(t *testing.T) {
 
 // The unsplit case must not import the same package twice.
 func TestUnsplitBuildImportsThePackageOnce(t *testing.T) {
-	b, err := coordinatorMain("example.com/app", "example.com/app", platform{"linux", "amd64"}, false, nil, nil)
+	b, err := coordinatorMain("example.com/app", "example.com/app", []platform{{"linux", "amd64"}}, false, nil, nil)
 	src := mustGenerate(t, b, err)
 
 	if n := strings.Count(src, `"example.com/app"`); n != 1 {
@@ -139,7 +143,7 @@ func TestBothMainsSeedTheNamesTable(t *testing.T) {
 	wb, werr := workerMain("example.com/app", names)
 	worker := mustGenerate(t, wb, werr)
 	cb, cerr := coordinatorMain("example.com/app", "example.com/app",
-		platform{"linux", "amd64"}, false, nil, names)
+		[]platform{{"linux", "amd64"}}, false, nil, names)
 	coord := mustGenerate(t, cb, cerr)
 
 	for _, src := range []string{worker, coord} {

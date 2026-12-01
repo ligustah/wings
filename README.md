@@ -86,12 +86,14 @@ resumes them alone. Each setting whose flag is not given (the fleet's size and s
 
 ## Build
 
-`wings build` compiles your program twice and embeds the worker in the coordinator,
-so the coordinator is self-contained — no Go toolchain, no source tree.
+`wings build` compiles a worker for each `-worker` platform (default
+`linux/amd64,linux/arm64`) and embeds them in the coordinator, so the coordinator is
+self-contained — no Go toolchain, no source tree — and each machine gets the worker
+for its own CPU.
 
 ```sh
 go run github.com/ligustah/wings/cmd/wings build \
-    -pkg ./job -coordinator windows/amd64 -worker linux/amd64 -o myapp.exe
+    -pkg ./job -coordinator windows/amd64 -o myapp.exe
 ```
 
 | | contains | built for |

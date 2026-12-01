@@ -77,7 +77,7 @@ func testImage(t *testing.T, raw []byte) *workerImage {
 		t.Fatal(err)
 	}
 	s := sha256.Sum256(raw)
-	return &workerImage{blob: raw, size: int64(len(raw)), gz: gz.Bytes(), sha256: hex.EncodeToString(s[:])}
+	return &workerImage{size: int64(len(raw)), gz: gz.Bytes(), sha256: hex.EncodeToString(s[:])}
 }
 
 func TestInstallWorkerSendsItCompressed(t *testing.T) {

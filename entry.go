@@ -20,14 +20,19 @@ import (
 // CoordinatorOptions is what a generated coordinator main hands to
 // [CoordinatorMain]; `wings build` writes the code that constructs it.
 type CoordinatorOptions struct {
-	// Worker is the gzipped worker binary, embedded by the generated main.
-	Worker []byte
-	// WorkerOS and WorkerArch are the platform Worker was compiled for.
-	WorkerOS, WorkerArch string
+	// Workers are the worker binaries embedded by the generated main, one per
+	// platform; each machine gets the one for its own.
+	Workers []WorkerBinary
 
 	// Provisioner supplies machines for the remote target. Nil refuses
 	// -target=remote unless a provider is linked in.
 	Provisioner Provisioner
+}
+
+// WorkerBinary is a worker compiled for GOOS/GOARCH, gzip-compressed.
+type WorkerBinary struct {
+	GOOS, GOARCH string
+	Gzip         []byte
 }
 
 // WorkerMain is the entire worker binary: a call to this plus an import of the
@@ -59,8 +64,8 @@ func CoordinatorMain(opts CoordinatorOptions) {
 	// name already in the environment wins, and a missing file is fine.
 	_ = godotenv.Load()
 
-	if len(opts.Worker) > 0 {
-		payload.Set(opts.Worker, opts.WorkerOS, opts.WorkerArch)
+	for _, w := range opts.Workers {
+		payload.Set(w.Gzip, w.GOOS, w.GOARCH)
 	}
 
 	var (

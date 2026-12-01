@@ -123,6 +123,11 @@ type Cluster struct {
 	// workerStates is what the coordinator decided about each worker (workerstate.go).
 	workerStates *stateStore[workerRecord]
 
+	// images holds the worker to deploy for each platform, once made; imagesMu is
+	// held while one is made, so a platform is compiled at most once.
+	imagesMu sync.Mutex
+	images   map[string]*workerImage
+
 	// machines is the write-ahead record of provisioned machines, so a
 	// coordinator that restarts knows what it left running.
 	machines *machineLog

@@ -2,6 +2,7 @@ package wings
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -66,8 +67,9 @@ func (c *Cluster) launchRemote(ctx context.Context, n int) ([]*workerConn, error
 		}
 	}
 
-	image, err := c.workerImage(ctx)
-	if err != nil {
+	// The usual worker is made before any machine is paid for, so a build that
+	// fails costs nothing.
+	if _, err := c.workerImage(ctx, c.defaultPlatform()); err != nil {
 		return nil, err
 	}
 
@@ -104,14 +106,14 @@ func (c *Cluster) launchRemote(ctx context.Context, n int) ([]*workerConn, error
 	if len(machines) == 0 {
 		return nil, perr
 	}
-	conns, err := c.deployAll(ctx, machines, image)
+	conns, err := c.deployAll(ctx, machines)
 	return conns, errors.Join(perr, err)
 }
 
 // deployAll puts the worker onto every machine and connects to each. It returns
 // those that came up, with why the others did not; a machine that failed is
 // released.
-func (c *Cluster) deployAll(ctx context.Context, machines []Machine, image *workerImage) ([]*workerConn, error) {
+func (c *Cluster) deployAll(ctx context.Context, machines []Machine) ([]*workerConn, error) {
 	conns := make([]*workerConn, len(machines))
 	errs := make([]error, len(machines))
 
@@ -119,6 +121,11 @@ func (c *Cluster) deployAll(ctx context.Context, machines []Machine, image *work
 	for i, m := range machines {
 		wg.Go(func() {
 			id := c.workerID("remote")
+			image, err := c.workerImage(ctx, c.platformOf(m))
+			if err != nil {
+				errs[i] = err
+				return
+			}
 			conns[i], errs[i] = c.deploy(ctx, m, image, id)
 			if errs[i] == nil {
 				conns[i].lease = m.ID()
@@ -489,22 +496,25 @@ func dialUntilReady(ctx context.Context, addr, machineID string) (*dsremote.Clie
 	}
 }
 
-// workerImage is the worker to deploy: bytes embedded in the coordinator, or a
-// path to a cross-compiled binary.
+// workerImage is the worker to deploy: gzipped bytes embedded in the
+// coordinator, or a path to a cross-compiled binary.
 type workerImage struct {
-	blob []byte // embedded
-	path string // cross-compiled
+	path string // cross-compiled; empty when embedded
 	size int64
 
 	gz     []byte
 	sha256 string
 }
 
-// open returns a fresh reader over the image, safe to call concurrently for the
-// parallel deploys.
+// open returns a fresh reader over the uncompressed image, safe to call
+// concurrently for the parallel deploys.
 func (w *workerImage) open() (io.ReadCloser, error) {
-	if w.blob != nil {
-		return io.NopCloser(bytes.NewReader(w.blob)), nil
+	if w.path == "" {
+		zr, err := gzip.NewReader(bytes.NewReader(w.gz))
+		if err != nil {
+			return nil, fmt.Errorf("wings: decompress embedded worker: %w", err)
+		}
+		return zr, nil
 	}
 	f, err := os.Open(w.path)
 	if err != nil {
@@ -513,14 +523,54 @@ func (w *workerImage) open() (io.ReadCloser, error) {
 	return f, nil
 }
 
-// workerImage produces the worker to deploy: the embedded one from `wings build`,
-// or a cross-compiled fallback that needs a Go toolchain and the module source.
-func (c *Cluster) workerImage(ctx context.Context) (*workerImage, error) {
-	blob, gz, meta, err := payload.Get()
+// platformOf is the platform m's worker is built for.
+func (c *Cluster) platformOf(m Machine) string {
+	if p, ok := m.(Platformed); ok && p.Platform() != "" {
+		return p.Platform()
+	}
+	return c.defaultPlatform()
+}
+
+// defaultPlatform is the platform of a machine that does not say: the one
+// worker embedded, or else BuildConfig's.
+func (c *Cluster) defaultPlatform() string {
+	if ps := payload.Platforms(); len(ps) == 1 {
+		return ps[0]
+	}
+	goos, goarch := cmp.Or(c.cfg.Build.GOOS, "linux"), cmp.Or(c.cfg.Build.GOARCH, "amd64")
+	return goos + "/" + goarch
+}
+
+// workerImage is the worker to deploy on platform: the one embedded by `wings
+// build`, or a cross-compiled fallback that needs a Go toolchain and the module
+// source. Each platform's is made once.
+func (c *Cluster) workerImage(ctx context.Context, platform string) (*workerImage, error) {
+	c.imagesMu.Lock()
+	defer c.imagesMu.Unlock()
+	if img := c.images[platform]; img != nil {
+		return img, nil
+	}
+	img, err := c.makeWorkerImage(ctx, platform)
+	if err != nil {
+		return nil, err
+	}
+	if c.images == nil {
+		c.images = map[string]*workerImage{}
+	}
+	c.images[platform] = img
+	return img, nil
+}
+
+func (c *Cluster) makeWorkerImage(ctx context.Context, platform string) (*workerImage, error) {
+	blob, gz, meta, err := payload.Get(platform)
 	if err == nil {
 		c.log.Info("wings: using embedded worker", "platform", meta.Platform(), "bytes", meta.Size)
 		sum := sha256.Sum256(blob)
-		return &workerImage{blob: blob, size: int64(len(blob)), gz: gz, sha256: hex.EncodeToString(sum[:])}, nil
+		return &workerImage{size: int64(len(blob)), gz: gz, sha256: hex.EncodeToString(sum[:])}, nil
+	}
+	if errors.Is(err, payload.ErrNoPlatform) {
+		return nil, fmt.Errorf("%w; build with `wings build -worker %s` to embed one",
+			err, strings.Join(append(payload.Platforms(), platform), ","))
 	}
 	if !errors.Is(err, payload.ErrNoPayload) {
 		return nil, err
@@ -528,7 +578,9 @@ func (c *Cluster) workerImage(ctx context.Context) (*workerImage, error) {
 
 	c.log.Info("wings: this binary carries no worker; cross-compiling one " +
 		"(build with `wings build` to embed it and drop the toolchain requirement)")
-	bin, err := buildWorker(ctx, c.cfg.Build, c.buildDir(), c.log)
+	build := c.cfg.Build
+	build.GOOS, build.GOARCH, _ = strings.Cut(platform, "/")
+	bin, err := buildWorker(ctx, build, filepath.Join(c.buildDir(), strings.ReplaceAll(platform, "/", "-")), c.log)
 	if err != nil {
 		return nil, err
 	}

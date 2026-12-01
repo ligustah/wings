@@ -69,6 +69,16 @@ type Priced interface {
 	HourlyPrice() float64
 }
 
+// Platformed is a [Machine] that says which platform its worker is built for.
+// Optional: without it, a machine gets the one worker embedded, or else the one
+// for [BuildConfig]'s platform (linux/amd64 by default).
+type Platformed interface {
+	Machine
+
+	// Platform is the machine's GOOS/GOARCH, such as "linux/arm64".
+	Platform() string
+}
+
 // WorkerLogger is a [Machine] that can show what the worker it started wrote.
 // Optional: with it, a worker that fails to come up is reported with its own
 // last words rather than only a timeout.
