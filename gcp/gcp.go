@@ -544,9 +544,7 @@ func (m *gcpMachine) Start(ctx context.Context, cmd string, env map[string]strin
 	maps.Copy(withStop, env)
 	env = withStop
 	if m.cfg.Preemptible {
-		// The worker polls this URL for the ~30s preemption notice and hands
-		// its work over in that window.
-		env[wings.PreemptionURLEnv] = preemptionURL
+		env[wings.PreemptionCheckEnv] = preemptionCheck
 	}
 	return m.ssh.Start(ctx, cmd, env, workerLog)
 }
@@ -555,8 +553,10 @@ func (m *gcpMachine) Start(ctx context.Context, cmd string, env map[string]strin
 // for its disk until the coordinator's next Start deletes it.
 const stopCommand = "sudo -n shutdown -h now"
 
-// preemptionURL blocks until the instance is flagged for preemption.
-const preemptionURL = "http://metadata.google.internal/computeMetadata/v1/instance/preempted?wait_for_change=true"
+// preemptionCheck blocks until the instance's preempted flag changes and
+// prints it, so the worker hears the ~30s notice at once.
+const preemptionCheck = "curl -sf -H 'Metadata-Flavor: Google' " +
+	"'http://metadata.google.internal/computeMetadata/v1/instance/preempted?wait_for_change=true'"
 
 var _ wings.Runner = (*gcpMachine)(nil)
 

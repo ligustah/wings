@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -360,11 +361,7 @@ func TestAWorkerToldItIsBeingTakenBackHandsItsWorkOver(t *testing.T) {
 	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		if r.Header.Get("Metadata-Flavor") != "Google" {
-			http.Error(w, "missing Metadata-Flavor header", http.StatusForbidden)
-			return
-		}
-		if victim != "" && r.Header.Get("X-Wings-Worker") == victim {
+		if victim != "" && r.URL.Query().Get("worker") == victim {
 			io.WriteString(w, "TRUE")
 			return
 		}
@@ -372,7 +369,11 @@ func TestAWorkerToldItIsBeingTakenBackHandsItsWorkOver(t *testing.T) {
 	}))
 	defer metadata.Close()
 	// Inherited by the child processes this test's workers are.
-	t.Setenv(PreemptionURLEnv, metadata.URL)
+	check := `curl -s "` + metadata.URL + `/?worker=$WINGS_WORKER_ID"`
+	if runtime.GOOS == "windows" {
+		check = `curl -s "` + metadata.URL + `/?worker=%WINGS_WORKER_ID%"`
+	}
+	t.Setenv(PreemptionCheckEnv, check)
 
 	c := start(t, Config{Target: LocalProcess(), Workers: 2, Concurrency: 1,
 		ReconnectTimeout: 2 * time.Minute})

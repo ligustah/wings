@@ -101,11 +101,12 @@ type Runner interface {
 	Run(ctx context.Context, cmd string) (string, error)
 }
 
-// PreemptionURLEnv names an environment variable a [Machine] may set in
-// [Machine.Start]: a URL that answers "TRUE" once the cloud is reclaiming the
-// machine. A worker polls it and, on notice, moves its jobs and stops taking new
-// ones before the connection dies.
-const PreemptionURLEnv = "WINGS_PREEMPTION_URL"
+// PreemptionCheckEnv names an environment variable a [Machine] may set in
+// [Machine.Start]: a shell command that prints "TRUE" once the cloud is
+// reclaiming the machine. A worker runs it over and over (it may block until
+// something changes) and, on notice, moves its jobs and stops taking new ones
+// before the connection dies.
+const PreemptionCheckEnv = "WINGS_PREEMPTION_CHECK"
 
 // StopMachineEnv names an environment variable a [Machine] may set in
 // [Machine.Start]: a command that powers the machine off from the inside. A

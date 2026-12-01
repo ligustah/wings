@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"runtime"
 	"strconv"
@@ -287,33 +285,21 @@ func (n *workerNode) tailControl(ctx context.Context) {
 	}
 }
 
-// watchPreemption polls the URL the machine gave for the cloud's decision to
-// take it back, and calls leave once. A transient error is not a preemption and
-// is retried. See [PreemptionURLEnv].
-func (n *workerNode) watchPreemption(ctx context.Context, url string) {
-	client := &http.Client{Timeout: 2 * time.Minute}
+// watchPreemption runs the machine's preemption check until it says the cloud
+// is taking the machine back, and calls leave once. A check that fails is not a
+// preemption and is run again. See [PreemptionCheckEnv].
+func (n *workerNode) watchPreemption(ctx context.Context, check string) {
 	for ctx.Err() == nil {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			n.log.Warn("wings: preemption URL is unusable", "url", url, "err", err)
+		out, err := shellCommand(ctx, check).Output()
+		if ctx.Err() != nil {
 			return
 		}
-		req.Header.Set("Metadata-Flavor", "Google")
-		req.Header.Set("X-Wings-Worker", n.id)
-		resp, err := client.Do(req)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			n.log.Debug("wings: could not ask about preemption", "err", err)
-			sleepCtx(ctx, 5*time.Second)
-			continue
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
-		resp.Body.Close()
-		if strings.EqualFold(strings.TrimSpace(string(body)), "TRUE") {
+		if err == nil && strings.EqualFold(strings.TrimSpace(string(out)), "TRUE") {
 			n.leave()
 			return
+		}
+		if err != nil {
+			n.log.Debug("wings: could not ask about preemption", "err", err)
 		}
 		sleepCtx(ctx, 2*time.Second)
 	}
@@ -864,8 +850,8 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 	n.p2p = os.Getenv(envP2PJoin) != ""
 	n.preemptAfter = preemptAfter
 
-	if url := os.Getenv(PreemptionURLEnv); url != "" {
-		go n.watchPreemption(ctx, url)
+	if check := os.Getenv(PreemptionCheckEnv); check != "" {
+		go n.watchPreemption(ctx, check)
 	}
 	// Only a worker process reports: an in-process worker would report the
 	// coordinator's process as its own.
