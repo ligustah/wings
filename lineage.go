@@ -103,7 +103,7 @@ func (c *Cluster) hydrateLineage(ctx context.Context, w *workerConn, job jobEnve
 			_ = tx.Abort(ctx)
 			return err
 		}
-		if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) { return dsclient.Output(tx, st).Append(ctx, evs) }); err != nil {
+		if _, err := patiently(ctx, turnedAway, func() ([]int64, error) { return dsclient.Output(tx, st).Append(ctx, evs) }); err != nil {
 			_ = tx.Abort(ctx)
 			return fmt.Errorf("wings: put the ancestors of job %s on worker %s: %w", job.ID, w.id, err)
 		}

@@ -32,6 +32,15 @@ import (
 // p2p mode is on and no factor is set.
 const defaultReplicationFactor = 3
 
+// inSyncFloor is the fewest in-sync copies a write to a stream of rf copies is
+// acknowledged on. At 2 copies a floor of 2 would stop writes on every loss.
+func inSyncFloor(rf int) int32 {
+	if rf >= 3 {
+		return 2
+	}
+	return 0
+}
+
 // defaultP2PReconcile is the control-plane reconcile-and-heartbeat interval when
 // a p2p node sets none; the broker session timeout derives from it.
 const defaultP2PReconcile = time.Second
@@ -257,6 +266,7 @@ func startP2PNode(ctx context.Context, cfg p2pNodeConfig) (_ *p2pNode, err error
 	if n.backend, err = embed.ClusterClient(engine, n.manager, n.node, embed.ClusterClientConfig{
 		Self:              cfg.id,
 		ReplicationFactor: int32(rf),
+		MinInSyncReplicas: inSyncFloor(rf),
 		Reclaimed:         n.svc.HasReclaimed,
 		ClientDialOptions: cfg.clientDialOptions,
 		PlacementFor:      cfg.placementFor,

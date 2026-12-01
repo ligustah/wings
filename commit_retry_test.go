@@ -87,3 +87,51 @@ func TestAWriteIsResentOnlyWhileRefusedUnexecuted(t *testing.T) {
 		t.Fatalf("got %v after %d tries; a read is retried past any Unavailable", err, calls)
 	}
 }
+
+// THE POINT: a write refused for too few in-sync copies waits for as long as a
+// replica takes to catch up, which outlasts the usual retry bound, until its
+// caller gives up; with a caller that never can, the bound still holds.
+func TestAWriteBelowTheInSyncFloorWaitsUntilItsCallerGivesUp(t *testing.T) {
+	defer func(n int) { refusalRetries = n }(refusalRetries)
+	refusalRetries = 2
+	floor := fmt.Errorf("append x/0: %w", dswire.ErrBelowInSyncFloor)
+	refusals := func(n int, calls *int) func() (int, error) {
+		return func() (int, error) {
+			if *calls++; *calls <= n {
+				return 0, floor
+			}
+			return 1, nil
+		}
+	}
+
+	calls := 0
+	if v, err := patiently(t.Context(), turnedAway, refusals(5, &calls)); err != nil || v != 1 || calls != 6 {
+		t.Fatalf("got %d %v after %d tries; want success once the set recovers, past the bound", v, err, calls)
+	}
+	calls = 0
+	if _, err := patiently(context.Background(), turnedAway, refusals(5, &calls)); !errors.Is(err, dswire.ErrBelowInSyncFloor) || calls != 2 {
+		t.Fatalf("got %v after %d tries; want the bound kept under a context that cannot end", err, calls)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	calls = 0
+	op := refusals(1000, &calls)
+	_, err := patiently(ctx, turnedAway, func() (int, error) {
+		if calls == 4 {
+			cancel()
+		}
+		return op()
+	})
+	if !errors.Is(err, dswire.ErrBelowInSyncFloor) || calls != 5 {
+		t.Fatalf("got %v after %d tries; want it to stop once its caller gives up", err, calls)
+	}
+}
+
+// THE POINT: from three copies up, a write needs two of them in sync; at two,
+// requiring both would stop every write on any single loss.
+func TestTheInSyncFloorNeedsTwoCopiesFromThreeUp(t *testing.T) {
+	for rf, want := range map[int]int32{1: 0, 2: 0, 3: 2, 5: 2} {
+		if got := inSyncFloor(rf); got != want {
+			t.Errorf("inSyncFloor(%d) = %d, want %d", rf, got, want)
+		}
+	}
+}

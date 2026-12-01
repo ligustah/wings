@@ -141,7 +141,7 @@ func (st *stateStore[T]) write() {
 		}
 		var err error
 		if len(recs) > 0 {
-			_, err = patiently(context.Background(), unavailable, func() ([]int64, error) {
+			_, err = patiently(context.Background(), func(err error) bool { return unavailable(err) || belowFloor(err) }, func() ([]int64, error) {
 				ctx, cancel := context.WithTimeout(context.Background(), stateAppend)
 				defer cancel()
 				return st.stream.Append(ctx, recs)

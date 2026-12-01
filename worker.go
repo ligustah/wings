@@ -206,7 +206,7 @@ func (n *workerNode) sendBeat(ctx context.Context, b beatEnvelope) error {
 	bctx := context.WithoutCancel(ctx)
 	var err error
 	for try := range beatRetries {
-		if _, err = n.beats.Append(bctx, []beatEnvelope{b}); !errors.Is(err, dswire.ErrWriteUndecided) {
+		if _, err = n.beats.Append(bctx, []beatEnvelope{b}); !errors.Is(err, dswire.ErrWriteUndecided) && !belowFloor(err) {
 			break
 		}
 		time.Sleep(time.Duration(try+1) * 100 * time.Millisecond)
@@ -504,7 +504,9 @@ func (n *workerNode) runJob(ctx context.Context, job jobEnvelope) {
 		if res.lost {
 			return
 		}
-		if _, err := n.out.Append(context.WithoutCancel(ctx), []resultEnvelope{res}); err != nil && ctx.Err() == nil {
+		if _, err := patiently(context.WithoutCancel(ctx), belowFloor, func() ([]int64, error) {
+			return n.out.Append(context.WithoutCancel(ctx), []resultEnvelope{res})
+		}); err != nil && ctx.Err() == nil {
 			n.log.Error("wings: could not deliver a result", "job", job.ID, "err", err)
 		}
 		return

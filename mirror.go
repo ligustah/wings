@@ -88,11 +88,9 @@ func (m *mirror) resume(ctx context.Context) (int64, error) {
 // result is delivered, so a result a caller saw is always one that was written
 // down — the other order would leave recovery seeing a delivered job as outstanding.
 func (m *mirror) append(ctx context.Context, source int64, res resultEnvelope) error {
-	if _, err := m.stream.Append(ctx, []mirroredResult{{
-		Source: source,
-		Result: res,
-		Worker: m.worker,
-	}}); err != nil {
+	if _, err := patiently(ctx, turnedAway, func() ([]int64, error) {
+		return m.stream.Append(ctx, []mirroredResult{{Source: source, Result: res, Worker: m.worker}})
+	}); err != nil {
 		return fmt.Errorf("wings: mirror result %s from %s: %w", res.ID, m.worker, err)
 	}
 	m.next = source + 1

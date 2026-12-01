@@ -71,7 +71,7 @@ func (l *machineLog) write(ctx context.Context, rec machineRecord) error {
 		return nil
 	}
 	rec.At = time.Now()
-	if _, err := l.stream.Append(ctx, []machineRecord{rec}); err != nil {
+	if _, err := patiently(ctx, turnedAway, func() ([]int64, error) { return l.stream.Append(ctx, []machineRecord{rec}) }); err != nil {
 		return fmt.Errorf("wings: record machine %s as %s: %w", rec.Lease, rec.Kind, err)
 	}
 	return nil

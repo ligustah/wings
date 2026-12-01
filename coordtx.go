@@ -162,7 +162,7 @@ func (a *coordOutputs) appendLog(ctx context.Context, name string, rec *protos.L
 		}
 		a.logStream = st
 	}
-	if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) {
+	if _, err := patiently(ctx, turnedAway, func() ([]int64, error) {
 		return dsclient.Output(a.tx, a.logStream).Append(ctx, []*protos.LogRecord{rec})
 	}); err != nil {
 		a.err = fmt.Errorf("wings: write log of %s: %w", a.id, err)
@@ -180,7 +180,7 @@ func (a *coordOutputs) appendEvent(ctx context.Context, s *dsclient.Stream[*prot
 	if err := a.begin(ctx); err != nil {
 		return err
 	}
-	if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) { return dsclient.Output(a.tx, s).Append(ctx, []*protos.Event{ev}) }); err != nil {
+	if _, err := patiently(ctx, turnedAway, func() ([]int64, error) { return dsclient.Output(a.tx, s).Append(ctx, []*protos.Event{ev}) }); err != nil {
 		a.err = fmt.Errorf("wings: write output of %s: %w", a.id, err)
 		return a.err
 	}
@@ -496,11 +496,13 @@ func (tx *coordTx) Commit(ctx context.Context) error { return tx.out.commitIfDue
 func (tx *coordTx) Flush(ctx context.Context) error  { return tx.out.commit(ctx) }
 
 // refusalRetries bounds patiently: some 30s.
-const refusalRetries = 200
+var refusalRetries = 200
 
 // patiently runs op again while it fails as retry says, for up to some 30s or
 // until ctx ends. After a restart a broker refuses for a moment and asks for a
-// retry; op must be safe to repeat after such a failure.
+// retry; op must be safe to repeat after such a failure. A write refused for
+// too few in-sync copies is retried until ctx ends, since a replica catching up
+// can take minutes; under a ctx that cannot end it counts like any refusal.
 func patiently[T any](ctx context.Context, retry func(error) bool, op func() (T, error)) (T, error) {
 	var (
 		v   T
@@ -509,6 +511,9 @@ func patiently[T any](ctx context.Context, retry func(error) bool, op func() (T,
 	for try := 0; try < refusalRetries; try++ {
 		if v, err = op(); err == nil || !retry(err) {
 			return v, err
+		}
+		if belowFloor(err) && ctx.Done() != nil {
+			try--
 		}
 		select {
 		case <-ctx.Done():
@@ -527,3 +532,11 @@ func unavailable(err error) bool { return status.Code(err) == codes.Unavailable 
 // caught up with the cluster: the retry for a write that must not land twice,
 // a transactional one included, which is resent in the same transaction.
 func notCaughtUp(err error) bool { return errors.Is(err, dswire.ErrNotCaughtUp) }
+
+// belowFloor is a write refused unexecuted because too few copies of its
+// stream are in sync to acknowledge it: see [P2P.ReplicationFactor].
+func belowFloor(err error) bool { return errors.Is(err, dswire.ErrBelowInSyncFloor) }
+
+// turnedAway is a write a broker refused without executing it, so resending
+// it, in the same transaction if it has one, cannot land it twice.
+func turnedAway(err error) bool { return notCaughtUp(err) || belowFloor(err) }

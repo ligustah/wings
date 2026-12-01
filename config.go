@@ -272,6 +272,8 @@ type Config struct {
 type P2P struct {
 	// ReplicationFactor is how many nodes hold a copy of each stream. Zero uses
 	// the default (3); a cluster smaller than this replicates to every node.
+	// From 3 up, a write is acknowledged only once two copies hold it, and waits
+	// while fewer are in sync; a stream down to its last copy still takes writes.
 	ReplicationFactor int
 
 	// OverlayControl and OverlayAuthKey, when set, enrol every node — the

@@ -308,6 +308,12 @@ when leadership of a stream moves, compute follows it to a node that already has
 replica rather than copying anything home. The coordinator stays the sole consensus
 node; workers are non-voting replica holders.
 
+From a replication factor of 3, a write is acknowledged only once two copies hold it.
+While fewer are in sync, such as when a replacement replica is catching up after a
+loss, writes wait instead of resting on one copy. Once a stream is down to its last
+assigned copy, it keeps taking writes rather than stopping the run, so a further loss
+before repair can still lose them.
+
 It is orthogonal to `-target`: `-p2p` over `local` is a loopback cluster of child
 processes for testing, over `remote` a cluster across machines.
 

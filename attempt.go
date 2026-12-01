@@ -119,7 +119,7 @@ func (a *attemptOutputs) append[T any](ctx context.Context, s *dsclient.Stream[T
 	if err := a.begin(ctx); err != nil {
 		return err
 	}
-	if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) { return dsclient.Output(a.tx, s).Append(ctx, values) }); err != nil {
+	if _, err := patiently(ctx, turnedAway, func() ([]int64, error) { return dsclient.Output(a.tx, s).Append(ctx, values) }); err != nil {
 		return a.fail(fmt.Errorf("wings: write output of job %s: %w", a.job, err))
 	}
 	return nil
@@ -147,7 +147,7 @@ func (a *attemptOutputs) appendLog(ctx context.Context, name string, rec *protos
 		}
 		a.logStream = st
 	}
-	if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) {
+	if _, err := patiently(ctx, turnedAway, func() ([]int64, error) {
 		return dsclient.Output(a.tx, a.logStream).Append(ctx, []*protos.LogRecord{rec})
 	}); err != nil {
 		return a.fail(fmt.Errorf("wings: write log of job %s: %w", a.job, err))
@@ -165,7 +165,7 @@ func (a *attemptOutputs) appendEvents(ctx context.Context, s *dsclient.Stream[*p
 	if err := a.begin(ctx); err != nil {
 		return err
 	}
-	if _, err := patiently(ctx, notCaughtUp, func() ([]int64, error) { return dsclient.Output(a.tx, s).Append(ctx, values) }); err != nil {
+	if _, err := patiently(ctx, turnedAway, func() ([]int64, error) { return dsclient.Output(a.tx, s).Append(ctx, values) }); err != nil {
 		return a.fail(fmt.Errorf("wings: write output of job %s: %w", a.job, err))
 	}
 	return nil
