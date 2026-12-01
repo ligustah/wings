@@ -3,14 +3,12 @@ package gcp
 import (
 	"context"
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"time"
 
 	compute "cloud.google.com/go/compute/apiv1"
 	"cloud.google.com/go/compute/apiv1/computepb"
-	"github.com/ligustah/wings"
 	"google.golang.org/api/cloudbilling/v1"
 	"google.golang.org/api/option"
 )
@@ -127,64 +125,3 @@ func hourlyPrice(ctx context.Context, cfg Config) (perHour float64, cpus int32, 
 	}
 	return float64(mt.GetGuestCpus())*r.core + float64(mt.GetMemoryMb())/1024*r.ram, mt.GetGuestCpus(), nil
 }
-
-// lookUpPrice starts reading what this provisioner's machines cost, once and in
-// the background, so a create does not wait on the catalog. Failure is logged
-// once and leaves the price unknown.
-func (p *gcpProvisioner) lookUpPrice(ctx context.Context) {
-	p.priceOnce.Do(func() {
-		go func() {
-			perHour, cpus, err := hourlyPrice(context.WithoutCancel(ctx), p.cfg)
-			if err != nil {
-				p.cfg.Logger.Info("wings: machines will be placed without their price", "type", p.cfg.MachineType, "zone", p.cfg.Zone, "err", err)
-			} else {
-				p.perHour.Store(math.Float64bits(perHour))
-				p.cpus.Store(cpus) // last: perJob takes a known cpus to mean a known price
-			}
-			p.priced.Store(true)
-			p.logPrice()
-		}()
-	})
-}
-
-// logPrice says what a job costs on this provisioner's machines, once both the
-// price and how many jobs a machine runs are known.
-func (p *gcpProvisioner) logPrice() {
-	if p.group != nil {
-		p.group.logPrices()
-		return
-	}
-	if p.slots == nil || p.slots.Load() == nil || p.cpus.Load() <= 0 {
-		return
-	}
-	p.priceLogged.Do(func() { p.logPriceLine(*p.slots.Load()) })
-}
-
-func (p *gcpProvisioner) logPriceLine(slots func(cpus, cores int) int) {
-	jobs := max(1, slots(int(p.cpus.Load()), p.cores()))
-	perHour := math.Float64frombits(p.perHour.Load())
-	p.cfg.Logger.Info("wings: machine price", "type", p.cfg.MachineType, "zone", p.cfg.Zone, "spot", p.cfg.Preemptible,
-		"usd_per_job_hour", fmt.Sprintf("%.4f", perHour/float64(jobs)), "jobs", jobs,
-		"usd_per_hour", fmt.Sprintf("%.4f", perHour))
-}
-
-// perJob is what one job's slot on its machines costs per hour, given how many
-// jobs a machine of so many vCPUs and cores runs (one per vCPU when slots is
-// nil); zero until known.
-func (p *gcpProvisioner) perJob(slots func(cpus, cores int) int) float64 {
-	n := int(p.cpus.Load())
-	if n <= 0 {
-		return 0
-	}
-	jobs := n
-	if slots != nil {
-		jobs = max(1, slots(n, p.cores()))
-	}
-	return math.Float64frombits(p.perHour.Load()) / float64(jobs)
-}
-
-// HourlyPrice implements [wings.Priced]: the price looked up for its
-// provisioner's machines, zero until known.
-func (m *gcpMachine) HourlyPrice() float64 { return math.Float64frombits(m.prov.perHour.Load()) }
-
-var _ wings.Priced = (*gcpMachine)(nil)

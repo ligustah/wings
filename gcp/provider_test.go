@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/ligustah/wings/cloud"
 )
 
 func TestInferProject(t *testing.T) {
@@ -33,7 +35,7 @@ func TestInferProject(t *testing.T) {
 }
 
 func TestFallbacksTryEachTypeInEveryZone(t *testing.T) {
-	got := fallbacks(Config{Project: "p"}, splitList("europe-west1-b, europe-west1-c"), splitList("c3d-highcpu-16,c4-highcpu-16"))
+	got := fallbacks(Config{Project: "p"}, cloud.SplitList("europe-west1-b, europe-west1-c"), cloud.SplitList("c3d-highcpu-16,c4-highcpu-16"))
 	want := []string{
 		"europe-west1-b/c3d-highcpu-16", "europe-west1-c/c3d-highcpu-16",
 		"europe-west1-b/c4-highcpu-16", "europe-west1-c/c4-highcpu-16",

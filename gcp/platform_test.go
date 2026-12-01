@@ -1,7 +1,6 @@
 package gcp
 
 import (
-	"log/slog"
 	"strings"
 	"testing"
 )
@@ -37,36 +36,6 @@ func TestEachMachineTypeGetsAnImageAndDiskItTakes(t *testing.T) {
 	}
 }
 
-// THE POINT: a machine type whose CPU no embedded worker runs on is never
-// launched, and a binary that carries none launches any.
-func TestMachineTypesWithoutAWorkerAreSkipped(t *testing.T) {
-	cfgs := fallbacks(Config{}, []string{"z-a", "z-b"}, []string{"c4a-standard-4", "n4-standard-4"})
-	log := slog.New(slog.DiscardHandler)
-
-	got, err := withWorkers(cfgs, []string{"linux/amd64"}, log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range got {
-		if c.MachineType != "n4-standard-4" {
-			t.Errorf("%s kept with only an amd64 worker embedded", c.MachineType)
-		}
-	}
-	if len(got) != 2 {
-		t.Errorf("%d configs kept, want n4 in both zones", len(got))
-	}
-
-	if got, _ := withWorkers(cfgs, []string{"linux/amd64", "linux/arm64"}, log); len(got) != 4 {
-		t.Errorf("%d configs kept with both workers embedded, want all 4", len(got))
-	}
-	if got, _ := withWorkers(cfgs, nil, log); len(got) != 4 {
-		t.Errorf("%d configs kept with no worker embedded, want all 4", len(got))
-	}
-	if _, err := withWorkers(cfgs[:2], []string{"linux/amd64"}, log); err == nil || !strings.Contains(err.Error(), "-worker") {
-		t.Errorf("only Arm types with an amd64 worker: %v, want a refusal naming -worker", err)
-	}
-}
-
 // THE POINT: a machine type's cores are its vCPUs over its threads a core, two
 // on most x86 families and one on Arm and the HPC and t2d families.
 func TestMachineTypesKnowTheirCores(t *testing.T) {
@@ -78,9 +47,7 @@ func TestMachineTypesKnowTheirCores(t *testing.T) {
 		"t2a-standard-8": 8,
 		"t2d-standard-8": 8,
 	} {
-		p := New(Config{MachineType: typ}).(*gcpProvisioner)
-		p.cpus.Store(8)
-		if got := p.cores(); got != want {
+		if got := coresOf(typ, 8); got != want {
 			t.Errorf("%s: %d cores, want %d", typ, got, want)
 		}
 	}

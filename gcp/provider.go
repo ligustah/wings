@@ -1,20 +1,14 @@
 package gcp
 
 import (
-	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"log/slog"
 	"os"
-	"slices"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"time"
 
 	"github.com/ligustah/wings"
+	"github.com/ligustah/wings/cloud"
 )
 
 // Importing this package registers the "gcp" provider, so a program can select
@@ -77,158 +71,15 @@ func (p *provider) New() (wings.Provisioner, error) {
 		NamePrefix:  p.namePrefix,
 		User:        p.user,
 	}
-	cfgs := fallbacks(cfg, splitList(p.zone), splitList(p.machineType))
+	cfgs := fallbacks(cfg, cloud.SplitList(p.zone), cloud.SplitList(p.machineType))
 	if len(cfgs) == 0 {
 		return nil, errors.New("-gcp.zone is required")
 	}
-	cfgs, err := withWorkers(cfgs, wings.EmbeddedWorkers(), slog.Default())
+	offers, err := cloud.WithWorkers(offersOf(cfgs), wings.EmbeddedWorkers(), slog.Default())
 	if err != nil {
 		return nil, err
 	}
-	if len(cfgs) == 1 {
-		return New(cfgs[0]), nil
-	}
-	c := &cheapestFirst{ps: make([]*gcpProvisioner, len(cfgs))}
-	for i, cfg := range cfgs {
-		p := New(cfg).(*gcpProvisioner)
-		p.slots, p.group = &c.slots, c
-		c.ps[i] = p
-	}
-	for _, p := range c.ps {
-		p.lookUpPrice(context.Background())
-	}
-	return c, nil
-}
-
-// cheapestFirst tries its provisioners in the order given until every one's
-// price is known, and from then on cheapest per job first, the order given
-// among equals.
-type cheapestFirst struct {
-	ps          []*gcpProvisioner
-	slots       atomic.Pointer[func(cpus, cores int) int]
-	cost        atomic.Pointer[func(kind string) (float64, bool)]
-	priceLogged sync.Once
-}
-
-var (
-	_ wings.Reattacher = (*cheapestFirst)(nil)
-	_ wings.JobSized   = (*cheapestFirst)(nil)
-	_ wings.Kinded     = (*cheapestFirst)(nil)
-)
-
-// Kinds implements [wings.Kinded]: one kind per machine type, tried across its
-// zones.
-func (c *cheapestFirst) Kinds() []wings.Kind {
-	var out []wings.Kind
-	byType := map[string]*cheapestFirst{}
-	for _, p := range c.ps {
-		t := p.cfg.MachineType
-		k := byType[t]
-		if k == nil {
-			k = &cheapestFirst{}
-			byType[t] = k
-			out = append(out, wings.Kind{Name: t, Provisioner: k})
-		}
-		k.ps = append(k.ps, p)
-	}
-	return out
-}
-
-// RankBy implements [wings.Kinded]: once cost knows every machine type, they are
-// tried cheapest by it first.
-func (c *cheapestFirst) RankBy(cost func(kind string) (float64, bool)) { c.cost.Store(&cost) }
-
-// SizeJobs implements [wings.JobSized].
-func (c *cheapestFirst) SizeJobs(slots func(cpus, cores int) int) {
-	c.slots.Store(&slots)
-	c.logPrices()
-}
-
-// logPrices logs every provisioner's price, cheapest per job first, once all
-// the lookups are over and jobs are sized.
-func (c *cheapestFirst) logPrices() {
-	s := c.slots.Load()
-	if s == nil || slices.ContainsFunc(c.ps, func(p *gcpProvisioner) bool { return !p.priced.Load() }) {
-		return
-	}
-	c.priceLogged.Do(func() {
-		order := slices.Clone(c.ps)
-		slices.SortStableFunc(order, func(a, b *gcpProvisioner) int { return cmp.Compare(a.perJob(*s), b.perJob(*s)) })
-		for _, p := range order {
-			if p.cpus.Load() > 0 {
-				p.logPriceLine(*s)
-			}
-		}
-	})
-}
-
-func (c *cheapestFirst) order() []*gcpProvisioner {
-	var slots func(int, int) int
-	if s := c.slots.Load(); s != nil {
-		slots = *s
-	}
-	order := slices.Clone(c.ps)
-	if !slices.ContainsFunc(order, func(p *gcpProvisioner) bool { return p.perJob(slots) == 0 }) {
-		slices.SortStableFunc(order, func(a, b *gcpProvisioner) int { return cmp.Compare(a.perJob(slots), b.perJob(slots)) })
-	}
-	if cost := c.cost.Load(); cost != nil {
-		measured := map[string]float64{}
-		for _, p := range order {
-			v, ok := (*cost)(p.cfg.MachineType)
-			if !ok {
-				return order
-			}
-			measured[p.cfg.MachineType] = v
-		}
-		slices.SortStableFunc(order, func(a, b *gcpProvisioner) int {
-			return cmp.Compare(measured[a.cfg.MachineType], measured[b.cfg.MachineType])
-		})
-	}
-	return order
-}
-
-func (c *cheapestFirst) chain() wings.Reattacher {
-	order := c.order()
-	specs := make([]wings.ProvisionerSpec, len(order))
-	for i, p := range order {
-		specs[i] = wings.ProvisionerSpec{Provisioner: p}
-	}
-	return wings.Provisioners(specs...).(wings.Reattacher)
-}
-
-func (c *cheapestFirst) Provision(ctx context.Context, leases []string) ([]wings.Machine, error) {
-	c.awaitPrices(ctx)
-	return c.chain().Provision(ctx, leases)
-}
-
-// priceWait bounds how long a provision waits on price lookups still out, after
-// which it takes the types in the order given.
-var priceWait = 30 * time.Second
-
-// awaitPrices waits for every price lookup to finish, up to priceWait, so the
-// first machines are the cheapest rather than the first listed.
-func (c *cheapestFirst) awaitPrices(ctx context.Context) {
-	unpriced := func() bool {
-		return slices.ContainsFunc(c.ps, func(p *gcpProvisioner) bool { return !p.priced.Load() })
-	}
-	if !unpriced() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, priceWait)
-	defer cancel()
-	t := time.NewTicker(50 * time.Millisecond)
-	defer t.Stop()
-	for unpriced() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
-}
-
-func (c *cheapestFirst) Reattach(ctx context.Context, leases []string) ([]wings.Machine, error) {
-	return c.chain().Reattach(ctx, leases)
+	return cloud.New(offers, options(cfgs)), nil
 }
 
 // fallbacks is base in every zone for each machine type, in the order they are
@@ -243,16 +94,6 @@ func fallbacks(base Config, zones, types []string) []Config {
 			c := base
 			c.Zone, c.MachineType = z, t
 			out = append(out, c)
-		}
-	}
-	return out
-}
-
-func splitList(s string) []string {
-	var out []string
-	for part := range strings.SplitSeq(s, ",") {
-		if part = strings.TrimSpace(part); part != "" {
-			out = append(out, part)
 		}
 	}
 	return out
