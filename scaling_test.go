@@ -516,17 +516,23 @@ func TestAScaleUpDoesNotWaitOnAMachineBeingDeleted(t *testing.T) {
 }
 
 // THE POINT: a pass over a worker's catalog that was under way when the worker
-// was retired fails against its closed machine; that is no news, so it is not
-// warned about, while the same failure on a worker still in the fleet is.
+// was retired, or after it said its machine is being taken back, fails against
+// its closed machine; that is no news, so it is not warned about, while the same
+// failure on a worker still in the fleet is.
 func TestAnOutputErrorFromAWorkerNoLongerInTheFleetIsNotWarned(t *testing.T) {
 	var buf bytes.Buffer
+	leaving := &workerConn{id: "leaving"}
+	leaving.dead.Store(true)
 	c := &Cluster{ctx: t.Context(), log: slog.New(slog.NewTextHandler(&buf, nil)),
-		workers: []*workerConn{{id: "kept"}}}
+		workers: []*workerConn{{id: "kept"}, leaving}}
 	refused := errors.New("connection refused")
 
-	_ = c.onOutputError(dsclient.MirrorCandidate{Source: "retired"}, refused)
+	for _, gone := range []string{"retired", "leaving"} {
+		_ = c.onOutputError(dsclient.MirrorCandidate{Source: gone}, refused)
+		c.onDiscoveryDegraded(gone, refused)
+	}
 	if buf.Len() != 0 {
-		t.Fatalf("warned about a retired worker: %s", buf.String())
+		t.Fatalf("warned about a worker that is gone: %s", buf.String())
 	}
 	_ = c.onOutputError(dsclient.MirrorCandidate{Source: "kept"}, refused)
 	if !strings.Contains(buf.String(), "worker=kept") {

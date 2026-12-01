@@ -242,13 +242,8 @@ func (c *Cluster) startOutputMirror() error {
 			}
 			return dsclient.MirrorTarget{}, dsclient.ErrSkipStream
 		},
-		OnStreamError: c.onOutputError,
-		OnDiscoveryDegraded: func(source string, err error) {
-			// Falling back to polling still works, but silently adds minutes of
-			// lag on a fleet that retires idle machines — worth a line.
-			c.log.Warn("wings: cannot follow a worker's new streams; falling back to polling",
-				"worker", source, "every", outputDiscover, "err", err)
-		},
+		OnStreamError:       c.onOutputError,
+		OnDiscoveryDegraded: c.onDiscoveryDegraded,
 	})
 	if err != nil {
 		return fmt.Errorf("wings: set up output storage: %w", err)
@@ -272,13 +267,28 @@ func (c *Cluster) onOutputError(cand dsclient.MirrorCandidate, err error) error 
 	if c.ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		return nil
 	}
-	c.mu.Lock()
-	inFleet := slices.ContainsFunc(c.workers, func(w *workerConn) bool { return w.id == cand.Source })
-	c.mu.Unlock()
-	if inFleet {
+	if c.liveWorker(cand.Source) {
 		c.log.Warn("wings: keeping worker output", "worker", cand.Source, "stream", cand.Stream, "err", err)
 	}
 	return nil
+}
+
+// onDiscoveryDegraded warns that a live worker's new streams are found only by
+// polling, which silently adds minutes of lag on a fleet that retires idle
+// machines.
+func (c *Cluster) onDiscoveryDegraded(source string, err error) {
+	if c.ctx.Err() == nil && c.liveWorker(source) {
+		c.log.Warn("wings: cannot follow a worker's new streams; falling back to polling",
+			"worker", source, "every", outputDiscover, "err", err)
+	}
+}
+
+// liveWorker reports whether id is in the fleet and not known lost: a worker
+// that said its machine is being taken back stays listed until it is reaped.
+func (c *Cluster) liveWorker(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.ContainsFunc(c.workers, func(w *workerConn) bool { return w.id == id && !w.dead.Load() })
 }
 
 func (c *Cluster) mirrorSources(shared *dsclient.Client) []dsclient.MirrorSource {
