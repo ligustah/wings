@@ -37,6 +37,9 @@ func (o *offer) Price(ctx context.Context) (cloud.Price, error) {
 	}
 	v := types.InstanceTypes[0].VCpuInfo
 	p := cloud.Price{CPUs: int(awssdk.ToInt32(v.DefaultVCpus)), Cores: int(awssdk.ToInt32(v.DefaultCores)), Spot: o.cfg.Spot}
+	if m := types.InstanceTypes[0].MemoryInfo; m != nil {
+		p.MemoryGB = float64(awssdk.ToInt64(m.SizeInMiB)) / 1024
+	}
 	if p.Cores == 0 {
 		p.Cores = p.CPUs
 	}

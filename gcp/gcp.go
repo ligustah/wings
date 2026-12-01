@@ -148,12 +148,12 @@ func (o *offer) Zone() string     { return o.cfg.Zone }
 func (o *offer) Platform() string { return platformOf(o.cfg.MachineType) }
 
 func (o *offer) Price(ctx context.Context) (cloud.Price, error) {
-	perHour, cpus, err := hourlyPrice(ctx, o.cfg)
+	perHour, cpus, memGB, err := hourlyPrice(ctx, o.cfg)
 	if err != nil {
 		return cloud.Price{}, err
 	}
 	return cloud.Price{
-		PerHour: perHour, CPUs: int(cpus), Cores: coresOf(o.cfg.MachineType, int(cpus)),
+		PerHour: perHour, CPUs: int(cpus), Cores: coresOf(o.cfg.MachineType, int(cpus)), MemoryGB: memGB,
 		Spot: o.cfg.Preemptible, ValidFor: priceValidity,
 	}, nil
 }

@@ -160,14 +160,27 @@ func TestFallbacksLaunchTheCheapestPerJobFirst(t *testing.T) {
 
 	// Three vCPUs a job: each type runs one job, the 8-vCPU type two, so the
 	// 2-vCPU type is cheapest at $0.10 a job, then $0.16, then $0.20.
-	f.SizeJobs(func(cpus, cores int) int { return cpus / 3 })
+	f.SizeJobs(func(m wings.MachineSize) int { return m.CPUs / 3 })
 	if got := names(f.order()); got != "e2-standard-2 t2d-standard-4 n2-standard-8" {
 		t.Fatalf("three vCPUs a job, order %s", got)
 	}
 	// By cores: one job a core makes the 8-vCPU type four jobs at $0.10.
-	f.SizeJobs(func(cpus, cores int) int { return cores })
+	f.SizeJobs(func(m wings.MachineSize) int { return m.Cores })
 	if got := names(f.order()); got != "t2d-standard-4 n2-standard-8 e2-standard-2" {
 		t.Fatalf("a job a core, order %s", got)
+	}
+
+	// By memory: 9 GiB a job fits one on the 2-vCPU type's 8 GiB ($0.10) and the
+	// 4-vCPU type's 16 ($0.16), three on the 8-vCPU type's 32 ($0.133).
+	for _, o := range []*fakeOffer{big, cheap, small} {
+		o.price.MemoryGB = float64(4 * o.price.CPUs)
+	}
+	settle(f)
+	expire(f)
+	settle(f)
+	f.SizeJobs(func(m wings.MachineSize) int { return int(m.MemoryGB / 9) })
+	if got := names(f.order()); got != "e2-standard-2 n2-standard-8 t2d-standard-4" {
+		t.Fatalf("9 GiB a job, order %s", got)
 	}
 
 	unknown := priced("c3-standard-4", 0, 0)
@@ -191,7 +204,7 @@ func TestPricesAreLoggedPerJobCheapestFirst(t *testing.T) {
 		priced("c2d-highcpu-8", 0.0483, 8),
 		&fakeOffer{typ: "e2-highcpu-8", priceErr: errors.New("not listed")},
 		last)
-	f.SizeJobs(func(cpus, cores int) int { return cpus / 2 })
+	f.SizeJobs(func(m wings.MachineSize) int { return m.CPUs / 2 })
 	settle(f)
 	if strings.Contains(buf.String(), "machine price") {
 		t.Fatalf("logged before every lookup was over: %s", buf.String())

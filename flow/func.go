@@ -49,10 +49,19 @@ type Bounds struct {
 	Start time.Duration
 }
 
+// Resources is what one call of a function needs of the machine it runs on.
+// Zero means nothing beyond the cluster's per-job defaults. See [WithResources].
+type Resources struct {
+	CPUs     float64 // hardware threads (vCPUs)
+	Cores    float64 // physical cores
+	MemoryGB float64 // GiB of memory
+}
+
 // definition is what an [Option] configures at [Define] time.
 type definition struct {
-	name   string
-	bounds Bounds
+	name      string
+	bounds    Bounds
+	resources Resources
 	// stands names the functions a benchmark stands for; see [StandsFor].
 	stands []func() string
 }
@@ -80,6 +89,33 @@ func WithTimeout(d time.Duration) Option {
 // must heartbeat, or it is moved on every machine in turn.
 func WithHeartbeatTimeout(d time.Duration) Option {
 	return func(def *definition) { def.bounds.Heartbeat = d }
+}
+
+// WithResources declares what one call needs of its machine, so a worker runs
+// no more calls at once than its CPUs, cores and memory can hold.
+func WithResources(r Resources) Option {
+	return func(def *definition) { def.resources = r }
+}
+
+// LargestResources is, for each resource, the most any function defined in
+// this process declares. For executors.
+func LargestResources() Resources {
+	declaredMu.Lock()
+	defer declaredMu.Unlock()
+	return largest
+}
+
+var (
+	declaredMu sync.Mutex
+	largest    Resources
+)
+
+func declare(r Resources) {
+	declaredMu.Lock()
+	defer declaredMu.Unlock()
+	largest = Resources{
+		CPUs: max(largest.CPUs, r.CPUs), Cores: max(largest.Cores, r.Cores), MemoryGB: max(largest.MemoryGB, r.MemoryGB),
+	}
 }
 
 // WithStartTimeout bounds how long a call may wait in a queue before it begins;
@@ -121,6 +157,7 @@ func defineAt[In, Out any](fn func(Context, In) (Out, error), cfg definition, si
 		inCodec:  dswire.ReflectCodec[In]{New: allocator[In]()},
 		outCodec: dswire.ReflectCodec[Out]{New: allocator[Out]()},
 	}
+	declare(cfg.resources)
 	if cfg.name != "" {
 		register(d)
 	} else {

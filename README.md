@@ -81,7 +81,7 @@ history — a coordinator restarted over the same `-dir` replays the recorded in
 A coordinator started over a `-dir` that already holds a cluster carries on every run
 left unfinished there, beside the one it was asked to run — with no workflow named, it
 resumes them alone. Each setting whose flag is not given (the fleet's size and scaling,
-`-concurrency`, `-cpus-per-job` or `-cores-per-job`, the bounds and attempts, retention, `-compression`,
+`-concurrency`, `-cpus-per-job` or `-cores-per-job`, `-mem-per-job`, the bounds and attempts, retention, `-compression`,
 `-commit-interval`, `-preempt-after`) is the one the cluster last ran with.
 
 ## Build
@@ -248,6 +248,14 @@ For a fleet of mixed machine types, leave `-concurrency` unset and give
 many CPUs of its own machine, rounded down and at least one. `-cores-per-job` counts
 physical cores instead of hardware threads, so a fleet mixing machines with SMT (two
 threads a core, most x86) and without (Arm, t2d) gives a job the same share of each.
+`-mem-per-job` adds memory (GiB): a machine runs no more jobs than its scarcest
+resource holds, so 6 GiB a job runs two on a 16 GiB machine with CPUs to spare.
+An activity can declare more than these defaults where it is defined; every
+worker is then sized for the most any activity declares:
+
+```go
+var Simulate = flow.Define(simulate, flow.WithResources(flow.Resources{Cores: 1, MemoryGB: 6}))
+```
 
 While the fleet is above its floor, wings also packs it: when one worker's threads
 fit in the room the others have, and moving them is cheap, that worker is emptied

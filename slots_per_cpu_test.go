@@ -4,8 +4,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
+
+	"github.com/ligustah/wings/flow"
 )
 
 // THE POINT: with no fixed concurrency, each worker gives every thread
@@ -25,7 +26,8 @@ func TestCPUsPerJobSizesEachWorkerByItsMachine(t *testing.T) {
 		{0, 1.5, 6, 4},
 		{3, 2, 32, 3},
 	} {
-		if got := workerSlots(tc.concurrency, tc.cpusPerJob, 0, tc.cpus, tc.cpus); got != tc.want {
+		c := Config{Concurrency: tc.concurrency, CPUsPerJob: tc.cpusPerJob}
+		if got := c.slots(MachineSize{CPUs: tc.cpus, Cores: tc.cpus}); got != tc.want {
 			t.Errorf("workerSlots(%d, %g, %d) = %d, want %d", tc.concurrency, tc.cpusPerJob, tc.cpus, got, tc.want)
 		}
 	}
@@ -35,7 +37,7 @@ func TestCPUsPerJobSizesEachWorkerByItsMachine(t *testing.T) {
 	for k, v := range env {
 		t.Setenv(k, v)
 	}
-	if got, want := slotsFromEnv(), workerSlots(0, 2, 0, runtime.NumCPU(), physicalCores()); got != want {
+	if got, want := slotsFromEnv(), (Config{CPUsPerJob: 2}).slots(thisMachine()); got != want {
 		t.Fatalf("a remote worker told %v runs %d; want %d", env, got, want)
 	}
 }
@@ -45,13 +47,13 @@ func TestCPUsPerJobSizesEachWorkerByItsMachine(t *testing.T) {
 // CPUsPerJob, and a remote worker is told it.
 func TestCoresPerJobSizesByPhysicalCores(t *testing.T) {
 	smt := Config{CoresPerJob: 1, CPUsPerJob: 4}
-	if got := smt.slots(8, 4); got != 4 {
+	if got := smt.slots(MachineSize{CPUs: 8, Cores: 4}); got != 4 {
 		t.Errorf("8 threads on 4 cores: %d jobs, want 4", got)
 	}
-	if got := smt.slots(8, 8); got != 8 {
+	if got := smt.slots(MachineSize{CPUs: 8, Cores: 8}); got != 8 {
 		t.Errorf("8 cores without SMT: %d jobs, want 8", got)
 	}
-	if got := (Config{CoresPerJob: 2}).slots(16, 8); got != 4 {
+	if got := (Config{CoresPerJob: 2}).slots(MachineSize{CPUs: 16, Cores: 8}); got != 4 {
 		t.Errorf("2 cores a job on 8: %d, want 4", got)
 	}
 
@@ -62,6 +64,49 @@ func TestCoresPerJobSizesByPhysicalCores(t *testing.T) {
 	}
 	if got, want := slotsFromEnv(), physicalCores(); got != want {
 		t.Fatalf("a remote worker told %v runs %d; want one a core, %d", env, got, want)
+	}
+}
+
+// THE POINT: a machine runs as many jobs as its scarcest resource holds: memory
+// per job caps a machine with CPUs to spare, an activity declaring more than the
+// settings raises them, and a remote worker is told the whole shape.
+func TestMemoryPerJobCapsAMachinesJobs(t *testing.T) {
+	m := MachineSize{CPUs: 8, Cores: 4, MemoryGB: 16}
+	for _, tc := range []struct {
+		name     string
+		cfg      Config
+		declared flow.Resources
+		want     int
+	}{
+		{"CPUs only", Config{}, flow.Resources{}, 8},
+		{"memory binds", Config{MemoryPerJob: 6}, flow.Resources{}, 2},
+		{"CPUs bind", Config{CPUsPerJob: 4, MemoryPerJob: 2}, flow.Resources{}, 2},
+		{"an activity needs more memory", Config{MemoryPerJob: 2}, flow.Resources{MemoryGB: 5}, 3},
+		{"an activity needs cores", Config{}, flow.Resources{Cores: 2}, 2},
+		{"concurrency wins", Config{Concurrency: 6, MemoryPerJob: 16}, flow.Resources{}, 6},
+		{"more than the machine", Config{MemoryPerJob: 32}, flow.Resources{}, 1},
+	} {
+		if got := workerSlots(tc.cfg.Concurrency, tc.cfg.shapeWith(tc.declared), m); got != tc.want {
+			t.Errorf("%s: %d jobs, want %d", tc.name, got, tc.want)
+		}
+	}
+	if got := workerSlots(0, (Config{MemoryPerJob: 6}).shapeWith(flow.Resources{}), MachineSize{CPUs: 8, Cores: 8}); got != 8 {
+		t.Errorf("memory unknown: %d jobs, want memory left out, 8", got)
+	}
+
+	env := map[string]string{}
+	Config{CoresPerJob: 1, MemoryPerJob: 3}.setSlotsEnv(env)
+	if env[envCoresPerJob] != "1" || env[envMemPerJob] != "3" || env[envCPUsPerJob] != "" {
+		t.Fatalf("env %v, want cores and memory per job", env)
+	}
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	if got, want := slotsFromEnv(), (Config{CoresPerJob: 1, MemoryPerJob: 3}).slots(thisMachine()); got != want {
+		t.Fatalf("a remote worker told %v runs %d; want %d", env, got, want)
+	}
+	if machineMemoryGB() <= 0 {
+		t.Error("this machine's memory could not be read")
 	}
 }
 
@@ -104,10 +149,10 @@ func TestAutoscalingSizesNewWorkersByTheLiveOnes(t *testing.T) {
 
 type sizedCloud struct {
 	Provisioner
-	slots func(cpus, cores int) int
+	slots func(MachineSize) int
 }
 
-func (s *sizedCloud) SizeJobs(slots func(cpus, cores int) int) { s.slots = slots }
+func (s *sizedCloud) SizeJobs(slots func(MachineSize) int) { s.slots = slots }
 
 // THE POINT: a provider that weighs its machine types by what a job costs is
 // told how many jobs a machine of each size runs, as the workers will size
@@ -127,7 +172,7 @@ func TestAJobSizedProviderIsToldHowManyJobsAMachineRuns(t *testing.T) {
 	if cloud.slots == nil {
 		t.Fatal("the provider was never told how jobs are sized")
 	}
-	if got := cloud.slots(8, 4); got != 4 {
+	if got := cloud.slots(MachineSize{CPUs: 8, Cores: 4}); got != 4 {
 		t.Fatalf("an 8-CPU machine runs %d jobs, want 4", got)
 	}
 }

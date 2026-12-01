@@ -52,11 +52,17 @@ type Machine interface {
 }
 
 // JobSized is a [Provisioner] that weighs its machine types by what a job costs
-// on each. Optional: [Start] tells it how many jobs a worker on a machine of so
-// many hardware threads (vCPUs) and physical cores runs, before it provisions
-// anything.
+// on each. Optional: [Start] tells it how many jobs a worker on a machine of a
+// given size runs, before it provisions anything.
 type JobSized interface {
-	SizeJobs(slots func(cpus, cores int) int)
+	SizeJobs(slots func(MachineSize) int)
+}
+
+// MachineSize is what a machine has to run jobs on.
+type MachineSize struct {
+	CPUs     int     // hardware threads (vCPUs)
+	Cores    int     // physical cores
+	MemoryGB float64 // GiB; zero when unknown, and then memory does not limit
 }
 
 // Priced is a [Machine] that knows what it costs to keep running. Optional:

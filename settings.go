@@ -20,6 +20,7 @@ type settings struct {
 	Concurrency       int           `json:"concurrency,omitempty"`
 	CPUsPerJob        float64       `json:"cpusPerJob,omitempty"`
 	CoresPerJob       float64       `json:"coresPerJob,omitempty"`
+	MemoryPerJob      float64       `json:"memoryPerJob,omitempty"`
 	RetainHistory     bool          `json:"retainHistory,omitempty"`
 	RetainChannelData bool          `json:"retainChannelData,omitempty"`
 	JobTimeout        time.Duration `json:"jobTimeout,omitempty"`
@@ -41,6 +42,7 @@ func settingsOf(cfg Config) settings {
 	return settings{
 		Key: settingsKey, Workers: cfg.Workers, Scaling: cfg.Scaling,
 		Concurrency: cfg.Concurrency, CPUsPerJob: cfg.CPUsPerJob, CoresPerJob: cfg.CoresPerJob,
+		MemoryPerJob: cfg.MemoryPerJob,
 		RetainHistory: cfg.RetainHistory, RetainChannelData: cfg.RetainChannelData,
 		JobTimeout: cfg.JobTimeout, ReconnectTimeout: cfg.ReconnectTimeout, MaxAttempts: cfg.MaxAttempts,
 		Compression: cfg.Compression, CommitInterval: cfg.CommitInterval, PreemptAfter: cfg.PreemptAfter,
@@ -63,6 +65,7 @@ func (cfg *Config) inherit(s settings, given map[string]bool) {
 	if cfg.CPUsPerJob == 0 && cfg.CoresPerJob == 0 && !given["cpus-per-job"] && !given["cores-per-job"] {
 		cfg.CPUsPerJob, cfg.CoresPerJob = s.CPUsPerJob, s.CoresPerJob
 	}
+	take(&cfg.MemoryPerJob, s.MemoryPerJob, given["mem-per-job"])
 	take(&cfg.RetainHistory, s.RetainHistory, given["keep-history"])
 	take(&cfg.RetainChannelData, s.RetainChannelData, given["keep-channel-data"])
 	take(&cfg.JobTimeout, s.JobTimeout, given["job-timeout"])

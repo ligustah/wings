@@ -48,7 +48,8 @@ func fakeAWS(t *testing.T, ec2Answers map[string]string, priceList []string) []f
 }
 
 const m7a = `<instanceTypeSet><item><instanceType>m7a.2xlarge</instanceType>` +
-	`<vCpuInfo><defaultVCpus>8</defaultVCpus><defaultCores>8</defaultCores></vCpuInfo></item></instanceTypeSet>`
+	`<vCpuInfo><defaultVCpus>8</defaultVCpus><defaultCores>8</defaultCores></vCpuInfo>` +
+	`<memoryInfo><sizeInMiB>32768</sizeInMiB></memoryInfo></item></instanceTypeSet>`
 
 // THE POINT: a Spot offer is priced at the latest Spot price in its own zone,
 // an on-demand one at the region's list price, and both know their vCPUs and
@@ -72,15 +73,15 @@ func TestOffersArePricedFromEC2AndThePriceList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p != (cloud.Price{PerHour: 0.0682, CPUs: 8, Cores: 8, Spot: true, ValidFor: spotPriceValidity}) {
-		t.Fatalf("spot price %+v, want the latest $0.0682 and 8 vCPUs on 8 cores", p)
+	if p != (cloud.Price{PerHour: 0.0682, CPUs: 8, Cores: 8, MemoryGB: 32, Spot: true, ValidFor: spotPriceValidity}) {
+		t.Fatalf("spot price %+v, want the latest $0.0682 and 8 vCPUs on 8 cores with 32 GiB", p)
 	}
 
 	onDemand := offersOf([]Config{{Region: "eu-north-1", InstanceType: "m7a.2xlarge", ConfigOptions: opts}})[0]
 	if p, err = onDemand.Price(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if p != (cloud.Price{PerHour: 0.4637, CPUs: 8, Cores: 8, ValidFor: onDemandPriceValidity}) {
+	if p != (cloud.Price{PerHour: 0.4637, CPUs: 8, Cores: 8, MemoryGB: 32, ValidFor: onDemandPriceValidity}) {
 		t.Fatalf("on-demand price %+v, want $0.4637", p)
 	}
 }

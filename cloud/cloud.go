@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/ligustah/wings"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -52,10 +53,15 @@ type Price struct {
 	PerHour float64
 	// CPUs counts hardware threads (vCPUs); Cores counts physical cores.
 	CPUs, Cores int
+	MemoryGB    float64
 	Spot        bool
 	// ValidFor is how long the price holds before it is read again; zero
 	// means an hour.
 	ValidFor time.Duration
+}
+
+func (p Price) size() wings.MachineSize {
+	return wings.MachineSize{CPUs: p.CPUs, Cores: p.Cores, MemoryGB: p.MemoryGB}
 }
 
 // Access is the SSH login a machine must accept: User, with the public key in

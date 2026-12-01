@@ -49,7 +49,7 @@ type shared struct {
 	dial func(ctx context.Context, addr string, a Access, key sshSigner, opts Options) (conn, error)
 	all  []*entry
 
-	slots       atomic.Pointer[func(cpus, cores int) int]
+	slots       atomic.Pointer[func(wings.MachineSize) int]
 	rank        atomic.Pointer[wings.Ranking]
 	priceLogged sync.Once
 }
@@ -70,7 +70,7 @@ var (
 var priceWait = 30 * time.Second
 
 // SizeJobs implements [wings.JobSized], and starts looking up prices.
-func (f *Fleet) SizeJobs(slots func(cpus, cores int) int) {
+func (f *Fleet) SizeJobs(slots func(wings.MachineSize) int) {
 	f.s.slots.Store(&slots)
 	f.refreshPrices(context.Background())
 	f.s.logPrices()
@@ -203,7 +203,7 @@ func (f *Fleet) awaitPrices(ctx context.Context) {
 	}
 }
 
-func (s *shared) slotsFunc() func(cpus, cores int) int {
+func (s *shared) slotsFunc() func(wings.MachineSize) int {
 	if p := s.slots.Load(); p != nil {
 		return *p
 	}
@@ -226,7 +226,7 @@ func (s *shared) logPrices() {
 			if p.CPUs <= 0 {
 				continue
 			}
-			jobs := max(1, slots(p.CPUs, p.Cores))
+			jobs := max(1, slots(p.size()))
 			s.opts.Logger.Info("wings: machine price", "type", e.o.Type(), "zone", e.o.Zone(), "spot", p.Spot,
 				"usd_per_job_hour", fmt.Sprintf("%.4f", p.PerHour/float64(jobs)), "jobs", jobs,
 				"usd_per_hour", fmt.Sprintf("%.4f", p.PerHour))
@@ -311,14 +311,14 @@ func (e *entry) price() Price {
 // perJob is what one job's slot costs per hour, given how many jobs a machine
 // of so many vCPUs and cores runs (one per vCPU when slots is nil); zero until
 // known.
-func (e *entry) perJob(slots func(cpus, cores int) int) float64 {
+func (e *entry) perJob(slots func(wings.MachineSize) int) float64 {
 	p := e.price()
 	if p.CPUs <= 0 {
 		return 0
 	}
 	jobs := p.CPUs
 	if slots != nil {
-		jobs = max(1, slots(p.CPUs, p.Cores))
+		jobs = max(1, slots(p.size()))
 	}
 	return p.PerHour / float64(jobs)
 }

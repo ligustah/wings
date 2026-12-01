@@ -113,29 +113,30 @@ func regionOf(zone string) string {
 // hourlyPrice is what one instance of cfg costs per hour: its vCPUs and memory
 // at its family's rates in its region. Zero, with the reason, when the catalog
 // or the machine type cannot be read or the family is not listed.
-func hourlyPrice(ctx context.Context, cfg Config) (perHour float64, cpus int32, err error) {
+func hourlyPrice(ctx context.Context, cfg Config) (perHour float64, cpus int32, memGB float64, err error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	types, err := compute.NewMachineTypesRESTClient(ctx, cfg.ClientOptions...)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	defer types.Close()
 	mt, err := types.Get(ctx, &computepb.GetMachineTypeRequest{Project: cfg.Project, Zone: cfg.Zone, MachineType: cfg.MachineType})
 	if isNotFound(err) {
-		return 0, 0, fmt.Errorf("machine type %s: %w", cfg.MachineType, cloud.ErrNotOffered)
+		return 0, 0, 0, fmt.Errorf("machine type %s: %w", cfg.MachineType, cloud.ErrNotOffered)
 	}
 	if err != nil {
-		return 0, 0, fmt.Errorf("machine type %s: %w", cfg.MachineType, err)
+		return 0, 0, 0, fmt.Errorf("machine type %s: %w", cfg.MachineType, err)
 	}
 	skus, err := computeSkus(context.WithoutCancel(ctx), cfg.ClientOptions)
 	if err != nil {
-		return 0, 0, fmt.Errorf("billing catalog: %w", err)
+		return 0, 0, 0, fmt.Errorf("billing catalog: %w", err)
 	}
 	family := strings.ToUpper(strings.SplitN(cfg.MachineType, "-", 2)[0])
 	r, ok := familyRates(skus, family, regionOf(cfg.Zone), cfg.Preemptible)
 	if !ok {
-		return 0, 0, fmt.Errorf("no %s prices for %s in the billing catalog", family, regionOf(cfg.Zone))
+		return 0, 0, 0, fmt.Errorf("no %s prices for %s in the billing catalog", family, regionOf(cfg.Zone))
 	}
-	return float64(mt.GetGuestCpus())*r.core + float64(mt.GetMemoryMb())/1024*r.ram, mt.GetGuestCpus(), nil
+	memGB = float64(mt.GetMemoryMb()) / 1024
+	return float64(mt.GetGuestCpus())*r.core + memGB*r.ram, mt.GetGuestCpus(), memGB, nil
 }

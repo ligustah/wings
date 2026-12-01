@@ -1,11 +1,14 @@
 package wings
 
 import (
+	"cmp"
 	"log/slog"
 	"math"
 	"runtime"
 	"strconv"
 	"time"
+
+	"github.com/ligustah/wings/flow"
 )
 
 // Environment variables wings sets on a worker — the whole contract between a
@@ -18,6 +21,7 @@ const (
 	envConcurrency    = "WINGS_CONCURRENCY"
 	envCPUsPerJob     = "WINGS_CPUS_PER_JOB"
 	envCoresPerJob    = "WINGS_CORES_PER_JOB"
+	envMemPerJob      = "WINGS_MEM_PER_JOB"
 	envJobTimeout     = "WINGS_JOB_TIMEOUT"
 	envWorkerID       = "WINGS_WORKER_ID"
 	envCompression    = "WINGS_COMPRESSION"
@@ -154,6 +158,11 @@ type Config struct {
 	// as of one without: 1 runs 4 threads on an 8-vCPU n4 and 8 on an 8-vCPU
 	// c4a. It takes precedence over CPUsPerJob.
 	CoresPerJob float64
+	// MemoryPerJob is how many GiB of its machine's memory a worker gives each
+	// thread when Concurrency is zero, on top of the CPU share, so a machine runs
+	// no more jobs than its memory holds. Zero leaves memory out. An activity
+	// declaring more with [flow.WithResources] raises it.
+	MemoryPerJob float64
 
 	// Prefer is which machine kind a [Kinded] provisioner launches first, given
 	// the benchmarks -bench kept for this build: the best value (the default),
@@ -353,36 +362,65 @@ func (c *Config) workers() int {
 	return 2
 }
 
-// workerSlots is how many threads a worker on a machine with cpus hardware
-// threads in cores physical cores runs.
-func workerSlots(concurrency int, cpusPerJob, coresPerJob float64, cpus, cores int) int {
-	switch {
-	case concurrency > 0:
-		return concurrency
-	case coresPerJob > 0:
-		return max(1, int(math.Floor(float64(cores)/coresPerJob+1e-9)))
-	case cpusPerJob <= 0:
-		cpusPerJob = 1
+// jobShape is what one job needs of its machine.
+type jobShape struct{ cpus, cores, memGB float64 }
+
+func (c Config) jobShape() jobShape { return c.shapeWith(flow.LargestResources()) }
+
+// shapeWith is the per-job settings, CoresPerJob over CPUsPerJob, raised to
+// what r declares.
+func (c Config) shapeWith(r flow.Resources) jobShape {
+	s := jobShape{memGB: c.MemoryPerJob}
+	if c.CoresPerJob > 0 {
+		s.cores = c.CoresPerJob
+	} else {
+		s.cpus = cmp.Or(max(c.CPUsPerJob, 0), 1)
 	}
-	return max(1, int(math.Floor(float64(cpus)/cpusPerJob+1e-9)))
+	return jobShape{cpus: max(s.cpus, r.CPUs), cores: max(s.cores, r.Cores), memGB: max(s.memGB, r.MemoryGB)}
+}
+
+// workerSlots is how many jobs a worker on m runs: concurrency when set, else as
+// many as the scarcest of m's CPUs, cores and memory holds, at least one.
+func workerSlots(concurrency int, s jobShape, m MachineSize) int {
+	if concurrency > 0 {
+		return concurrency
+	}
+	n := math.MaxInt
+	fit := func(have, need float64) {
+		if need > 0 && have > 0 {
+			n = min(n, int(math.Floor(have/need+1e-9)))
+		}
+	}
+	fit(float64(m.CPUs), s.cpus)
+	fit(float64(m.Cores), s.cores)
+	fit(m.MemoryGB, s.memGB)
+	if n == math.MaxInt {
+		n = m.CPUs
+	}
+	return max(1, n)
 }
 
 // slots is workerSlots by c's settings.
-func (c Config) slots(cpus, cores int) int {
-	return workerSlots(c.Concurrency, c.CPUsPerJob, c.CoresPerJob, cpus, cores)
-}
+func (c Config) slots(m MachineSize) int { return workerSlots(c.Concurrency, c.jobShape(), m) }
 
 // setSlotsEnv tells a worker on another machine how to size itself.
 func (c Config) setSlotsEnv(env map[string]string) {
-	switch {
-	case c.Concurrency > 0:
+	if c.Concurrency > 0 {
 		env[envConcurrency] = strconv.Itoa(c.Concurrency)
-	case c.CoresPerJob > 0:
-		env[envCoresPerJob] = strconv.FormatFloat(c.CoresPerJob, 'g', -1, 64)
-	case c.CPUsPerJob > 0:
-		env[envCPUsPerJob] = strconv.FormatFloat(c.CPUsPerJob, 'g', -1, 64)
+		return
+	}
+	s := c.jobShape()
+	for k, v := range map[string]float64{envCPUsPerJob: s.cpus, envCoresPerJob: s.cores, envMemPerJob: s.memGB} {
+		if v > 0 {
+			env[k] = strconv.FormatFloat(v, 'g', -1, 64)
+		}
 	}
 }
 
+// thisMachine is the size of the machine this process runs on.
+func thisMachine() MachineSize {
+	return MachineSize{CPUs: runtime.NumCPU(), Cores: physicalCores(), MemoryGB: machineMemoryGB()}
+}
+
 // localSlots is workerSlots for a worker on this machine.
-func (c Config) localSlots() int { return c.slots(runtime.NumCPU(), physicalCores()) }
+func (c Config) localSlots() int { return c.slots(thisMachine()) }
