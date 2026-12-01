@@ -42,7 +42,7 @@ func settingsOf(cfg Config) settings {
 	return settings{
 		Key: settingsKey, Workers: cfg.Workers, Scaling: cfg.Scaling,
 		Concurrency: cfg.Concurrency, CPUsPerJob: cfg.CPUsPerJob, CoresPerJob: cfg.CoresPerJob,
-		MemoryPerJob: cfg.MemoryPerJob,
+		MemoryPerJob:  cfg.MemoryPerJob,
 		RetainHistory: cfg.RetainHistory, RetainChannelData: cfg.RetainChannelData,
 		JobTimeout: cfg.JobTimeout, ReconnectTimeout: cfg.ReconnectTimeout, MaxAttempts: cfg.MaxAttempts,
 		Compression: cfg.Compression, CommitInterval: cfg.CommitInterval, PreemptAfter: cfg.PreemptAfter,

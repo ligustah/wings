@@ -353,6 +353,12 @@ cloud's notice and hands its jobs over before the machine goes. Prices are read
 again as they run out (Spot on AWS hourly, the rest daily), so new machines go
 to whatever is cheapest now.
 
+`auto` in the type list (`auto-16` for another size than 8 vCPUs) stands for
+every current family in compute, general and memory shapes, x86 and Arm
+([`gcp.Candidates`](gcp/candidates.go), [`aws.Candidates`](aws/candidates.go)):
+the jobs' CPU, core and memory needs then pick the type cheapest per job, and a
+type too small for a job is never launched.
+
 `-bench` measures each machine type on your own workload and keeps the result
 for that build; it never runs unasked. Later runs of the build then pick by
 `-prefer`: `value` (the default, least measured time per operation at today's

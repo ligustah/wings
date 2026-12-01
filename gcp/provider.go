@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 
@@ -36,7 +37,8 @@ func (p *provider) Flags(fs *flag.FlagSet) {
 		"a comma-separated list falls back zone by zone when one is out of capacity")
 	fs.StringVar(&p.machineType, "machine-type", "", "machine type (default e2-standard-4); "+
 		"a comma-separated list falls back type by type, each tried in every zone before the next, "+
-		"cheapest per job first once the billing catalog has priced them all")
+		"cheapest per job first once the billing catalog has priced them all; "+
+		"auto (or auto-<vCPUs>, default 8) stands for every current family and shape of that size")
 	fs.StringVar(&p.image, "image", "", "source image (default the latest Debian 12 for each machine type's CPU)")
 	fs.Int64Var(&p.diskGB, "disk-gb", 0, "boot disk size in GB (default 50)")
 	fs.StringVar(&p.diskType, "disk-type", "", "boot disk type, e.g. pd-balanced (default one each machine type takes)")
@@ -71,7 +73,11 @@ func (p *provider) New() (wings.Provisioner, error) {
 		NamePrefix:  p.namePrefix,
 		User:        p.user,
 	}
-	cfgs := fallbacks(cfg, cloud.SplitList(p.zone), cloud.SplitList(p.machineType))
+	types, err := cloud.ExpandAuto(cloud.SplitList(p.machineType), Candidates)
+	if err != nil {
+		return nil, fmt.Errorf("-gcp.machine-type %w", err)
+	}
+	cfgs := fallbacks(cfg, cloud.SplitList(p.zone), types)
 	if len(cfgs) == 0 {
 		return nil, errors.New("-gcp.zone is required")
 	}

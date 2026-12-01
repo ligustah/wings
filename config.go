@@ -400,6 +400,14 @@ func workerSlots(concurrency int, s jobShape, m MachineSize) int {
 	return max(1, n)
 }
 
+// jobsOn is slots, but 0 for a machine whose memory, when known, holds no job.
+func (c Config) jobsOn(m MachineSize) int {
+	if c.Concurrency == 0 && m.MemoryGB > 0 && c.jobShape().memGB > m.MemoryGB+1e-9 {
+		return 0
+	}
+	return c.slots(m)
+}
+
 // slots is workerSlots by c's settings.
 func (c Config) slots(m MachineSize) int { return workerSlots(c.Concurrency, c.jobShape(), m) }
 

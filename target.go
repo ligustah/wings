@@ -53,7 +53,8 @@ type Machine interface {
 
 // JobSized is a [Provisioner] that weighs its machine types by what a job costs
 // on each. Optional: [Start] tells it how many jobs a worker on a machine of a
-// given size runs, before it provisions anything.
+// given size runs, before it provisions anything; 0 for one whose memory holds
+// no job, which it should not launch.
 type JobSized interface {
 	SizeJobs(slots func(MachineSize) int)
 }

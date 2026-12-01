@@ -514,7 +514,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	}
 	c.settings.put(settingsOf(asked))
 	if sized, ok := cfg.Target.prov.(JobSized); ok {
-		sized.SizeJobs(cfg.slots)
+		sized.SizeJobs(cfg.jobsOn)
 	}
 	if k, ok := cfg.Target.prov.(Kinded); ok {
 		c.rankByBenchmarks(k)

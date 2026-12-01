@@ -93,6 +93,12 @@ func TestMemoryPerJobCapsAMachinesJobs(t *testing.T) {
 	if got := workerSlots(0, (Config{MemoryPerJob: 6}).shapeWith(flow.Resources{}), MachineSize{CPUs: 8, Cores: 8}); got != 8 {
 		t.Errorf("memory unknown: %d jobs, want memory left out, 8", got)
 	}
+	if got := (Config{MemoryPerJob: 32}).jobsOn(m); got != 0 {
+		t.Errorf("a provider asked about a machine too small for a job is told %d, want 0", got)
+	}
+	if got := (Config{MemoryPerJob: 16}).jobsOn(m); got != 1 {
+		t.Errorf("a job exactly the machine's memory: %d, want 1", got)
+	}
 
 	env := map[string]string{}
 	Config{CoresPerJob: 1, MemoryPerJob: 3}.setSlotsEnv(env)

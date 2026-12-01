@@ -65,6 +65,9 @@ var (
 	failedPriceRetry     = 10 * time.Minute
 )
 
+// pricesLogged is how many of the cheapest offers' prices are logged.
+const pricesLogged = 12
+
 // priceWait bounds how long a provision waits on price lookups still out, after
 // which it takes the offers in the order given.
 var priceWait = 30 * time.Second
@@ -76,15 +79,16 @@ func (f *Fleet) SizeJobs(slots func(wings.MachineSize) int) {
 	f.s.logPrices()
 }
 
-// Kinds implements [wings.Kinded]: one kind per machine type its zones sell,
-// tried across them. It waits up to priceWait to learn which do.
+// Kinds implements [wings.Kinded]: one kind per machine type its zones sell
+// that holds a job, tried across them. It waits up to priceWait to learn which do.
 func (f *Fleet) Kinds() []wings.Kind {
 	f.refreshPrices(context.Background())
 	f.awaitPrices(context.Background())
 	var out []wings.Kind
 	byType := map[string]*Fleet{}
+	slots := f.s.slotsFunc()
 	for _, e := range f.entries {
-		if e.notOffered.Load() {
+		if e.notOffered.Load() || !e.fits(slots) {
 			continue
 		}
 		t := e.o.Type()
@@ -115,7 +119,7 @@ func (f *Fleet) Provision(ctx context.Context, leases []string) ([]wings.Machine
 	f.awaitPrices(ctx)
 	order := f.order()
 	if len(order) == 0 {
-		return nil, fmt.Errorf("wings: no zone listed sells %s", f.typesListed())
+		return nil, fmt.Errorf("wings: no zone listed sells %s with room for a job", f.typesListed())
 	}
 	return chain(order).Provision(ctx, leases)
 }
@@ -145,15 +149,23 @@ func chain(order []*entry) wings.Reattacher {
 	return wings.Provisioners(specs...).(wings.Reattacher)
 }
 
-// order is the offers sold, as they are to be tried: in the order given until
-// every price is known, then cheapest per job, then as the ranking prefers once
-// benchmarks cover every type.
+// order is the offers sold whose machines hold a job, as they are to be tried:
+// in the order given until every lookup is over, then cheapest per job, those
+// whose price was not found last, then as the ranking prefers once benchmarks
+// cover every type.
 func (f *Fleet) order() []*entry {
 	slots := f.s.slotsFunc()
-	order := slices.DeleteFunc(slices.Clone(f.entries), func(e *entry) bool { return e.notOffered.Load() })
-	priced := !slices.ContainsFunc(order, func(e *entry) bool { return e.perJob(slots) == 0 })
+	order := slices.DeleteFunc(slices.Clone(f.entries), func(e *entry) bool { return e.notOffered.Load() || !e.fits(slots) })
+	priced := !slices.ContainsFunc(order, func(e *entry) bool { return !e.priced.Load() })
 	if priced {
-		slices.SortStableFunc(order, func(a, b *entry) int { return cmp.Compare(a.perJob(slots), b.perJob(slots)) })
+		slices.SortStableFunc(order, func(a, b *entry) int {
+			pa, pb := a.perJob(slots), b.perJob(slots)
+			if (pa == 0) != (pb == 0) {
+				return cmp.Compare(pb, pa)
+			}
+			return cmp.Compare(pa, pb)
+		})
+		priced = !slices.ContainsFunc(order, func(e *entry) bool { return e.perJob(slots) == 0 })
 	}
 	r := f.s.rank.Load()
 	if r == nil || r.PerOp == nil || r.Prefer == wings.PreferCheapest || r.Prefer != wings.PreferFastest && !priced {
@@ -219,14 +231,15 @@ func (s *shared) logPrices() {
 		return
 	}
 	s.priceLogged.Do(func() {
-		order := slices.Clone(s.all)
+		order := slices.DeleteFunc(slices.Clone(s.all), func(e *entry) bool { return e.price().CPUs <= 0 || !e.fits(slots) })
 		slices.SortStableFunc(order, func(a, b *entry) int { return cmp.Compare(a.perJob(slots), b.perJob(slots)) })
-		for _, e := range order {
-			p := e.price()
-			if p.CPUs <= 0 {
-				continue
+		for i, e := range order {
+			if i == pricesLogged {
+				s.opts.Logger.Info("wings: more machine prices not shown", "offers", len(order)-i)
+				break
 			}
-			jobs := max(1, slots(p.size()))
+			p := e.price()
+			jobs := slots(p.size())
 			s.opts.Logger.Info("wings: machine price", "type", e.o.Type(), "zone", e.o.Zone(), "spot", p.Spot,
 				"usd_per_job_hour", fmt.Sprintf("%.4f", p.PerHour/float64(jobs)), "jobs", jobs,
 				"usd_per_hour", fmt.Sprintf("%.4f", p.PerHour))
@@ -321,6 +334,12 @@ func (e *entry) perJob(slots func(wings.MachineSize) int) float64 {
 		jobs = max(1, slots(p.size()))
 	}
 	return p.PerHour / float64(jobs)
+}
+
+// fits is false only for a machine whose size is known and holds no job.
+func (e *entry) fits(slots func(wings.MachineSize) int) bool {
+	p := e.price()
+	return slots == nil || p.CPUs <= 0 || slots(p.size()) > 0
 }
 
 func (e *entry) refused(now time.Time) error {

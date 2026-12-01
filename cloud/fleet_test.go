@@ -160,7 +160,7 @@ func TestFallbacksLaunchTheCheapestPerJobFirst(t *testing.T) {
 
 	// Three vCPUs a job: each type runs one job, the 8-vCPU type two, so the
 	// 2-vCPU type is cheapest at $0.10 a job, then $0.16, then $0.20.
-	f.SizeJobs(func(m wings.MachineSize) int { return m.CPUs / 3 })
+	f.SizeJobs(func(m wings.MachineSize) int { return max(1, m.CPUs/3) })
 	if got := names(f.order()); got != "e2-standard-2 t2d-standard-4 n2-standard-8" {
 		t.Fatalf("three vCPUs a job, order %s", got)
 	}
@@ -170,8 +170,9 @@ func TestFallbacksLaunchTheCheapestPerJobFirst(t *testing.T) {
 		t.Fatalf("a job a core, order %s", got)
 	}
 
-	// By memory: 9 GiB a job fits one on the 2-vCPU type's 8 GiB ($0.10) and the
-	// 4-vCPU type's 16 ($0.16), three on the 8-vCPU type's 32 ($0.133).
+	// By memory: 9 GiB a job fits none on the 2-vCPU type's 8 GiB, which is
+	// dropped, one on the 4-vCPU type's 16 ($0.16), three on the 8-vCPU type's
+	// 32 ($0.133).
 	for _, o := range []*fakeOffer{big, cheap, small} {
 		o.price.MemoryGB = float64(4 * o.price.CPUs)
 	}
@@ -179,15 +180,69 @@ func TestFallbacksLaunchTheCheapestPerJobFirst(t *testing.T) {
 	expire(f)
 	settle(f)
 	f.SizeJobs(func(m wings.MachineSize) int { return int(m.MemoryGB / 9) })
-	if got := names(f.order()); got != "e2-standard-2 n2-standard-8 t2d-standard-4" {
+	if got := names(f.order()); got != "n2-standard-8 t2d-standard-4" {
 		t.Fatalf("9 GiB a job, order %s", got)
 	}
 
 	unknown := priced("c3-standard-4", 0, 0)
-	f = fleet(t, quiet, big, unknown, cheap)
+	f = fleet(t, quiet, unknown, big, cheap)
 	settle(f)
-	if got := names(f.order()); got != "n2-standard-8 c3-standard-4 t2d-standard-4" {
-		t.Fatalf("with a price unknown, order %s; want as given", got)
+	if got := names(f.order()); got != "t2d-standard-4 n2-standard-8 c3-standard-4" {
+		t.Fatalf("with a price not found, order %s; want it last", got)
+	}
+
+	gated := priced("c3-standard-8", 0.01, 8)
+	gated.priceGate = make(chan struct{})
+	f = fleet(t, quiet, big, gated, cheap)
+	settle(f)
+	gated.refreshGate(f)
+	if got := names(f.order()); got != "n2-standard-8 c3-standard-8 t2d-standard-4" {
+		t.Fatalf("with a lookup still out, order %s; want as given", got)
+	}
+	close(gated.priceGate)
+}
+
+// refreshGate starts o's gated lookup, which settle leaves alone.
+func (o *fakeOffer) refreshGate(f *Fleet) {
+	for _, e := range f.entries {
+		if e.o == o {
+			e.refreshPrice(context.Background())
+		}
+	}
+}
+
+// THE POINT: a machine whose memory holds no job is never launched, nor
+// benchmarked, and the price log keeps to the cheapest offers.
+func TestAMachineTooSmallForAJobIsDropped(t *testing.T) {
+	small, roomy := priced("small", 0.01, 8), priced("roomy", 0.10, 8)
+	small.price.MemoryGB, roomy.price.MemoryGB = 8, 64
+	var buf bytes.Buffer
+	f := fleet(t, slog.New(slog.NewTextHandler(&buf, nil)), small, roomy)
+	f.SizeJobs(func(m wings.MachineSize) int { return int(m.MemoryGB / 16) })
+	settle(f)
+	if got := names(f.order()); got != "roomy" {
+		t.Errorf("order %s, want only roomy", got)
+	}
+	if kinds := f.Kinds(); len(kinds) != 1 || kinds[0].Name != "roomy" {
+		t.Errorf("kinds %+v, want only roomy", kinds)
+	}
+	if strings.Contains(buf.String(), "type=small") {
+		t.Errorf("logged a price for a machine that holds no job:\n%s", buf.String())
+	}
+
+	var many []*fakeOffer
+	for i := range pricesLogged + 3 {
+		many = append(many, priced(fmt.Sprintf("t%d", i), 0.01*float64(i+1), 4))
+	}
+	buf.Reset()
+	f = fleet(t, slog.New(slog.NewTextHandler(&buf, nil)), many...)
+	f.SizeJobs(func(m wings.MachineSize) int { return m.CPUs })
+	settle(f)
+	if n := strings.Count(buf.String(), "wings: machine price"); n != pricesLogged {
+		t.Errorf("%d prices logged, want the cheapest %d", n, pricesLogged)
+	}
+	if !strings.Contains(buf.String(), "offers=3") {
+		t.Errorf("the rest not counted:\n%s", buf.String())
 	}
 }
 
