@@ -63,8 +63,8 @@ const (
 	maxMessage = 64 << 20
 
 	// txMaxBytes bounds what a recording puts in one worker transaction, which
-	// the pull carries home as one message: half of maxMessage, leaving the rest
-	// for the history, log lines and sends that share it.
+	// the coordinator holds whole while applying it, and one recorded event,
+	// which must fit in a message with room to spare.
 	txMaxBytes = maxMessage / 2
 
 	// maxResult is the largest encoded result a worker will send, below

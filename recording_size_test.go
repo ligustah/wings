@@ -53,10 +53,9 @@ var checkpointer = flow.Define(func(ctx flow.Context, mb int) (int, error) {
 	return 0, ctx.Err()
 }, flow.WithName("test.checkpointer"), flow.WithHeartbeatTimeout(5*time.Second))
 
-// A heartbeat's checkpoint must reach the coordinator however large it is. The
-// coordinator pulls a worker's transactions one message each, so one larger than
-// a message never arrived: the pull failed on it forever, nothing after it came
-// home either, and the worker was eventually declared lost.
+// A heartbeat's checkpoint must reach the coordinator however large it is: one
+// that cannot leaves everything the worker commits after it stranded there, until
+// the worker is declared lost.
 func TestABigCheckpointComesHome(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns child processes")
@@ -104,10 +103,8 @@ var oversized = flow.Define(func(ctx flow.Context, _ int) (int, error) {
 	return 0, rec.Record(&snapshot{Data: make([]byte, txMaxBytes+1)})
 }, flow.WithName("test.oversized"))
 
-// A moved job must be handed its predecessor's checkpoint however large it is.
-// The copy onto the new worker moved a fixed number of records per message, so
-// one of big snapshots never fit, and the copy retried it forever: the job was
-// never started again.
+// A moved job must be handed its predecessor's checkpoint however large it is,
+// or the move never finishes and the job never runs again.
 func TestAMovedJobIsGivenABigPredecessorRecording(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns child processes")

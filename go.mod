@@ -22,11 +22,11 @@ require (
 	github.com/ligustah/commitlog/blockv3 v0.1.0
 	github.com/ligustah/commitlog/compress v0.1.0
 	github.com/ligustah/durable_streams v0.178.3
-	github.com/ligustah/durable_streams/broker v0.298.1
-	github.com/ligustah/durable_streams/broker/client v0.77.0
-	github.com/ligustah/durable_streams/broker/protos v0.56.0
-	github.com/ligustah/durable_streams/dsclient v0.62.0
-	github.com/ligustah/durable_streams/dswire v0.47.0
+	github.com/ligustah/durable_streams/broker v0.299.0
+	github.com/ligustah/durable_streams/broker/client v0.78.0
+	github.com/ligustah/durable_streams/broker/protos v0.57.0
+	github.com/ligustah/durable_streams/dsclient v0.63.0
+	github.com/ligustah/durable_streams/dswire v0.48.0
 	go.opentelemetry.io/contrib/instrumentation/runtime v0.72.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0

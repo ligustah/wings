@@ -328,18 +328,13 @@ func (c *Cluster) hydrate(ctx context.Context, w *workerConn, priors []Recording
 		return nil // one engine; already where it needs to be
 	}
 
-	want := make(map[string]dsclient.MirrorTarget, len(priors))
+	want := make(map[string]string, len(priors))
 	for _, rec := range priors {
 		o, ok := parseOutput(rec.ID)
 		if !ok {
 			continue
 		}
-		source := o.in(recordingPrefix).String()
-		batch, err := recordingBatch(ctx, client, source)
-		if err != nil {
-			return err
-		}
-		want[source] = dsclient.MirrorTarget{Name: rec.ID, Batch: batch}
+		want[o.in(recordingPrefix).String()] = rec.ID
 	}
 	if len(want) == 0 {
 		return nil
@@ -350,52 +345,14 @@ func (c *Cluster) hydrate(ctx context.Context, w *workerConn, priors []Recording
 		Create:           true,
 		StopWhenCaughtUp: true,
 		Batch:            recordBatch,
-		// Enough tries to ride out a blip; past that the error comes to the set,
-		// which gives up on one that fails the same way each time.
-		Retry: dsclient.MirrorRetry{MaxAttempts: 8},
-		OnStreamError: func(_ dsclient.MirrorCandidate, err error) error {
-			if status.Code(err) == codes.ResourceExhausted {
-				return err
-			}
-			return nil
-		},
 		Select: func(cand dsclient.MirrorCandidate) (dsclient.MirrorTarget, error) {
-			target, ok := want[cand.Stream]
+			dest, ok := want[cand.Stream]
 			if !ok {
 				return dsclient.MirrorTarget{}, dsclient.ErrSkipStream
 			}
-			return target, nil
+			return dsclient.MirrorTarget{Name: dest}, nil
 		},
 	})
-}
-
-// recordingBatch is how many of a recording's records one copy transaction may
-// carry: the mirror bounds a batch by count alone, and one over maxMessage never
-// lands. Sized by the larger of its first and last record, as a recording's
-// events tend to be alike; one that is not fails the copy rather than wedging it.
-func recordingBatch(ctx context.Context, client *dsclient.Client, name string) (int, error) {
-	raw, err := client.RawStream(name)
-	if err != nil {
-		return 0, err
-	}
-	info, err := raw.Info(ctx)
-	if err != nil {
-		return 0, err
-	}
-	largest := 1
-	for _, at := range []int64{info.Oldest, info.NewestCommitted} {
-		if at < 0 {
-			continue
-		}
-		recs, err := raw.Read(ctx, at, 1)
-		if err != nil {
-			return 0, err
-		}
-		for _, r := range recs {
-			largest = max(largest, len(r.Record))
-		}
-	}
-	return min(max(txMaxBytes/largest, 1), recordBatch), nil
 }
 
 // hydrateHistory copies a job's last history onto the worker about to run its

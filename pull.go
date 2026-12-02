@@ -12,8 +12,6 @@ import (
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
 	"github.com/ligustah/wings/flow"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // The coordinator copies what an attempt commits (its history, recordings, byte
@@ -144,13 +142,13 @@ func (c *Cluster) pull(w *workerConn) {
 			continue // reopen at once; the stall clock keeps running across it
 		}
 		// A transaction that cannot be copied whole would leave an undetectable hole,
-		// and one too large for a message fails the same way on every retry, so
+		// and a record too large for a message fails the same way on every retry, so
 		// nothing more comes home from this worker: its jobs must move.
 		incomplete := errors.Is(err, streams.ErrIncompleteTransaction)
-		if incomplete || status.Code(err) == codes.ResourceExhausted {
+		if incomplete || errors.Is(err, dsclient.ErrMessageTooLarge) {
 			why := "a transaction cannot be copied whole"
 			if !incomplete {
-				why = fmt.Sprintf("a transaction is larger than the %d MiB a message may carry", maxMessage>>20)
+				why = fmt.Sprintf("a record is larger than the %d MiB a message may carry", maxMessage>>20)
 			}
 			c.log.Error("wings: cannot keep a worker's transactions; "+why+"; treating the worker as lost",
 				"worker", w.id, "err", err)

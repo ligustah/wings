@@ -114,9 +114,9 @@ func (a *attemptOutputs) begin(ctx context.Context) error {
 
 // appendRecorded writes a recording's values, size encoded bytes in all, inside
 // the thread's transaction, first committing what it holds if they would carry it
-// past txMaxBytes: the pull brings a transaction home as one message, and one
-// larger than maxMessage never arrives. A recording may commit ahead of the
-// history event that names it; a channel value may not, so it does not come here.
+// past txMaxBytes: the coordinator holds a pulled transaction whole in memory
+// before applying it. A recording may commit ahead of the history event that
+// names it; a channel value may not, so it does not come here.
 func (a *attemptOutputs) appendRecorded[T any](ctx context.Context, s *dsclient.Stream[T], values []T, size int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
