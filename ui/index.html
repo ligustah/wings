@@ -226,6 +226,7 @@
   .tchip { font-family: var(--mono); font-size: 11.5px; border: 1px solid var(--border); border-radius: 4px;
     padding: 0 6px; cursor: pointer; background: var(--bg); white-space: nowrap; }
   .tchip:hover { border-color: var(--accent); }
+  .tchip.filled { background: linear-gradient(90deg, rgba(76, 154, 255, .3) var(--pct), var(--bg) var(--pct)); }
   .st { font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--border); white-space: nowrap; }
   .st.running { color: var(--accent); border-color: #1f3a5f; }
   .st.blocked, .st.evicted { color: var(--warn); border-color: #5a4620; }
@@ -430,7 +431,9 @@ function tile(k, v, s, cls) {
 
 function threadChip(p) {
   const label = p.thread || p.id;
-  return `<span class="tchip ${esc(p.state)}" data-run="${esc(p.run || "")}" data-thread="${esc(p.thread || "")}"
+  const r = p.report;
+  const fill = r && r.total ? ` filled" style="--pct:${Math.min(100, 100 * (r.done || 0) / r.total).toFixed(1)}%` : "";
+  return `<span class="tchip ${esc(p.state)}${fill}" data-run="${esc(p.run || "")}" data-thread="${esc(p.thread || "")}"
     title="${esc((p.fn || "") + " · " + p.state + (p.moves ? ` · moved ${p.moves}×` : "") + (p.stateBytes ? ` · ${fmtBytes(p.stateBytes)} to replay` : "") + (p.report ? "\n" + reportText(p.report) : "") + (p.progress ? "\n" + p.progress : ""))}">${esc(label)}${p.moves ? ` ⇄${p.moves}` : ""}</span>`;
 }
 
