@@ -103,3 +103,21 @@ var oversized = flow.Define(func(ctx flow.Context, _ int) (int, error) {
 	}
 	return 0, rec.Record(&snapshot{Data: make([]byte, txMaxBytes+1)})
 }, flow.WithName("test.oversized"))
+
+// A moved job must be handed its predecessor's checkpoint however large it is.
+// The copy onto the new worker moved a fixed number of records per message, so
+// one of big snapshots never fit, and the copy retried it forever: the job was
+// never started again.
+func TestAMovedJobIsGivenABigPredecessorRecording(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	c := start(t, Config{Target: LocalProcess(), Workers: 2, Concurrency: 1})
+	n, err := checkpointer(c.Bind(t.Context()), 4)
+	if err != nil {
+		t.Fatalf("checkpointer: %v", err)
+	}
+	if n != snapshotsPerBeat {
+		t.Fatalf("the retry replayed %d of the %d snapshots its predecessor recorded", n, snapshotsPerBeat)
+	}
+}
