@@ -68,6 +68,9 @@ func TestABigCheckpointComesHome(t *testing.T) {
 	go checkpointer(ctx, 4)
 
 	waitFor(t, "the checkpoint to reach the coordinator", func() bool { return checkpointHome(t, c) })
+	if got, want := c.pulledBytes.Load(), int64(snapshotsPerBeat*4<<20); got < want {
+		t.Fatalf("the pull counted %d bytes received, want at least the checkpoint's %d", got, want)
+	}
 }
 
 // checkpointHome reports whether the coordinator holds a whole beat of a

@@ -44,15 +44,19 @@ func (c *Cluster) startUI(addr string) error {
 	return nil
 }
 
-// logRuntimeStats logs the live goroutine count and heap/total memory every
-// statsInterval while the inspection server runs — a cheap always-on signal for
-// goroutine or memory growth. To see what is churning (short-lived goroutines by
-// call site) rather than the live count, capture the execution trace at
-// /debug/pprof/trace.
+// logRuntimeStats logs the live goroutine count, heap/total memory and how fast
+// workers' output is coming home every statsInterval while the inspection
+// server runs — a cheap always-on signal for goroutine or memory growth, or for
+// a link too slow for what the jobs write. To see what is churning (short-lived
+// goroutines by call site) rather than the live count, capture the execution
+// trace at /debug/pprof/trace.
 func (c *Cluster) logRuntimeStats() {
 	t := time.NewTicker(statsInterval)
 	defer t.Stop()
-	var m runtime.MemStats
+	var (
+		m      runtime.MemStats
+		pulled int64
+	)
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -60,6 +64,10 @@ func (c *Cluster) logRuntimeStats() {
 		case <-t.C:
 			runtime.ReadMemStats(&m)
 			attrs := []any{"goroutines", runtime.NumGoroutine(), "heapMB", m.HeapAlloc >> 20, "sysMB", m.Sys >> 20}
+			if now := c.pulledBytes.Load(); now > pulled {
+				attrs = append(attrs, "pulled_mb_per_s", fmt.Sprintf("%.1f", float64(now-pulled)/(1<<20)/statsInterval.Seconds()))
+				pulled = now
+			}
 			if spent := c.spend.total(time.Now()); spent > 0 {
 				attrs = append(attrs, "usd_spent", fmt.Sprintf("%.2f", spent))
 			}
