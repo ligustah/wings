@@ -17,8 +17,9 @@ import (
 // full, so fed stops climbing there until the reader drains. Every other method is
 // a no-op: the test drives only the value pump.
 type feedStore struct {
-	items []*protos.ChannelItem
-	fed   int32
+	items     []*protos.ChannelItem
+	fed       int32
+	following int32 // value-stream follows running
 }
 
 func (s *feedStore) Begin(context.Context, string, string) (Tx, error) { return nopTx{}, nil }
@@ -34,6 +35,8 @@ func (s *feedStore) Follow(ctx context.Context, name string, from int64, yield f
 		<-ctx.Done() // the consume stream never carries anything in this test
 		return ctx.Err()
 	}
+	atomic.AddInt32(&s.following, 1)
+	defer atomic.AddInt32(&s.following, -1)
 	for i := int(from); i < len(s.items); i++ {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -380,6 +383,26 @@ func TestChanStatePumpBoundsPrefetchBytes(t *testing.T) {
 		}
 		cancel()
 	}
+}
+
+// THE POINT: a reader's pump stops following a channel once it has read the
+// close, so a run that makes channels without returning does not keep a follow
+// running for each until it ends.
+func TestChanStatePumpEndsAtTheClose(t *testing.T) {
+	cs := newChanState(unbounded)
+	store := &feedStore{items: []*protos.ChannelItem{
+		{From: "w/main", Seq: 0, Data: []byte("x")},
+		{Closed: true},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cs.activate(ctx, store, "run/ch", modeRead)
+	waitFor(t, "the pump to stop following the closed channel", func() bool {
+		cs.mu.Lock()
+		closed := cs.closed
+		cs.mu.Unlock()
+		return closed && atomic.LoadInt32(&store.following) == 0
+	})
 }
 
 // heldBytes is how many value bytes the channel's queue holds.

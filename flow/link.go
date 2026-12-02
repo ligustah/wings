@@ -190,8 +190,8 @@ func (cs *chanState) retire() {
 // read-ahead in memory; the durable stream keeps the rest until the reader
 // catches up. A full read-ahead stops the follow rather than waiting inside it,
 // which would hold the value in hand and the rest of its read besides; the
-// follow resumes at that value once there is room. A closing context ends the
-// wait and the pump.
+// follow resumes at that value once there is room. The pump ends at the close,
+// which every value precedes, or when its context does.
 func (cs *chanState) pumpValues(ctx context.Context, store Store, id string) {
 	var from int64
 	for cs.awaitPrefetchRoom(ctx) {
@@ -202,6 +202,7 @@ func (cs *chanState) pumpValues(ctx context.Context, store Store, id string) {
 			case it == nil:
 			case it.GetClosed():
 				cs.shut()
+				return false
 			case it.GetLink(), it.GetConsumed():
 				// A link marker or a consume report has no value and never joins the
 				// channel's record; the value stream should carry neither, but skip them.
