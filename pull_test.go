@@ -24,7 +24,7 @@ func TestPullWatchEscalatesOnlyWhenFrozenAndBehind(t *testing.T) {
 	t.Run("caught up never trips", func(t *testing.T) {
 		var pw pullWatch
 		for s := time.Duration(0); s < 10*time.Minute; s += pullWatchInterval {
-			if r, l := pw.observe(false, 100, at(s)); r || l {
+			if r, l := pw.observe(false, 100, 0, at(s)); r || l {
 				t.Fatalf("caught up at %s escalated: reconnect=%v lost=%v", s, r, l)
 			}
 		}
@@ -35,8 +35,19 @@ func TestPullWatchEscalatesOnlyWhenFrozenAndBehind(t *testing.T) {
 		var applied int64
 		for s := time.Duration(0); s < 10*time.Minute; s += pullWatchInterval {
 			applied++ // behind the whole time, yet always applying more
-			if r, l := pw.observe(true, applied, at(s)); r || l {
+			if r, l := pw.observe(true, applied, 0, at(s)); r || l {
 				t.Fatalf("advancing pull at %s escalated: reconnect=%v lost=%v", s, r, l)
+			}
+		}
+	})
+
+	t.Run("a transaction still arriving never trips", func(t *testing.T) {
+		var pw pullWatch
+		var received int64
+		for s := time.Duration(0); s < 10*time.Minute; s += pullWatchInterval {
+			received += 1 << 20 // nothing applied: one transaction, larger than the graces allow for
+			if r, l := pw.observe(true, 500, received, at(s)); r || l {
+				t.Fatalf("pull still receiving at %s escalated: reconnect=%v lost=%v", s, r, l)
 			}
 		}
 	})
@@ -46,7 +57,7 @@ func TestPullWatchEscalatesOnlyWhenFrozenAndBehind(t *testing.T) {
 		var reconnects int
 		var firstReconnect, faultAt time.Duration = -1, -1
 		for s := time.Duration(0); s <= pullFaultGrace+pullWatchInterval; s += pullWatchInterval {
-			r, l := pw.observe(true, 500, at(s)) // behind and frozen throughout
+			r, l := pw.observe(true, 500, 0, at(s)) // behind and frozen throughout
 			if r {
 				reconnects++
 				if firstReconnect < 0 {
@@ -73,13 +84,13 @@ func TestPullWatchEscalatesOnlyWhenFrozenAndBehind(t *testing.T) {
 
 	t.Run("progress after a stall clears it", func(t *testing.T) {
 		var pw pullWatch
-		pw.observe(true, 500, at(0))                  // baseline
-		pw.observe(true, 500, at(pullInterruptGrace)) // frozen, but not yet reconnecting off one baseline
-		if r, l := pw.observe(true, 900, at(pullInterruptGrace+pullWatchInterval)); r || l {
+		pw.observe(true, 500, 0, at(0))                  // baseline
+		pw.observe(true, 500, 0, at(pullInterruptGrace)) // frozen, but not yet reconnecting off one baseline
+		if r, l := pw.observe(true, 900, 0, at(pullInterruptGrace+pullWatchInterval)); r || l {
 			t.Fatalf("progress did not clear the stall: reconnect=%v lost=%v", r, l)
 		}
 		// The clock is reset, so a fresh freeze must run the full grace again.
-		if r, l := pw.observe(true, 900, at(pullFaultGrace)); r || l {
+		if r, l := pw.observe(true, 900, 0, at(pullFaultGrace)); r || l {
 			t.Fatalf("stall clock was not reset by progress: reconnect=%v lost=%v", r, l)
 		}
 	})

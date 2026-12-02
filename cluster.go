@@ -40,6 +40,8 @@ type Cluster struct {
 	dir string
 
 	spend spendLedger
+	// pulledBytes is what every worker's pull has received, for the runtime log.
+	pulledBytes atomic.Int64
 
 	// shared is the cluster's own embedded durable-streams instance (no broker,
 	// no port), where the coordinator keeps its journal whatever the target. The
@@ -188,6 +190,7 @@ type workerConn struct {
 	// remote reaches the worker's own broker for its finished transactions,
 	// which the client above cannot. Nil in process. See pull.go.
 	remote  *dsremote.Client
+	pulled  *pullMeter // set with remote
 	jobs    *dsclient.Stream[jobEnvelope]
 	results *dsclient.Stream[resultEnvelope]
 	// control carries the coordinator's word about a job already here: stop it,
@@ -912,13 +915,13 @@ func (c *Cluster) connect(id string, client *dsclient.Client, owns bool) (*worke
 
 // connectBackend is connect for a backend the coordinator owns outright — the
 // out-of-process targets, whose client dies with the worker.
-func (c *Cluster) connectBackend(id string, backend dswire.Backend) (*workerConn, error) {
+func (c *Cluster) connectBackend(id string, backend dswire.Backend, pulled *pullMeter) (*workerConn, error) {
 	w, err := c.connect(id, dsclient.Wrap(backend), true)
 	if err != nil {
 		return nil, err
 	}
 	if r, ok := backend.(*dsremote.Client); ok {
-		w.remote = r
+		w.remote, w.pulled = r, pulled
 	}
 	return w, nil
 }

@@ -1,7 +1,10 @@
 package wings
 
 import (
+	"context"
 	"crypto/rand"
+	"log/slog"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -64,25 +67,74 @@ func TestABigCheckpointComesHome(t *testing.T) {
 	ctx := c.Bind(t.Context())
 	go checkpointer(ctx, 4)
 
-	waitFor(t, "the checkpoint to reach the coordinator", func() bool {
-		for _, w := range c.fleet() {
-			names, err := w.client.ListStreams(t.Context())
-			if err != nil {
-				return false
+	waitFor(t, "the checkpoint to reach the coordinator", func() bool { return checkpointHome(t, c) })
+}
+
+// checkpointHome reports whether the coordinator holds a whole beat of a
+// checkpointer's snapshots.
+func checkpointHome(t *testing.T, c *Cluster) bool {
+	for _, w := range c.fleet() {
+		names, err := w.client.ListStreams(t.Context())
+		if err != nil {
+			return false
+		}
+		for _, n := range names {
+			if o, ok := parseOutput(n); !ok || o.Prefix != recordingPrefix {
+				continue
 			}
-			for _, n := range names {
-				if o, ok := parseOutput(n); !ok || o.Prefix != recordingPrefix {
-					continue
-				}
-				theirs, _ := committedThrough(t.Context(), w.client, n)
-				ours, _ := committedThrough(t.Context(), c.shared.Load(), n)
-				if theirs >= snapshotsPerBeat-1 && ours >= theirs {
-					return true
-				}
+			theirs, _ := committedThrough(t.Context(), w.client, n)
+			ours, _ := committedThrough(t.Context(), c.shared.Load(), n)
+			if theirs >= snapshotsPerBeat-1 && ours >= theirs {
+				return true
 			}
 		}
-		return false
+	}
+	return false
+}
+
+// A checkpoint arriving over a link too slow to carry one transaction within the
+// pull watch's graces is still arriving: the worker is kept, and the pull is not
+// restarted from the beginning of the transaction.
+func TestASlowLinkCarryingABigCheckpointKeepsTheWorker(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	defer func(w, i, f time.Duration) { pullWatchInterval, pullInterruptGrace, pullFaultGrace = w, i, f }(
+		pullWatchInterval, pullInterruptGrace, pullFaultGrace)
+	pullWatchInterval, pullInterruptGrace, pullFaultGrace = 200*time.Millisecond, time.Second, 2*time.Second
+	workerDialer = func(ctx context.Context, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+		return slowConn{conn, 8 << 20}, err
+	}
+	defer func() { workerDialer = nil }()
+
+	logs := &syncLog{}
+	c := start(t, Config{
+		Target: LocalProcess(), Workers: 1, Concurrency: 1,
+		Logger: slog.New(slog.NewTextHandler(logs, nil)),
 	})
+	go checkpointer(c.Bind(t.Context()), 4)
+
+	if !eventually(t, 2*time.Minute, func() bool { return checkpointHome(t, c) }) {
+		t.Fatal("the checkpoint never reached the coordinator")
+	}
+	for _, bad := range []string{"pull of a worker is wedged", "has made no progress"} {
+		if strings.Contains(logs.String(), bad) {
+			t.Fatalf("a pull that kept receiving was judged stuck:\n%s", logs)
+		}
+	}
+}
+
+// slowConn reads at no more than perSec bytes a second.
+type slowConn struct {
+	net.Conn
+	perSec int
+}
+
+func (s slowConn) Read(p []byte) (int, error) {
+	n, err := s.Conn.Read(p[:min(len(p), 64<<10)])
+	time.Sleep(time.Duration(n) * time.Second / time.Duration(s.perSec))
+	return n, err
 }
 
 // An event that could never travel is refused where it is recorded, not left to

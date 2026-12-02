@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -32,15 +33,24 @@ import (
 // dialWorker opens the coordinator's connection to one worker's broker, raising
 // the gRPC message limit to maxMessage: an oversized message otherwise looks
 // like a dropped connection rather than failing cleanly.
-func dialWorker(addr string) (*dsremote.Client, error) {
-	return dsremote.Dial([]string{addr},
+func dialWorker(addr string, opts ...grpc.DialOption) (*dsremote.Client, error) {
+	opts = append([]grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		client.WithCompression(zstd.Name),
 		grpc.WithDefaultCallOptions(
 			grpc.MaxCallRecvMsgSize(maxMessage),
 			grpc.MaxCallSendMsgSize(maxMessage),
-		))
+		),
+	}, opts...)
+	if workerDialer != nil {
+		opts = append(opts, grpc.WithContextDialer(workerDialer))
+	}
+	return dsremote.Dial([]string{addr}, opts...)
 }
+
+// workerDialer, when set, makes the coordinator's connections to workers. For
+// tests.
+var workerDialer func(ctx context.Context, addr string) (net.Conn, error)
 
 const (
 	// remoteWorkDir holds the worker binary and its data, relative to the SSH
@@ -263,12 +273,13 @@ func (c *Cluster) reconnect(ctx context.Context, m Machine) (*workerConn, error)
 		return nil, fmt.Errorf("wings: tunnel to %s: %w", m.ID(), err)
 	}
 
-	backend, err := dialUntilReady(ctx, local, m.ID())
+	pulled := c.newPullMeter()
+	backend, err := dialUntilReady(ctx, local, m.ID(), pulled)
 	if err != nil {
 		return nil, withWorkerLog(ctx, m, fmt.Errorf("wings: worker on %s did not answer: %w", m.ID(), err))
 	}
 
-	w, err := c.connectBackend(id, backend)
+	w, err := c.connectBackend(id, backend, pulled)
 	if err != nil {
 		_ = backend.Close()
 		return nil, err
@@ -338,12 +349,13 @@ func (c *Cluster) deploy(ctx context.Context, m Machine, image *workerImage, id 
 	}
 
 	// The broker is still booting, so the first dials fail; poll for it.
-	backend, err := dialUntilReady(ctx, local, m.ID())
+	pulled := c.newPullMeter()
+	backend, err := dialUntilReady(ctx, local, m.ID(), pulled)
 	if err != nil {
 		return nil, withWorkerLog(ctx, m, err)
 	}
 
-	w, err := c.connectBackend(id, backend)
+	w, err := c.connectBackend(id, backend, pulled)
 	if err != nil {
 		_ = backend.Close()
 		return nil, err
@@ -471,13 +483,13 @@ func withWorkerLog(ctx context.Context, m Machine, err error) error {
 	return fmt.Errorf("%w\nthe worker's last output on %s:\n%s", err, m.ID(), strings.TrimRight(tail, "\n"))
 }
 
-func dialUntilReady(ctx context.Context, addr, machineID string) (*dsremote.Client, error) {
+func dialUntilReady(ctx context.Context, addr, machineID string, pulled *pullMeter) (*dsremote.Client, error) {
 	deadline, cancel := context.WithTimeout(ctx, remoteDialTimeout)
 	defer cancel()
 
 	var lastErr error
 	for {
-		backend, err := dialWorker(addr)
+		backend, err := dialWorker(addr, grpc.WithStatsHandler(pulled))
 		if err == nil {
 			// A dial can succeed before the broker serves, so ask it something.
 			if _, err = backend.ListStreams(deadline); err == nil {

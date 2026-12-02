@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"google.golang.org/grpc/stats"
 
 	"github.com/ligustah/commitlog/compress"
 	streams "github.com/ligustah/durable_streams"
@@ -113,7 +116,7 @@ func (c *Cluster) pull(w *workerConn) {
 						"worker", w.id, "waited", localWait.Round(time.Millisecond))
 				}
 				excused = localSlow && behind
-				reconnect, lost := watch.observe(behind && !localSlow, ours, now)
+				reconnect, lost := watch.observe(behind && !localSlow, ours, w.pulled.received.Load(), now)
 				if lost {
 					c.log.Error("wings: coordinator's pull of a worker is wedged; treating the worker as lost",
 						append([]any{"worker", w.id, "stalled_for", pullFaultGrace}, c.stuckPull(w)...)...)
@@ -193,12 +196,47 @@ func (c *Cluster) awaitPulled(w *workerConn, job string) bool {
 	}
 }
 
+// pullMeter counts the bytes a worker's transaction subscription has delivered,
+// as a gRPC stats handler on the coordinator's connection to that worker. A
+// transaction can take longer than the watch's graces to arrive over a slow
+// link, and reconnecting it then starts it over.
+type pullMeter struct {
+	received atomic.Int64
+	total    *atomic.Int64 // the cluster's, across every worker
+}
+
+type pullRPC struct{}
+
+func (m *pullMeter) TagRPC(ctx context.Context, info *stats.RPCTagInfo) context.Context {
+	if strings.HasSuffix(info.FullMethodName, "/SubscribeTransactions") {
+		return context.WithValue(ctx, pullRPC{}, true)
+	}
+	return ctx
+}
+
+func (m *pullMeter) HandleRPC(ctx context.Context, s stats.RPCStats) {
+	if in, ok := s.(*stats.InPayload); ok && ctx.Value(pullRPC{}) != nil {
+		m.received.Add(int64(in.WireLength))
+		m.total.Add(int64(in.WireLength))
+	}
+}
+
+func (*pullMeter) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context { return ctx }
+
+func (*pullMeter) HandleConn(context.Context, stats.ConnStats) {}
+
+// newPullMeter is a meter for one worker's connection, counting into the
+// cluster's total too.
+func (c *Cluster) newPullMeter() *pullMeter { return &pullMeter{total: &c.pulledBytes} }
+
 // pullWatch tracks whether the coordinator's pull of a worker is making
 // progress. It escalates only while the coordinator is behind the worker's own
-// committed offsets and the total it has applied is not climbing: a pull that is
-// merely slow still advances, resetting the clock, so paging never trips it.
+// committed offsets and neither the total it has applied nor the bytes it has
+// received are climbing: a pull that is merely slow still advances, resetting
+// the clock, so paging or a slow link never trips it.
 type pullWatch struct {
 	applied     int64     // the total committed offset last seen on the coordinator
+	received    int64     // the bytes the subscription had delivered at that reading
 	stalledFrom time.Time // when the current behind-and-frozen stretch began; zero if none
 	reconnected bool      // a reconnect has already been asked for this stretch
 }
@@ -206,9 +244,10 @@ type pullWatch struct {
 // observe folds one progress reading into the watch and says what to do:
 // reconnect the pull once it has been frozen while behind for pullInterruptGrace,
 // then declare the worker lost if it stays frozen through pullFaultGrace.
-func (pw *pullWatch) observe(behind bool, applied int64, now time.Time) (reconnect, lost bool) {
-	if !behind || applied > pw.applied {
+func (pw *pullWatch) observe(behind bool, applied, received int64, now time.Time) (reconnect, lost bool) {
+	if !behind || applied > pw.applied || received > pw.received {
 		pw.applied = applied
+		pw.received = received
 		pw.stalledFrom = time.Time{}
 		pw.reconnected = false
 		return false, false
