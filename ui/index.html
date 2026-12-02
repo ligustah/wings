@@ -269,6 +269,11 @@
   .spark .grid { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 2; }
   .prog { font-family: var(--mono); font-size: 11px; color: var(--good); max-width: 260px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .rep { margin-top: 3px; max-width: 260px; }
+  .rep .bar { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+  .rep .bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+  .rep .t { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .box .meta { color: var(--muted); font-size: 11px; font-family: var(--mono); margin-top: 2px; }
 </style>
 </head>
@@ -426,7 +431,7 @@ function tile(k, v, s, cls) {
 function threadChip(p) {
   const label = p.thread || p.id;
   return `<span class="tchip ${esc(p.state)}" data-run="${esc(p.run || "")}" data-thread="${esc(p.thread || "")}"
-    title="${esc((p.fn || "") + " · " + p.state + (p.moves ? ` · moved ${p.moves}×` : "") + (p.stateBytes ? ` · ${fmtBytes(p.stateBytes)} to replay` : "") + (p.progress ? "\n" + p.progress : ""))}">${esc(label)}${p.moves ? ` ⇄${p.moves}` : ""}</span>`;
+    title="${esc((p.fn || "") + " · " + p.state + (p.moves ? ` · moved ${p.moves}×` : "") + (p.stateBytes ? ` · ${fmtBytes(p.stateBytes)} to replay` : "") + (p.report ? "\n" + reportText(p.report) : "") + (p.progress ? "\n" + p.progress : ""))}">${esc(label)}${p.moves ? ` ⇄${p.moves}` : ""}</span>`;
 }
 
 function renderOverview() {
@@ -509,7 +514,7 @@ function renderOverview() {
         return `<tr class="sub-row">
           <td style="padding-left:28px">${threadChip(p)} <span class="hint">${esc(p.run || "")}</span></td>
           <td>${stateEl(p.state)}${p.attempt ? ` <span class="att" style="color:var(--warn)">⟳${p.attempt + 1}</span>` : ""}</td>
-          <td class="mono">${esc(p.worker || "—")}${p.progress ? `<div class="prog" title="${esc(p.progress)}">${esc(p.progress)}</div>` : ""}</td>
+          <td class="mono">${esc(p.worker || "—")}${reportEl(p)}${p.progress ? `<div class="prog" title="${esc(p.progress)}">${esc(p.progress)}</div>` : ""}</td>
           <td class="num">${t}${p.beat ? `<div class="slottxt">beat ${ago(p.beat)} ago</div>` : ""}</td>
         </tr>`;
       }).join("");
@@ -887,6 +892,7 @@ function box(id) {
     ${t.fn ? `<div class="fn">${esc(t.fn)}</div>` : ""}
     <div class="row2"><span class="dot"></span>${live}${att}</div>
     ${meta ? `<div class="meta">${esc(meta)}</div>` : ""}
+    ${p && !isTerminal(t.status) ? reportEl(p) : ""}
     ${p && p.progress ? `<div class="prog" title="${esc(p.progress)}">${esc(p.progress)}</div>` : ""}
   </button>`;
 }
@@ -1266,6 +1272,37 @@ function fmtOffset(ms) {
   if (ms < 60000) return (ms / 1000).toFixed(ms < 10000 ? 2 : 1) + "s";
   const m = Math.floor(ms / 60000); return m + "m" + Math.round((ms % 60000) / 1000) + "s";
 }
+// fmtLeft renders a time still to go, to the precision an estimate deserves.
+function fmtLeft(ms) {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m " + (s % 60) + "s";
+  return Math.floor(s / 3600) + "h " + Math.round((s % 3600) / 60) + "m";
+}
+
+// reportText is a job's latest report in words: how far, how fast, and when done.
+function reportText(r) {
+  const done = r.done || 0;
+  const count = r.total ? `${done.toLocaleString()} / ${r.total.toLocaleString()}` : done.toLocaleString();
+  const parts = [count + " " + (r.note || (r.total ? "" : "done"))];
+  if (r.total) parts.push(Math.floor(100 * done / r.total) + "%");
+  if (r.rate) parts.push(num(r.rate) + "/s");
+  if (r.eta) {
+    const left = Date.parse(r.eta) - Date.now();
+    parts.push(left > 0 ? "ETA " + fmtLeft(left) : "due now");
+  }
+  return parts.map(s => s.trim()).join(" · ");
+}
+
+// reportEl shows a job's latest report, as a meter when it said how much there is.
+function reportEl(p) {
+  const r = p && p.report;
+  if (!r) return "";
+  const t = reportText(r);
+  const pct = r.total ? Math.min(100, 100 * (r.done || 0) / r.total) : null;
+  return `<div class="rep" title="${esc(t)}">${pct != null ? `<div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>` : ""}<div class="t">${esc(t)}</div></div>`;
+}
+
 function fmtDur(ms) { return ms < 1 ? "<1ms" : fmtOffset(ms); }
 
 // revealInTree expands whatever cluster hides a thread, so selecting it from a

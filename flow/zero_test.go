@@ -62,6 +62,7 @@ func TestTheZeroContextIsSafeAndSaysWhatIsMissing(t *testing.T) {
 	_, err = double(ctx, 1)
 	wantsRun("a defined function", err)
 	wantsRun("Heartbeat", ctx.Heartbeat(1))
+	wantsRun("Report", ctx.Report(flow.Report{Done: 1}))
 	if _, ok, err := ctx.Checkpoint[int](); ok || err != nil {
 		t.Errorf("Checkpoint on the zero Context: ok=%v err=%v; want no checkpoint and no error", ok, err)
 	}

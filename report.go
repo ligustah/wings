@@ -36,6 +36,9 @@ func (r *attemptReports) note(b beatEnvelope) {
 	if len(b.Checkpoint) > 0 {
 		cur.Checkpoint = b.Checkpoint
 	}
+	if b.Report != nil {
+		cur.Report = b.Report
+	}
 	if b.Woke {
 		cur.Wait, cur.Evicted, cur.Channel = "", false, ""
 	}

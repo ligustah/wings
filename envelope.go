@@ -95,8 +95,9 @@ type beatEnvelope struct {
 	Attempt int `json:"attempt,omitempty"`
 	// Started says the job has been taken off the queue and begun, so the
 	// coordinator's clocks run from then rather than from dispatch.
-	Started    bool   `json:"started,omitempty"`
-	Checkpoint []byte `json:"checkpoint,omitempty"`
+	Started    bool         `json:"started,omitempty"`
+	Checkpoint []byte       `json:"checkpoint,omitempty"`
+	Report     *flow.Report `json:"report,omitempty"`
 	// Wait names what a thread of the job is waiting on; Woke says its last
 	// waiting thread runs again. A waiting job is not counted to its worker's
 	// load. See slots.go.

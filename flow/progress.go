@@ -33,6 +33,40 @@ func (c Context) Heartbeat[T any](progress T) error {
 	return st.sink.Heartbeat(ctx, b)
 }
 
+// Report is how far a call has got, for people watching it: Done of Total units,
+// with an optional Note. Total is zero when the amount of work is not known.
+type Report struct {
+	Done  int64  `json:"done"`
+	Total int64  `json:"total,omitempty"`
+	Note  string `json:"note,omitempty"`
+}
+
+// Report shows how far a call has got on the dashboard, which estimates when it
+// will finish from how fast Done grows. It is cheap and does not wait for
+// delivery, so call it as often as convenient; only the latest report is kept.
+// It counts as a heartbeat for [WithHeartbeatTimeout] but records no
+// checkpoint, so pair it with [Context.Heartbeat] for a call that should resume.
+func (c Context) Report(r Report) error {
+	if t := threadFrom(c); t != nil && t.readonly {
+		return nil
+	}
+	st := progressFrom(c)
+	if st == nil {
+		return errors.New("flow: Report was called outside a running function; " +
+			"it reports the progress of a call, and there is no call here")
+	}
+	if rep, ok := st.sink.(Reporter); ok {
+		rep.Report(c, r)
+	}
+	return nil
+}
+
+// Reporter is a [Progress] that also takes [Context.Report]s.
+type Reporter interface {
+	// Report delivers the latest report. It must not block on delivery.
+	Report(ctx context.Context, r Report)
+}
+
 // Checkpoint returns the progress a previous attempt reported, and whether there
 // was one. False on the first attempt and when the predecessor never
 // heartbeated, so the zero value must be a usable starting point. T must match

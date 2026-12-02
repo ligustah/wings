@@ -376,6 +376,10 @@ type pendingJob struct {
 	// checkpointAt when it came.
 	checkpoint   []byte
 	checkpointAt time.Time
+	// report is the last [flow.Report] the job made, kept across moves until
+	// the next attempt reports, and pace how fast it has been advancing.
+	report *flow.Report
+	pace   pace
 	// channels are the shared channels this job's last run received from, read
 	// once when a lost worker's jobs are redispatched so the retry can prefer a
 	// peer that still leads the channel data. Set and read under mu; p2p only.
@@ -1834,6 +1838,10 @@ func (c *Cluster) onBeat(b beatEnvelope) {
 	}
 	if len(b.Checkpoint) > 0 {
 		p.checkpoint, p.checkpointAt = b.Checkpoint, now
+	}
+	if b.Report != nil {
+		p.report = b.Report
+		p.pace.note(b.Attempt, b.Report.Done, now)
 	}
 }
 

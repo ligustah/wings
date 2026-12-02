@@ -150,6 +150,18 @@ resumes from it. A job whose phases are expensive breaks them into calls to othe
 functions: each call's result is recorded, so a move replays the phases that finished
 and runs the rest.
 
+To show people how far a call has got, report it:
+
+```go
+ctx.Report(flow.Report{Done: int64(i + 1), Total: int64(in.Frames), Note: "frames"})
+```
+
+The dashboard shows the job's latest report as a progress bar, with its rate and an
+ETA taken from the last two minutes of reports. Report is cheap and never waits on
+the network, so call it per item. It keeps the call alive under
+`WithHeartbeatTimeout` but saves no checkpoint, so a call that should resume still
+heartbeats.
+
 ## Channels
 
 A `flow.Channel` travels in a call's input like any other value; two functions on two

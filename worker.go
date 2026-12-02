@@ -167,7 +167,11 @@ type progressOf struct {
 	attempt int
 	txns    *attemptTxns
 	slot    *jobSlot
+	reports *reportPump
 }
+
+// Report implements [flow.Reporter].
+func (p progressOf) Report(_ context.Context, r flow.Report) { p.reports.set(r) }
 
 // Heartbeat commits the calling thread's own transaction before reporting
 // progress, so that thread's checkpoint never claims more than a retry can be
@@ -576,7 +580,14 @@ func (n *workerNode) runOne(ctx context.Context, job jobEnvelope, slot *jobSlot)
 			go n.beat(ctx, beatEnvelope{Job: job.ID, Attempt: job.Attempt, Lost: err.Error()})
 		})
 	}
-	ctx = flow.WithProgress(ctx, progressOf{n, job.ID, job.Attempt, txns, slot}, flow.Resume{
+	bounds, _ := flow.BoundsOf(job.Func)
+	reports := newReportPump(bounds.Heartbeat, func(r flow.Report) {
+		if err := n.sendBeat(ctx, beatEnvelope{Job: job.ID, Attempt: job.Attempt, Report: &r}); err != nil {
+			n.log.Debug("wings: could not report a job's progress", "job", job.ID, "err", err)
+		}
+	})
+	defer reports.stop()
+	ctx = flow.WithProgress(ctx, progressOf{n, job.ID, job.Attempt, txns, slot, reports}, flow.Resume{
 		Attempt: job.Attempt, Checkpoint: job.Checkpoint,
 	})
 	state := &jobState{id: job.ID, attempt: job.Attempt, priors: job.Priors, node: n, txns: txns}

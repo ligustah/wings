@@ -203,6 +203,8 @@ type pendingView struct {
 	Beat    time.Time `json:"beat,omitzero"`
 	// Progress is the latest checkpoint the job heartbeated, formatted for display.
 	Progress string `json:"progress,omitempty"`
+	// Report is the latest [flow.Report], with how fast it advances.
+	Report *reportView `json:"report,omitempty"`
 	// Moves is how many times the job moved between machines; StateBytes the
 	// history a move would have the next worker replay.
 	Moves      int   `json:"moves,omitempty"`
@@ -233,10 +235,21 @@ func (c *Cluster) handlePending(w http.ResponseWriter, _ *http.Request) {
 		if p.worker != nil {
 			v.Worker = p.worker.id
 		}
+		if p.report != nil {
+			v.Report = &reportView{Report: *p.report, Rate: p.pace.rate(), ETA: p.pace.eta(*p.report)}
+		}
 		out = append(out, v)
 	}
 	c.mu.Unlock()
 	writeJSON(w, out)
+}
+
+// reportView is a job's latest report, with Rate its units per second over the
+// last few minutes and ETA when it should finish at that rate; zero when unknown.
+type reportView struct {
+	flow.Report
+	Rate float64   `json:"rate,omitempty"`
+	ETA  time.Time `json:"eta,omitzero"`
 }
 
 // state names where a job stands, for the UI. Call with Cluster.mu.
