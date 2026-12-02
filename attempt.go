@@ -54,6 +54,8 @@ type attemptOutputs struct {
 	producer dsclient.Producer
 	tx       dsclient.Tx
 	opened   time.Time
+	// size is what appendRecorded has put in the open transaction, in encoded bytes.
+	size int
 	// logStream is the thread's durable log, opened once and written inside the
 	// same transaction as its history so a line and its marker commit together and
 	// the pull carries them home as one.
@@ -106,22 +108,30 @@ func (a *attemptOutputs) begin(ctx context.Context) error {
 		a.producer = p
 		return a.fail(fmt.Errorf("wings: begin a transaction for job %s: %w", a.job, err))
 	}
-	a.producer, a.tx, a.opened = p, tx, time.Now()
+	a.producer, a.tx, a.opened, a.size = p, tx, time.Now(), 0
 	return nil
 }
 
-// append writes values to s inside the thread's transaction. It never commits: a
-// value precedes the send event that justifies it, so the commit is left to the
-// event ([historySink.Append]), which keeps the two whole in one transaction.
-func (a *attemptOutputs) append[T any](ctx context.Context, s *dsclient.Stream[T], values []T) error {
+// appendRecorded writes a recording's values, size encoded bytes in all, inside
+// the thread's transaction, first committing what it holds if they would carry it
+// past txMaxBytes: the pull brings a transaction home as one message, and one
+// larger than maxMessage never arrives. A recording may commit ahead of the
+// history event that names it; a channel value may not, so it does not come here.
+func (a *attemptOutputs) appendRecorded[T any](ctx context.Context, s *dsclient.Stream[T], values []T, size int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.tx != nil && a.size > 0 && a.size+size > txMaxBytes {
+		if err := a.commitLocked(ctx); err != nil {
+			return err
+		}
+	}
 	if err := a.begin(ctx); err != nil {
 		return err
 	}
 	if _, err := patiently(ctx, turnedAway, func() ([]int64, error) { return dsclient.Output(a.tx, s).Append(ctx, values) }); err != nil {
 		return a.fail(fmt.Errorf("wings: write output of job %s: %w", a.job, err))
 	}
+	a.size += size
 	return nil
 }
 

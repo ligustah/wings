@@ -3,6 +3,7 @@ package wings
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
 	"github.com/ligustah/wings/flow"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // The coordinator copies what an attempt commits (its history, recordings, byte
@@ -142,10 +145,16 @@ func (c *Cluster) pull(w *workerConn) {
 		if interrupted {
 			continue // reopen at once; the stall clock keeps running across it
 		}
-		if errors.Is(err, streams.ErrIncompleteTransaction) {
-			// A transaction that cannot be copied whole would leave an undetectable
-			// hole, so nothing more comes home from this worker: its jobs must move.
-			c.log.Error("wings: cannot keep a worker's transactions; a transaction cannot be copied whole; treating the worker as lost",
+		// A transaction that cannot be copied whole would leave an undetectable hole,
+		// and one too large for a message fails the same way on every retry, so
+		// nothing more comes home from this worker: its jobs must move.
+		incomplete := errors.Is(err, streams.ErrIncompleteTransaction)
+		if incomplete || status.Code(err) == codes.ResourceExhausted {
+			why := "a transaction cannot be copied whole"
+			if !incomplete {
+				why = fmt.Sprintf("a transaction is larger than the %d MiB a message may carry", maxMessage>>20)
+			}
+			c.log.Error("wings: cannot keep a worker's transactions; "+why+"; treating the worker as lost",
 				"worker", w.id, "err", err)
 			c.journal.record(journalEntry{Kind: journalWorkerGone, Worker: w.id, Err: "pull failed"})
 			w.dead.Store(true)

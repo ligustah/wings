@@ -62,6 +62,11 @@ const (
 	// from a dropped connection, which would redispatch the job into a loop.
 	maxMessage = 64 << 20
 
+	// txMaxBytes bounds what a recording puts in one worker transaction, which
+	// the pull carries home as one message: half of maxMessage, leaving the rest
+	// for the history, log lines and sends that share it.
+	txMaxBytes = maxMessage / 2
+
 	// maxResult is the largest encoded result a worker will send, below
 	// maxMessage by room for a record's framing. Enforced worker-side, where the
 	// result is in hand before it is committed.

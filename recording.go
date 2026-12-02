@@ -10,6 +10,7 @@ import (
 
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/ligustah/wings/flow"
 )
@@ -115,13 +116,14 @@ type Recorder[E any] struct {
 
 	mu     sync.Mutex
 	batch  []E
+	held   int // the batch's encoded bytes
 	count  int64
 	closed bool
 	err    error
 }
 
 // Record appends one event. Cheap enough for an inner loop: events batch into
-// one append, each still its own record.
+// one append, each still its own record. An event may be up to 32 MiB encoded.
 func (r *Recorder[E]) Record(e E) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -131,7 +133,22 @@ func (r *Recorder[E]) Record(e E) error {
 	if r.err != nil {
 		return r.err
 	}
+	data, err := dswire.ReflectCodec[E]{}.Marshal(e)
+	if err != nil {
+		return fmt.Errorf("wings: encode an event for %s: %w", r.name, err)
+	}
+	size := proto.Size(data)
+	if size > txMaxBytes {
+		return fmt.Errorf("wings: an event of %d MiB is too large to record to %s; the limit is %d MiB",
+			size>>20, r.name, txMaxBytes>>20)
+	}
+	if r.held+size > txMaxBytes {
+		if err := r.flush(); err != nil {
+			return err
+		}
+	}
 	r.batch = append(r.batch, e)
+	r.held += size
 	if len(r.batch) < recordBatch {
 		return nil
 	}
@@ -157,12 +174,12 @@ func (r *Recorder[E]) flush() error {
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, outputAppend)
 	defer cancel()
-	if err := r.outputs.append(ctx, r.stream, r.batch); err != nil {
+	if err := r.outputs.appendRecorded(ctx, r.stream, r.batch, r.held); err != nil {
 		r.err = fmt.Errorf("wings: record %d events to %s: %w", len(r.batch), r.name, err)
 		return r.err
 	}
 	r.count += int64(len(r.batch))
-	r.batch = r.batch[:0]
+	r.batch, r.held = r.batch[:0], 0
 	return nil
 }
 
