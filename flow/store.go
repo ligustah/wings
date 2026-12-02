@@ -14,7 +14,10 @@ import (
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/ligustah/wings/flow/protos"
+	"github.com/ligustah/wings/internal/readsize"
 )
 
 // StreamExists is [dsclient.Client.StreamExists], asked again for up to some 30s
@@ -157,7 +160,7 @@ func StreamPart(s string) string {
 	return b.String()
 }
 
-// followBatch is how many records a follow reads at once; followPoll bounds one
+// followBatch is how many records a follow reads at once at most; followPoll bounds one
 // blocking read so a follow re-opens the stream — catching a moved writer's
 // first append to a stream a stale handle bound to empty — and re-checks ctx.
 const (
@@ -350,6 +353,7 @@ func (s *streamStore) Drop(ctx context.Context, run, thread string) error {
 // to appear and for new records, re-opening each pass so a moved writer's first
 // append to a stream a stale handle bound to empty is seen.
 func (s *streamStore) Follow(ctx context.Context, name string, from int64, yield func(EventAt) bool) error {
+	size := readsize.Sizer{Max: followBatch, Target: readsize.BatchBytes}
 	for ctx.Err() == nil {
 		ok, err := StreamAvailable(ctx, s.client, name)
 		if err != nil {
@@ -372,7 +376,7 @@ func (s *streamStore) Follow(ctx context.Context, name string, from int64, yield
 			continue
 		}
 		readCtx, cancel := context.WithTimeout(ctx, followPoll)
-		recs, err := st.ReadBlocking(readCtx, from, followBatch)
+		recs, err := st.ReadBlocking(readCtx, from, size.Next())
 		expired := readCtx.Err() != nil
 		cancel()
 		if err != nil {
@@ -385,6 +389,9 @@ func (s *streamStore) Follow(ctx context.Context, name string, from int64, yield
 				}
 			}
 			continue
+		}
+		for _, r := range recs {
+			size.Saw(proto.Size(r.Record))
 		}
 		for _, r := range recs {
 			from = r.Offset + 1

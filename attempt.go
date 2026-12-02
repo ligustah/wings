@@ -9,11 +9,14 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
 
 	"github.com/ligustah/wings/flow"
 	"github.com/ligustah/wings/flow/protos"
+	"github.com/ligustah/wings/internal/readsize"
 )
 
 // attemptWorkloadPrefix begins an attempt's transactional id; the job's stream
@@ -417,6 +420,7 @@ func (h *historyStore) Begin(ctx context.Context, _, thread string) (flow.Tx, er
 // this node under their global names, so a receiver here follows the same name a
 // coordinator or another worker wrote.
 func (h *historyStore) Follow(ctx context.Context, name string, from int64, yield func(flow.EventAt) bool) error {
+	size := readsize.Sizer{Max: followBatch, Target: readsize.BatchBytes}
 	for ctx.Err() == nil {
 		exists, err := flow.StreamAvailable(ctx, h.txns.node.client, name)
 		if err != nil {
@@ -433,7 +437,7 @@ func (h *historyStore) Follow(ctx context.Context, name string, from int64, yiel
 			return err
 		}
 		readCtx, cancel := context.WithTimeout(ctx, followPoll)
-		recs, err := st.ReadBlocking(readCtx, from, followBatch)
+		recs, err := st.ReadBlocking(readCtx, from, size.Next())
 		expired := readCtx.Err() != nil
 		cancel()
 		if err != nil {
@@ -446,6 +450,9 @@ func (h *historyStore) Follow(ctx context.Context, name string, from int64, yiel
 				}
 			}
 			continue
+		}
+		for _, r := range recs {
+			size.Saw(proto.Size(r.Record))
 		}
 		for _, r := range recs {
 			from = r.Offset + 1
@@ -461,7 +468,7 @@ func (h *historyStore) Follow(ctx context.Context, name string, from int64, yiel
 // dropOutputsOf reclaims it; dropping it live would race the pull that copies it.
 func (h *historyStore) Drop(ctx context.Context, _, _ string) error { return nil }
 
-// followBatch is how many records a Follow reads at once.
+// followBatch is the most records a Follow reads at once.
 const followBatch = 256
 
 // workerTx appends one thread's events inside that thread's transaction, standing
