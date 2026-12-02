@@ -75,6 +75,33 @@ func (c *Cluster) pushedTo(w *workerConn, idMangled string) bool {
 	return w.pushes[idMangled] != nil
 }
 
+// claimPush holds a channel's push to a worker for a catch-up, so no push starts
+// there meanwhile, and reports false if one is already running. release gives the
+// claim up and reports whether it was still held: false once the channel was
+// retired or quiesced under it, when no push should follow.
+func (c *Cluster) claimPush(w *workerConn, idMangled string) (ctx context.Context, release func() bool, claimed bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if w.pushes[idMangled] != nil || c.closed {
+		return nil, nil, false
+	}
+	if w.pushes == nil {
+		w.pushes = map[string]context.CancelFunc{}
+	}
+	ctx, cancel := context.WithCancel(w.ctx)
+	w.pushes[idMangled] = cancel
+	return ctx, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		held := ctx.Err() == nil
+		if held {
+			delete(w.pushes, idMangled)
+		}
+		cancel()
+		return held
+	}, true
+}
+
 // consumesPushedTo is pushedTo for a channel's consume stream.
 func (c *Cluster) consumesPushedTo(w *workerConn, idMangled string) bool {
 	c.mu.Lock()

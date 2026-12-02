@@ -413,30 +413,48 @@ func (c *Cluster) hydrateChannels(ctx context.Context, w *workerConn, job jobEnv
 		return err
 	}
 	for _, id := range ids {
-		values := chanValues(id)
-		ok, err := flow.StreamExists(ctx, client, values)
-		if err != nil {
-			return fmt.Errorf("wings: look for channel stream %s: %w", values, err)
-		}
-		if !ok {
-			continue // nothing was put on it, so nothing to replay
-		}
-		if err := ensureStream(ctx, w.client, values); err != nil {
+		if err := c.prePushChannel(ctx, client, w, id); err != nil {
 			return err
 		}
-		if err := w.client.RunMirror(ctx, pushGroup(w.id, id), dsclient.MirrorSpec{
+	}
+	return nil
+}
+
+// prePushChannel copies a channel's values onto a worker until it has them all,
+// then leaves the push running. A push already running there is left to it: the
+// catch-up and the push share one group, and two mirrors on one group fence each
+// other's commits.
+func (c *Cluster) prePushChannel(ctx context.Context, client *dsclient.Client, w *workerConn, id string) error {
+	values := chanValues(id)
+	ok, err := flow.StreamExists(ctx, client, values)
+	if err != nil {
+		return fmt.Errorf("wings: look for channel stream %s: %w", values, err)
+	}
+	if !ok {
+		return nil // nothing was put on it, so nothing to replay
+	}
+	pctx, release, claimed := c.claimPush(w, streamPart(id))
+	if !claimed {
+		return nil
+	}
+	err = ensureStream(pctx, w.client, values)
+	if err == nil {
+		err = w.client.RunMirror(pctx, pushGroup(w.id, id), dsclient.MirrorSpec{
 			From:             client,
 			Source:           values,
 			Dest:             values,
 			Create:           true,
 			StopWhenCaughtUp: true,
 			Batch:            recordBatch,
-		}); err != nil {
-			return fmt.Errorf("wings: pre-push channel %s to worker %s: %w", id, w.id, err)
-		}
+		})
+	}
+	if release() {
 		// Keep delivering new values on the same group, which resumes where the
 		// catch-up stopped.
 		c.subscribeChannel(w.id, id)
+	}
+	if err != nil {
+		return fmt.Errorf("wings: pre-push channel %s to worker %s: %w", id, w.id, err)
 	}
 	return nil
 }
