@@ -261,10 +261,8 @@ type workerConn struct {
 	boot      time.Duration
 	idleSince time.Time
 	// shedAt is when this worker may next be asked to hand back attempts it has
-	// no slot for, and shedLogged how many the last logged ask was for, zero once
-	// it holds no excess. Guarded by Cluster.mu.
-	shedAt     time.Time
-	shedLogged int
+	// no slot for. Guarded by Cluster.mu.
+	shedAt time.Time
 	// vacating says the worker is being emptied so it can be retired: nothing
 	// is placed on it while another worker can take it (pack.go). Guarded by
 	// Cluster.mu.
@@ -289,6 +287,10 @@ func (w *workerConn) available() bool { return !w.draining && !w.dead.Load() }
 // load is how many jobs are running here, as opposed to waiting. Call with
 // Cluster.mu.
 func (w *workerConn) load() int { return w.inflight - w.blocked }
+
+// gone reports whether this worker is lost or shutting down, so a failed call to
+// it says nothing about what is left on it: its storage goes with it.
+func (w *workerConn) gone() bool { return w.dead.Load() || w.ctx.Err() != nil || w.hasExited() }
 
 // hasExited reports whether this worker is observably gone, as opposed to
 // merely unreachable.
@@ -1319,7 +1321,7 @@ func (c *Cluster) deliver(res resultEnvelope) {
 	if ok && res.Attempt != p.job.Attempt {
 		if !c.adoptableLocked(p, res) {
 			c.mu.Unlock()
-			c.log.Info("wings: ignoring a result from an attempt that was moved away",
+			c.log.Debug("wings: ignoring a result from an attempt that was moved away",
 				"job", res.ID, "attempt", res.Attempt, "current", p.job.Attempt)
 			return
 		}

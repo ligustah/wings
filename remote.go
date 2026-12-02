@@ -327,7 +327,7 @@ func (c *Cluster) deploy(ctx context.Context, m Machine, image *workerImage, id 
 		env[envPreemptAfter] = c.cfg.PreemptAfter.String()
 	}
 
-	c.log.Info("wings: starting worker", "machine", m.ID())
+	c.log.Debug("wings: starting worker", "machine", m.ID())
 	if err := m.Start(ctx, remoteBin, env); err != nil {
 		return nil, fmt.Errorf("wings: start worker on %s: %w", m.ID(), err)
 	}
@@ -613,7 +613,7 @@ func installWorker(ctx context.Context, m Machine, image *workerImage, remoteBin
 		return nil
 	}
 
-	log.Info("wings: uploading compressed worker", "machine", m.ID(), "bytes", len(image.gz))
+	log.Debug("wings: uploading compressed worker", "machine", m.ID(), "bytes", len(image.gz))
 	gzPath := remoteBin + ".gz"
 	if err := m.Upload(ctx, bytes.NewReader(image.gz), int64(len(image.gz)), gzPath); err != nil {
 		return fmt.Errorf("wings: upload to %s: %w", m.ID(), err)

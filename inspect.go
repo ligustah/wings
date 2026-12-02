@@ -13,7 +13,7 @@ import (
 )
 
 // statsInterval is how often the inspection server logs runtime stats.
-const statsInterval = 30 * time.Second
+const statsInterval = 5 * time.Minute
 
 // The inspection API: a read-only view of the cluster served over HTTP when
 // Config.UI is set. It reports the live runtime state — workers, the pending

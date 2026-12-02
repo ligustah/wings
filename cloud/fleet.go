@@ -414,7 +414,7 @@ func (e *entry) createOne(ctx context.Context, lease string, key sshSigner, a Ac
 		_ = m.Close(context.WithoutCancel(ctx))
 		return nil, fmt.Errorf("wings: instance %s: %w", inst.Name(), err)
 	}
-	m.log.Info("wings: instance ready")
+	m.log.Debug("wings: instance ready")
 	return m, nil
 }
 

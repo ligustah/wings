@@ -709,7 +709,7 @@ func (c *Cluster) dropOutputsOf(job string, keep int, writers map[int]*workerCon
 			if c.outputs != nil {
 				c.outputs.Forget(w.id, name)
 			}
-			if err := dropStream(ctx, w.client, name); err != nil {
+			if err := dropStream(ctx, w.client, name); err != nil && !w.gone() {
 				c.log.Warn("wings: could not discard abandoned output on a worker",
 					"worker", w.id, "stream", name, "err", err)
 			}
@@ -721,7 +721,7 @@ func (c *Cluster) dropOutputsOf(job string, keep int, writers map[int]*workerCon
 				if attempt <= o.Attempt || !reachable(w) {
 					continue
 				}
-				if err := dropStream(ctx, w.client, prior); err != nil {
+				if err := dropStream(ctx, w.client, prior); err != nil && !w.gone() {
 					c.log.Warn("wings: could not discard a prior on a worker",
 						"worker", w.id, "stream", prior, "err", err)
 				}

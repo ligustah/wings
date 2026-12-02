@@ -80,7 +80,7 @@ var (
 func (m *machine) connect(ctx context.Context, key sshSigner, a Access, msg, failure string) error {
 	ctx, cancel := context.WithTimeout(ctx, m.e.s.opts.BootTimeout)
 	defer cancel()
-	m.log.Info(msg, "ip", m.inst.Addr())
+	m.log.Debug(msg, "ip", m.inst.Addr())
 	c, err := m.e.s.dial(ctx, m.inst.Addr(), a, key, m.e.s.opts)
 	if err != nil {
 		return fmt.Errorf("%s: %w", failure, err)

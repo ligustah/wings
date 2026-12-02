@@ -118,8 +118,7 @@ func (c *Cluster) pull(w *workerConn) {
 				reconnect, lost := watch.observe(behind && !localSlow, ours, now)
 				if lost {
 					c.log.Error("wings: coordinator's pull of a worker is wedged; treating the worker as lost",
-						"worker", w.id, "stalled_for", pullFaultGrace)
-					c.logStuckPull(w)
+						append([]any{"worker", w.id, "stalled_for", pullFaultGrace}, c.stuckPull(w)...)...)
 					cancel()
 					<-done
 					c.journal.record(journalEntry{Kind: journalWorkerGone, Worker: w.id, Err: "pull wedged"})
@@ -129,8 +128,7 @@ func (c *Cluster) pull(w *workerConn) {
 				}
 				if reconnect {
 					c.log.Warn("wings: coordinator's pull of a worker has made no progress; reconnecting",
-						"worker", w.id, "stalled_for", pullInterruptGrace)
-					c.logStuckPull(w)
+						append([]any{"worker", w.id, "stalled_for", pullInterruptGrace}, c.stuckPull(w)...)...)
 					interrupted = true
 					cancel()
 					err = <-done
@@ -341,20 +339,19 @@ func (c *Cluster) pullStatus(ctx context.Context, w *workerConn, job string) (ap
 	return applied, behind, localWait, nil
 }
 
-// logStuckPull records which of a worker's output streams the coordinator is
-// behind on, for a pull the watch judged stuck: a coordinator offset of -1 while
-// the worker holds records is a stream wings deleted out from under an in-flight
-// pull transaction, the join key against the broker's undecidable-participant
-// warning.
-func (c *Cluster) logStuckPull(w *workerConn) {
+// stuckPull names which of a worker's output streams the coordinator is behind
+// on, for a pull the watch judged stuck, as log attributes: how many, and the
+// first. Each is logged at Debug with both offsets.
+func (c *Cluster) stuckPull(w *workerConn) []any {
 	client, err := c.sharedClient()
 	if err != nil {
-		return
+		return nil
 	}
 	names, err := w.client.ListStreams(w.ctx)
 	if err != nil {
-		return
+		return nil
 	}
+	var behind []string
 	for _, name := range names {
 		if o, ok := parseOutput(name); !ok || o.Prefix == priorPrefix || c.neverPulled(w, name, o) {
 			continue
@@ -364,10 +361,15 @@ func (c *Cluster) logStuckPull(w *workerConn) {
 		if terr != nil || oerr != nil || ours >= theirs {
 			continue
 		}
-		c.log.Warn("wings: coordinator is behind a worker on a stream",
+		behind = append(behind, name)
+		c.log.Debug("wings: coordinator is behind a worker on a stream",
 			"worker", w.id, "stream", name, "worker_committed", theirs,
 			"coordinator_committed", ours, "wings_dropped", c.wasDropped(name))
 	}
+	if len(behind) == 0 {
+		return nil
+	}
+	return []any{"streams_behind", len(behind), "first_behind", behind[0]}
 }
 
 // neverPulled reports a worker stream the pull will never bring level, so its

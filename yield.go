@@ -240,7 +240,7 @@ func (c *Cluster) yieldLocked(p *pendingJob, y *yieldEnvelope) {
 		p.consumeBase = c.channelConsumed(y.Channel)
 	}
 	c.openJobs.put(p.recordLocked())
-	c.log.Info("wings: a job yielded its worker", "job", p.job.ID, "fn", p.job.Func, "why", y.describe())
+	c.log.Debug("wings: a job yielded its worker", "job", p.job.ID, "fn", p.job.Func, "why", y.describe())
 }
 
 // wake dispatches a yielded job again because what it waited for happened; this
@@ -260,7 +260,7 @@ func (c *Cluster) wake(p *pendingJob, why string) {
 	}
 	p.yield = nil
 	c.mu.Unlock()
-	c.log.Info("wings: waking a job", "job", p.job.ID, "fn", p.job.Func, "why", why)
+	c.log.Debug("wings: waking a job", "job", p.job.ID, "fn", p.job.Func, "why", why)
 	c.move(p, why, reason, false, false)
 }
 
