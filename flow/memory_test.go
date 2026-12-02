@@ -333,6 +333,66 @@ func TestChanStatePumpBoundsPrefetch(t *testing.T) {
 	waitFor(t, "the pump to finish the stream", func() bool { return atomic.LoadInt32(&store.fed) == n })
 }
 
+// THE POINT: the read-ahead is bounded in bytes as well as count, so a channel of
+// large values holds one at a time however far its reader is behind, and still
+// delivers every value in order.
+func TestChanStatePumpBoundsPrefetchBytes(t *testing.T) {
+	for _, size := range []int{1 << 20, channelPrefetchBytes + 1} {
+		cs := newChanState(unbounded)
+		const n = 12
+		items := make([]*protos.ChannelItem, n)
+		for i := range items {
+			items[i] = &protos.ChannelItem{From: "w/main", Seq: uint64(i), Data: make([]byte, size)}
+		}
+		store := &feedStore{items: items}
+		ctx, cancel := context.WithCancel(context.Background())
+		cs.activate(ctx, store, "run/ch", modeRead)
+
+		limit := max(channelPrefetchBytes, size)
+		waitFor(t, "the prefetch to fill", func() bool { return heldBytes(cs) > 0 })
+		time.Sleep(50 * time.Millisecond)
+		if h := heldBytes(cs); h > limit {
+			t.Fatalf("values of %d bytes: the pump held %d bytes, want at most %d", size, h, limit)
+		}
+		for got := 0; got < n; {
+			cs.mu.Lock()
+			var next *chanItem
+			for _, it := range cs.items {
+				if it.data != nil && !it.consumed {
+					next = it
+					break
+				}
+			}
+			cs.mu.Unlock()
+			if next == nil {
+				waitFor(t, "the pump to deliver the next value", func() bool { return heldData(cs) > 0 })
+				continue
+			}
+			if next.seq != uint64(got) {
+				t.Fatalf("received value %d out of order: seq %d", got, next.seq)
+			}
+			next.taken = true
+			cs.consume(next)
+			got++
+			if h := heldBytes(cs); h > limit {
+				t.Fatalf("values of %d bytes: mid-drain the pump held %d bytes, want at most %d", size, h, limit)
+			}
+		}
+		cancel()
+	}
+}
+
+// heldBytes is how many value bytes the channel's queue holds.
+func heldBytes(cs *chanState) int {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	n := 0
+	for _, it := range cs.items {
+		n += len(it.data)
+	}
+	return n
+}
+
 // THE POINT: a live thread does not keep the values it records. Its history is
 // persisted and replayed from the store, so holding it in memory only grew the
 // heap for the run's whole life (the coordinator memory issue).

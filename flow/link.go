@@ -96,20 +96,37 @@ func (r *runState) closeLinks() {
 // governs whether the sender parks.
 const channelPrefetch = 64
 
-// awaitPrefetchRoom blocks until fewer than channelPrefetch value-carrying items are
-// buffered, or ctx ends (then it returns false). Only items still holding their bytes
-// count — a consumed, claimed, or writer-dropped item has none — so the bound tracks
-// resident memory, not queue length. Consuming a value frees a place and wakes it.
+// channelPrefetchBytes bounds the read-ahead's bytes as channelPrefetch bounds its
+// count, except that one value is always held: a channel of values larger than
+// this holds one at a time.
+const channelPrefetchBytes = 4 << 20
+
+// prefetchFull reports whether the read-ahead is at either bound. Only items still
+// holding their bytes count — a consumed, claimed, or writer-dropped item has none
+// — so the bound tracks resident memory, not queue length.
+func (cs *chanState) prefetchFull() bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.prefetchFullLocked()
+}
+
+func (cs *chanState) prefetchFullLocked() bool {
+	held, size := 0, 0
+	for _, it := range cs.items {
+		if it.data != nil {
+			held++
+			size += len(it.data)
+		}
+	}
+	return held >= channelPrefetch || (held > 0 && size >= channelPrefetchBytes)
+}
+
+// awaitPrefetchRoom blocks until the read-ahead has room, or ctx ends (then it
+// returns false). Consuming a value frees room and wakes it.
 func (cs *chanState) awaitPrefetchRoom(ctx context.Context) bool {
 	for {
 		cs.mu.Lock()
-		held := 0
-		for _, it := range cs.items {
-			if it.data != nil {
-				held++
-			}
-		}
-		if held < channelPrefetch {
+		if !cs.prefetchFullLocked() {
 			cs.mu.Unlock()
 			return true
 		}
@@ -171,29 +188,39 @@ func (cs *chanState) retire() {
 // pumpValues follows the channel's value stream, mirroring its values into the
 // queue in order and shutting the channel on a close. It holds only a bounded
 // read-ahead in memory; the durable stream keeps the rest until the reader
-// catches up. A closing context ends the wait and the pump.
+// catches up. A full read-ahead stops the follow rather than waiting inside it,
+// which would hold the value in hand and the rest of its read besides; the
+// follow resumes at that value once there is room. A closing context ends the
+// wait and the pump.
 func (cs *chanState) pumpValues(ctx context.Context, store Store, id string) {
-	_ = store.Follow(ctx, ChannelValueStream(id), 0, func(ea EventAt) bool {
-		it := ea.Event.GetChannelItem()
-		if it == nil {
-			return true
-		}
-		switch {
-		case it.GetClosed():
-			cs.shut()
-		case it.GetLink(), it.GetConsumed():
-			// A link marker or a consume report has no value and never joins the
-			// channel's record; the value stream should carry neither, but skip them.
-		default:
-			if !cs.awaitPrefetchRoom(ctx) {
-				return false
+	var from int64
+	for cs.awaitPrefetchRoom(ctx) {
+		full := false
+		_ = store.Follow(ctx, ChannelValueStream(id), from, func(ea EventAt) bool {
+			it := ea.Event.GetChannelItem()
+			switch {
+			case it == nil:
+			case it.GetClosed():
+				cs.shut()
+			case it.GetLink(), it.GetConsumed():
+				// A link marker or a consume report has no value and never joins the
+				// channel's record; the value stream should carry neither, but skip them.
+			default:
+				if cs.prefetchFull() {
+					full = true
+					return false
+				}
+				// Fills a placeholder the writer queued by identity, or queues the value
+				// for a reader attached to a channel another run writes.
+				cs.put(ctx, it.GetFrom(), it.GetSeq(), it.GetData(), true)
 			}
-			// Fills a placeholder the writer queued by identity, or queues the value
-			// for a reader attached to a channel another run writes.
-			cs.put(ctx, it.GetFrom(), it.GetSeq(), it.GetData(), true)
+			from = ea.Offset + 1
+			return true
+		})
+		if !full {
+			return
 		}
-		return true
-	})
+	}
 }
 
 // pumpConsumes follows the channel's consume stream, freeing a bounded sender's
