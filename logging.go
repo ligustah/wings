@@ -61,10 +61,29 @@ func (f *levelFilter) Enabled(ctx context.Context, l slog.Level) bool {
 }
 
 func (f *levelFilter) Handle(ctx context.Context, r slog.Record) error {
-	if f.quiet != nil && f.quiet.Load() {
+	if (f.quiet != nil && f.quiet.Load()) || expectedStreamWarning(r.Message) {
 		r.Level = slog.LevelDebug
+		if !f.inner.Enabled(ctx, r.Level) {
+			return nil
+		}
 	}
 	return f.inner.Handle(ctx, r)
+}
+
+// expectedStreamWarnings start substrate warnings that wings' own doing explains,
+// so they say nothing to whoever reads the log: wings deletes a settled job's
+// streams while a pull's transaction may still name them.
+var expectedStreamWarnings = []string{
+	"a participant's stream was deleted, so its marker has nowhere to go",
+}
+
+func expectedStreamWarning(msg string) bool {
+	for _, w := range expectedStreamWarnings {
+		if strings.HasPrefix(msg, w) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *levelFilter) WithAttrs(attrs []slog.Attr) slog.Handler {
