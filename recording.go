@@ -302,9 +302,36 @@ func (r Recording) Discard(ctx context.Context) error {
 	if r.Zero() {
 		return nil
 	}
+	if c := clusterFrom(ctx); c != nil && jobFrom(ctx) == nil {
+		return c.discardRecording(ctx, r.ID)
+	}
 	client, err := streamsFor(ctx)
 	if err != nil {
 		return err
 	}
 	return dropStream(ctx, client, r.ID)
+}
+
+// discardRecording deletes a recording from the coordinator and every worker
+// still holding the copy its job wrote. Marked dropped first, for good: the pull
+// would otherwise bring it back, and a worker's copy would count as output still
+// to come home.
+func (c *Cluster) discardRecording(ctx context.Context, name string) error {
+	client, err := c.sharedClient()
+	if err != nil {
+		return err
+	}
+	c.markDropped([]string{name})
+	for _, w := range c.fleet() {
+		if w.client == client || w.gone() {
+			continue
+		}
+		c.wg.Go(func() {
+			if err := dropStream(w.ctx, w.client, name); err != nil && !w.gone() {
+				c.log.Debug("wings: could not discard a worker's copy of a recording",
+					"worker", w.id, "stream", name, "err", err)
+			}
+		})
+	}
+	return dropStream(ctx, client, name)
 }

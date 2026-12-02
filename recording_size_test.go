@@ -173,3 +173,28 @@ func TestAMovedJobIsGivenABigPredecessorRecording(t *testing.T) {
 		t.Fatalf("the retry replayed %d of the %d snapshots its predecessor recorded", n, snapshotsPerBeat)
 	}
 }
+
+// A recording discarded once its job is done must not leave the worker's copy
+// counted as output the coordinator has yet to bring home: the pull watch would
+// hold that against the worker until it was declared lost.
+func TestADiscardedRecordingIsNotWaitedFor(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	c := start(t, Config{Target: LocalProcess(), Workers: 1})
+	ctx := c.Bind(t.Context())
+	rec, err := simulate(ctx, 5)
+	if err != nil {
+		t.Fatalf("simulate: %v", err)
+	}
+	if err := rec.Discard(ctx); err != nil {
+		t.Fatalf("Discard: %v", err)
+	}
+	w := firstWorker(t, c)
+	if !eventually(t, 20*time.Second, func() bool {
+		level, err := c.pulledLevel(t.Context(), w, "")
+		return err == nil && level
+	}) {
+		t.Fatalf("after the discard the coordinator still counts itself behind the worker: %v", c.stuckPull(w))
+	}
+}
