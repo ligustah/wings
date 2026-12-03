@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/grpc"
 )
 
 // readyTimeout bounds how long we wait for a worker to announce its address; a
@@ -304,14 +303,14 @@ func (c *Cluster) spawnLocal(ctx context.Context, exe, id, dir string) (*workerC
 	}
 
 	pulled := c.newPullMeter()
-	backend, err := dialWorker(addr, grpc.WithStatsHandler(pulled))
+	backend, err := dialWorker(addr)
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_, _ = cmd.Process.Wait()
 		return nil, fmt.Errorf("wings: dial worker %s at %s: %w", id, addr, err)
 	}
 
-	w, err := c.connectBackend(id, backend, pulled)
+	w, err := c.connectBackend(id, addr, backend, pulled)
 	if err != nil {
 		_ = backend.Close()
 		_ = cmd.Process.Kill()

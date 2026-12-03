@@ -224,6 +224,14 @@ func TestWhatAJobCommitsComesHomeAsTransactions(t *testing.T) {
 			if mark.Epoch != 1 || mark.Sequence == 0 {
 				t.Fatalf("the mark for %s is %+v", workload, mark)
 			}
+			// Only the pull's own connection is metered: the transactions came
+			// over it, not over the one the worker's other traffic shares.
+			c.mu.Lock()
+			w := c.workers[0]
+			c.mu.Unlock()
+			if w.pulled.received.Load() == 0 {
+				t.Fatal("the pull's own connection carried nothing")
+			}
 			return
 		}
 		if time.Now().After(deadline) {

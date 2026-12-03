@@ -9,10 +9,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/stats"
 
 	"github.com/ligustah/commitlog/compress"
 	streams "github.com/ligustah/durable_streams"
+	"github.com/ligustah/durable_streams/broker/client/dsremote"
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
 	"github.com/ligustah/wings/flow"
@@ -44,6 +46,10 @@ func (c *Cluster) pull(w *workerConn) {
 		return
 	}
 	dest := c.engine.Coordinator()
+	via := c.pullConn(w)
+	if via != w.remote {
+		defer via.Close()
+	}
 	t := time.NewTicker(pullWatchInterval)
 	defer t.Stop()
 
@@ -65,10 +71,10 @@ func (c *Cluster) pull(w *workerConn) {
 						}
 					}
 					// Resolved each open: the connection is the cluster's to replace.
-					broker := w.remote.Conn()
+					broker := via.Conn()
 					if broker == nil {
 						var err error
-						if broker, err = w.remote.Cluster().Any(); err != nil {
+						if broker, err = via.Cluster().Any(); err != nil {
 							return nil, err
 						}
 					}
@@ -469,4 +475,20 @@ func (c *Cluster) dumpWorkerStall(w *workerConn) {
 		return
 	}
 	c.kept.keepWorkerDump(c.log, w.id, out)
+}
+
+// pullConn is a connection to w's broker for its pull alone. Sharing one with
+// the channel pushes and reads would share HTTP/2's connection window, and a
+// few slow multi-megabyte responses on it can hold back every frame of the pull.
+// Falls back to the worker's shared connection if a dial fails.
+func (c *Cluster) pullConn(w *workerConn) *dsremote.Client {
+	if w.addr == "" {
+		return w.remote
+	}
+	conn, err := dialWorker(w.addr, grpc.WithStatsHandler(w.pulled))
+	if err != nil {
+		c.log.Warn("wings: pulling over the worker's shared connection", "worker", w.id, "err", err)
+		return w.remote
+	}
+	return conn
 }

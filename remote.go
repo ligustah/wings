@@ -277,12 +277,12 @@ func (c *Cluster) reconnect(ctx context.Context, m Machine) (*workerConn, error)
 	}
 
 	pulled := c.newPullMeter()
-	backend, err := dialUntilReady(ctx, local, m.ID(), pulled)
+	backend, err := dialUntilReady(ctx, local, m.ID())
 	if err != nil {
 		return nil, withWorkerLog(ctx, m, fmt.Errorf("wings: worker on %s did not answer: %w", m.ID(), err))
 	}
 
-	w, err := c.connectBackend(id, backend, pulled)
+	w, err := c.connectBackend(id, local, backend, pulled)
 	if err != nil {
 		_ = backend.Close()
 		return nil, err
@@ -353,12 +353,12 @@ func (c *Cluster) deploy(ctx context.Context, m Machine, image *workerImage, id 
 
 	// The broker is still booting, so the first dials fail; poll for it.
 	pulled := c.newPullMeter()
-	backend, err := dialUntilReady(ctx, local, m.ID(), pulled)
+	backend, err := dialUntilReady(ctx, local, m.ID())
 	if err != nil {
 		return nil, withWorkerLog(ctx, m, err)
 	}
 
-	w, err := c.connectBackend(id, backend, pulled)
+	w, err := c.connectBackend(id, local, backend, pulled)
 	if err != nil {
 		_ = backend.Close()
 		return nil, err
@@ -486,13 +486,13 @@ func withWorkerLog(ctx context.Context, m Machine, err error) error {
 	return fmt.Errorf("%w\nthe worker's last output on %s:\n%s", err, m.ID(), strings.TrimRight(tail, "\n"))
 }
 
-func dialUntilReady(ctx context.Context, addr, machineID string, pulled *pullMeter) (*dsremote.Client, error) {
+func dialUntilReady(ctx context.Context, addr, machineID string) (*dsremote.Client, error) {
 	deadline, cancel := context.WithTimeout(ctx, remoteDialTimeout)
 	defer cancel()
 
 	var lastErr error
 	for {
-		backend, err := dialWorker(addr, grpc.WithStatsHandler(pulled))
+		backend, err := dialWorker(addr)
 		if err == nil {
 			// A dial can succeed before the broker serves, so ask it something.
 			if _, err = backend.ListStreams(deadline); err == nil {

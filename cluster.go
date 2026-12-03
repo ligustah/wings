@@ -196,8 +196,10 @@ type workerConn struct {
 	client *dsclient.Client
 	// remote reaches the worker's own broker for its finished transactions,
 	// which the client above cannot. Nil in process. See pull.go.
-	remote  *dsremote.Client
-	pulled  *pullMeter // set with remote
+	remote *dsremote.Client
+	pulled *pullMeter // set with remote
+	// addr is where remote was dialed, for the pull's own connection.
+	addr    string
 	jobs    *dsclient.Stream[jobEnvelope]
 	results *dsclient.Stream[resultEnvelope]
 	// control carries the coordinator's word about a job already here: stop it,
@@ -946,13 +948,13 @@ func (c *Cluster) connect(id string, client *dsclient.Client, owns bool) (*worke
 
 // connectBackend is connect for a backend the coordinator owns outright — the
 // out-of-process targets, whose client dies with the worker.
-func (c *Cluster) connectBackend(id string, backend dswire.Backend, pulled *pullMeter) (*workerConn, error) {
+func (c *Cluster) connectBackend(id, addr string, backend dswire.Backend, pulled *pullMeter) (*workerConn, error) {
 	w, err := c.connect(id, dsclient.Wrap(backend), true)
 	if err != nil {
 		return nil, err
 	}
 	if r, ok := backend.(*dsremote.Client); ok {
-		w.remote, w.pulled = r, pulled
+		w.remote, w.pulled, w.addr = r, pulled, addr
 	}
 	return w, nil
 }
