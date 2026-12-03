@@ -304,6 +304,11 @@ func TestTheRelayRecordsTheChannelsItSeesClosed(t *testing.T) {
 	})
 	<-sent
 	waitFor(t, "the relay to record every channel closed", func() bool { return len(knownClosedKeys(c)) == channels })
+	c.relay.mu.Lock()
+	if n := len(c.relay.cursors); n != 0 {
+		t.Errorf("%d fold cursors kept for closed channels", n)
+	}
+	c.relay.mu.Unlock()
 	c.closedChans.flush()
 	recs, err := c.closedChans.latest(t.Context())
 	if err != nil {
@@ -357,6 +362,62 @@ func TestARestartedCoordinatorDoesNotReopenClosedChannels(t *testing.T) {
 			t.Fatalf("the restarted coordinator reopened %s, of a channel recorded closed", name)
 		}
 	}
+}
+
+// THE POINT: a restarted coordinator carries on folding an open channel from
+// where its predecessor got to, rather than re-reading every value since the
+// channel opened: a long run's weights channels hold gigabytes.
+func TestARestartedCoordinatorFoldsOpenChannelsFromWhereItGotTo(t *testing.T) {
+	const sent = 5
+	dir := t.TempDir()
+	cfg := Config{Target: InProcess(), Dir: dir, CommitInterval: -1}
+	first, err := Start(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	go first.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+		_, w := ctx.NewChannel[int]()
+		for i := range sent {
+			if err := w.Send(ctx, i); err != nil {
+				return err
+			}
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	var cur foldCursor
+	waitFor(t, "the fold to record it has every value", func() bool {
+		first.relay.mu.Lock()
+		defer first.relay.mu.Unlock()
+		for _, c := range first.relay.cursors {
+			if strings.HasPrefix(c.Stream, chanvalPrefix) && c.Count == sent {
+				cur = c
+				return true
+			}
+		}
+		return false
+	})
+	// Counts the fold could only know from the cursor, not by re-reading.
+	cur.Count += 100
+	first.foldCursors.put(cur)
+	first.foldCursors.flush()
+	abandon(t, first)
+
+	c, err := Start(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	defer c.Stop(context.Background())
+	waitFor(t, "the restarted relay to count from the cursor", func() bool {
+		c.relay.mu.Lock()
+		rc := c.relay.channels[cur.Key]
+		c.relay.mu.Unlock()
+		if rc == nil {
+			return false
+		}
+		_, values, _ := rc.counts()
+		return values == sent+100
+	})
 }
 
 // THE POINT: a coordinator restarted on channels it has no record of opens them

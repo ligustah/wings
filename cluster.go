@@ -129,6 +129,8 @@ type Cluster struct {
 	workerStates *stateStore[workerRecord]
 	// closedChans is every channel the relay has seen closed (closedchans.go).
 	closedChans *stateStore[closedChannel]
+	// foldCursors is how far the relay has folded each open channel stream.
+	foldCursors *stateStore[foldCursor]
 
 	// images holds the worker to deploy for each platform, once made; imagesMu is
 	// held while one is made, so a platform is compiled at most once.
@@ -523,6 +525,9 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	if err == nil {
 		c.closedChans, err = openStateStore(ctx, client, log, closedChanStream, goneChannel)
 	}
+	if err == nil {
+		c.foldCursors, err = openStateStore(ctx, client, log, foldCursorStream, goneCursor)
+	}
 	if err == nil && asked.Inherit {
 		var last []settings
 		if last, err = c.settings.latest(ctx); err == nil && len(last) > 0 {
@@ -541,6 +546,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		c.settings.close()
 		c.workerStates.close()
 		c.closedChans.close()
+		c.foldCursors.close()
 		_ = c.closeShared()
 		return nil, err
 	}
@@ -571,6 +577,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		c.settings.close()
 		c.workerStates.close()
 		c.closedChans.close()
+		c.foldCursors.close()
 		_ = c.closeShared()
 		if c.uiSrv != nil {
 			_ = c.uiSrv.Close()
@@ -2369,6 +2376,7 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	c.settings.flush()
 	c.workerStates.flush()
 	c.closedChans.flush()
+	c.foldCursors.flush()
 	c.cancel()
 	c.wg.Wait()
 
@@ -2381,6 +2389,7 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	c.settings.close()
 	c.workerStates.close()
 	c.closedChans.close()
+	c.foldCursors.close()
 
 	// From here the workers go on purpose. In p2p they are the coordinator's
 	// peers, so every replication and raft failure that follows is expected, and

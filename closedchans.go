@@ -57,6 +57,7 @@ func (c *Cluster) recordClosed(key string) {
 	r.mu.Unlock()
 	if !known {
 		c.closedChans.put(closedChannel{Key: key})
+		c.forgetFoldCursors(key)
 	}
 }
 

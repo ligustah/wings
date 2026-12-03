@@ -329,6 +329,7 @@ func abandon(t *testing.T, c *Cluster) {
 	c.settings.close()
 	c.workerStates.close()
 	c.closedChans.close()
+	c.foldCursors.close()
 	if err := c.closeShared(); err != nil {
 		t.Fatalf("closing the coordinator's streams: %v", err)
 	}

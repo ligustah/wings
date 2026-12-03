@@ -191,6 +191,9 @@ type channelRelay struct {
 	// closedKeys names the channels known closed, by channel key, which are not
 	// folded (see closedChanStream).
 	closedKeys map[string]bool
+	// cursors is how far each channel stream is folded, by stream name (see
+	// foldCursorStream).
+	cursors map[string]foldCursor
 }
 
 func (c *Cluster) startChannelRelay() {
@@ -202,6 +205,7 @@ func (c *Cluster) startChannelRelay() {
 		retiredJob: map[string]flow.Origin{},
 		retiredRun: map[string]bool{},
 		closedKeys: map[string]bool{},
+		cursors:    map[string]foldCursor{},
 	}
 	c.wg.Go(c.runChannelRelay)
 }
@@ -227,6 +231,7 @@ func (c *Cluster) runChannelRelay() {
 		return
 	}
 	c.loadClosedChannels()
+	c.loadFoldCursors()
 	t := time.NewTicker(relayInterval)
 	defer t.Stop()
 	for listed := false; ; {
@@ -269,6 +274,7 @@ func (c *Cluster) runChannelRelay() {
 			if !listed {
 				listed = true
 				c.forgetClosedAbsent(present)
+				c.forgetCursorsAbsent(present)
 			}
 			// A complete listing: evict the retire tombstones of runs and jobs whose
 			// streams are all gone, so retiredRun/retiredJob do not grow for the
@@ -399,7 +405,17 @@ func (c *Cluster) foldChannel(client *dsclient.Client, name, id string, values b
 		// so a retired channel leaves none behind (the value fold's delete is a no-op).
 		defer c.relay.consumed.Delete(chanStreamFor(id))
 		rc := c.relayFor(id)
-		var from int64
+		key := chanStreamFor(id)
+		cur := c.foldCursorOf(name)
+		from, saved := cur.From, cur.From
+		var savedAt time.Time
+		rc.mu.Lock()
+		if values {
+			rc.nvalues += cur.Count
+		} else {
+			rc.nconsume += cur.Count
+		}
+		rc.mu.Unlock()
 		// A close settles every wait on the channel (settledOn), so nothing after it
 		// changes what a waiter sees.
 		for fctx.Err() == nil {
@@ -437,12 +453,20 @@ func (c *Cluster) foldChannel(client *dsclient.Client, name, id string, values b
 				from = rec.Offset + 1
 				rc.countLocked(rec.Record.GetChannelItem())
 			}
-			consumed := rc.nconsume
+			consumed, count := rc.nconsume, rc.nconsume
+			if values {
+				count = rc.nvalues
+			}
+			closed := rc.closed
 			rc.mu.Unlock()
 			if !values {
-				c.relay.consumed.Store(chanStreamFor(id), consumed)
+				c.relay.consumed.Store(key, consumed)
 			}
 			c.wakeOnChannel(id)
+			if from != saved && !closed && time.Since(savedAt) >= foldCursorEvery {
+				c.recordFoldCursor(key, name, from, count)
+				saved, savedAt = from, time.Now()
+			}
 		}
 	})
 	return true
@@ -629,6 +653,7 @@ func (c *Cluster) dropChannelData(key string) {
 	delete(r.channels, key)
 	r.mu.Unlock()
 	c.forgetClosed(key)
+	c.forgetFoldCursors(key)
 }
 
 // watchRetry is how long a channel watch waits before reopening a stream that
