@@ -417,7 +417,7 @@ func (o *offer) Find(ctx context.Context, lease string, acc cloud.Access) (cloud
 		return nil, errors.New("no instance for this lease")
 	}
 	name := o.instanceName(lease)
-	found := &instance{name: name, o: o, id: awssdk.ToString(inst.InstanceId), ip: awssdk.ToString(inst.PublicIpAddress)}
+	found := &instance{name: name, o: o, id: awssdk.ToString(inst.InstanceId), ip: awssdk.ToString(inst.PublicIpAddress), typ: string(inst.InstanceType)}
 	for _, g := range inst.SecurityGroups {
 		if awssdk.ToString(g.GroupName) == name+"-ssh" {
 			found.ownedSG = awssdk.ToString(g.GroupId)
@@ -532,11 +532,15 @@ func shellQuote(s string) string {
 // instance is one EC2 instance, and the security group wings made for it.
 type instance struct {
 	name, id, ip string
+	typ          string
 	ownedSG      string
 	o            *offer
 }
 
 func (i *instance) Name() string { return i.name }
+
+// Type is the instance's type, known for an instance found again.
+func (i *instance) Type() string { return i.typ }
 func (i *instance) Addr() string { return i.ip }
 
 func (i *instance) Alive(ctx context.Context) (bool, error) {

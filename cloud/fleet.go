@@ -124,11 +124,60 @@ func (f *Fleet) Provision(ctx context.Context, leases []string) ([]wings.Machine
 	return chain(order).Provision(ctx, leases)
 }
 
-// Reattach asks every offer, sold or not: a machine made before its type
-// stopped being offered still runs.
+// Reattach asks every zone offered, sold or not: a machine made before its type
+// stopped being offered still runs. A lease is looked up once per zone, since
+// Find goes by the lease alone, and a machine found goes to its zone's offer of
+// its own type.
 func (f *Fleet) Reattach(ctx context.Context, leases []string) ([]wings.Machine, error) {
 	f.refreshPrices(ctx)
-	return chain(f.entries).Reattach(ctx, leases)
+	var askers []*entry
+	zones := map[string]bool{}
+	for _, e := range f.entries {
+		if !zones[e.o.Zone()] {
+			zones[e.o.Zone()] = true
+			askers = append(askers, e)
+		}
+	}
+	found := make([][]wings.Machine, len(askers))
+	errs := make([]error, len(askers))
+	var wg sync.WaitGroup
+	for i, e := range askers {
+		wg.Go(func() { found[i], errs[i] = e.reattach(ctx, leases, f.ownerOf) })
+	}
+	wg.Wait()
+	// A cloud whose lookup spans zones finds a machine from each: keep one, and
+	// drop the others' connections without deleting the machine.
+	var out []wings.Machine
+	seen := map[string]bool{}
+	for _, m := range slices.Concat(found...) {
+		if seen[m.ID()] {
+			if d, ok := m.(*machine); ok && d.ssh != nil {
+				_ = d.ssh.Close()
+			}
+			continue
+		}
+		seen[m.ID()] = true
+		out = append(out, m)
+	}
+	if len(out) == 0 {
+		return nil, errors.Join(errs...)
+	}
+	return out, nil
+}
+
+// ownerOf is the offer a machine asker found belongs to: its zone's offer of the
+// machine's type, or asker when the type is unknown or not offered.
+func (f *Fleet) ownerOf(asker *entry, inst Instance) *entry {
+	t, ok := inst.(Typed)
+	if !ok {
+		return asker
+	}
+	for _, e := range f.entries {
+		if e.o.Zone() == asker.o.Zone() && e.o.Type() == t.Type() {
+			return e
+		}
+	}
+	return asker
 }
 
 func (f *Fleet) typesListed() string {
@@ -266,8 +315,6 @@ type entry struct {
 	refusal      error
 	refusedUntil time.Time
 }
-
-var _ wings.Reattacher = (*entry)(nil)
 
 func (e *entry) String() string { return e.o.Zone() + "/" + e.o.Type() }
 
@@ -418,9 +465,10 @@ func (e *entry) createOne(ctx context.Context, lease string, key sshSigner, a Ac
 	return m, nil
 }
 
-// Reattach finds machines a previous coordinator made and lets this one back
-// in with a fresh key, since that coordinator's died with it.
-func (e *entry) Reattach(ctx context.Context, leases []string) ([]wings.Machine, error) {
+// reattach finds machines a previous coordinator made in e's zone and lets this
+// one back in with a fresh key, since that coordinator's died with it. Each
+// machine belongs to the offer owner names.
+func (e *entry) reattach(ctx context.Context, leases []string, owner func(*entry, Instance) *entry) ([]wings.Machine, error) {
 	key, a, err := e.access()
 	if err != nil {
 		return nil, err
@@ -429,7 +477,7 @@ func (e *entry) Reattach(ctx context.Context, leases []string) ([]wings.Machine,
 	var wg sync.WaitGroup
 	for i, lease := range leases {
 		wg.Go(func() {
-			m, err := e.reattachOne(ctx, lease, key, a)
+			m, err := e.reattachOne(ctx, lease, key, a, owner)
 			if err != nil {
 				// Expected: a lease whose machine was taken back or never made.
 				e.s.opts.Logger.Info("wings: machine not recovered", "lease", lease, "err", err)
@@ -448,12 +496,12 @@ func (e *entry) Reattach(ctx context.Context, leases []string) ([]wings.Machine,
 	return out, nil
 }
 
-func (e *entry) reattachOne(ctx context.Context, lease string, key sshSigner, a Access) (wings.Machine, error) {
+func (e *entry) reattachOne(ctx context.Context, lease string, key sshSigner, a Access, owner func(*entry, Instance) *entry) (wings.Machine, error) {
 	inst, err := e.o.Find(ctx, lease, a)
 	if err != nil {
 		return nil, err
 	}
-	m := e.machine(lease, inst)
+	m := owner(e, inst).machine(lease, inst)
 	if err := m.connect(ctx, key, a, "wings: reconnecting to a recovered instance", "never accepted the new key"); err != nil {
 		return nil, err
 	}

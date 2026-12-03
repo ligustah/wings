@@ -25,6 +25,10 @@ type fakeOffer struct {
 	createErr           error
 	refusal             time.Duration
 	check               string
+	// world, when set, is every machine running, as lease to "zone/type"; Find
+	// then sees only those in the offer's zone, and counts its lookups in finds.
+	world map[string]string
+	finds *atomic.Int32
 
 	creates atomic.Int32
 	mu      sync.Mutex
@@ -58,18 +62,27 @@ func (o *fakeOffer) Create(_ context.Context, lease string, _ Access) (Instance,
 }
 
 func (o *fakeOffer) Find(_ context.Context, lease string, _ Access) (Instance, error) {
-	return &fakeInstance{name: "vm-" + lease, o: o}, nil
+	if o.world == nil {
+		return &fakeInstance{name: "vm-" + lease, o: o}, nil
+	}
+	o.finds.Add(1)
+	zone, typ, _ := strings.Cut(o.world[lease], "/")
+	if zone != o.zone {
+		return nil, errors.New("not found")
+	}
+	return &fakeInstance{name: "vm-" + lease, o: o, typ: typ}, nil
 }
 
 func (o *fakeOffer) Refusal(error) time.Duration { return o.refusal }
 func (o *fakeOffer) PreemptionCheck() string     { return o.check }
 
 type fakeInstance struct {
-	name string
-	o    *fakeOffer
+	name, typ string
+	o         *fakeOffer
 }
 
 func (i *fakeInstance) Name() string                        { return i.name }
+func (i *fakeInstance) Type() string                        { return i.typ }
 func (i *fakeInstance) Addr() string                        { return "192.0.2.1" }
 func (i *fakeInstance) Alive(context.Context) (bool, error) { return true, nil }
 func (i *fakeInstance) Delete(context.Context) error {
@@ -520,5 +533,31 @@ func TestMachineTypesWithoutAWorkerAreSkipped(t *testing.T) {
 	}
 	if _, err := WithWorkers(offers[:1], []string{"linux/amd64"}, quiet); err == nil || !strings.Contains(err.Error(), "-worker") {
 		t.Errorf("only Arm offers with an amd64 worker: %v, want a refusal naming -worker", err)
+	}
+}
+
+// THE POINT: a machine a previous coordinator made is looked up once in each
+// zone, not once per offer there, and goes to the offer of its own type rather
+// than to whichever offer in its zone asked first.
+func TestAMachineFoundAgainGoesToTheOfferOfItsType(t *testing.T) {
+	world := map[string]string{"kept": "z/big"}
+	finds := &atomic.Int32{}
+	small := &fakeOffer{typ: "small", zone: "z", world: world, finds: finds}
+	big := &fakeOffer{typ: "big", zone: "z", world: world, finds: finds}
+	elsewhere := &fakeOffer{typ: "small", zone: "y", world: world, finds: finds}
+	f := fleet(t, slog.New(slog.DiscardHandler), small, big, elsewhere)
+
+	got, err := f.Reattach(t.Context(), []string{"kept", "gone"})
+	if err != nil {
+		t.Fatalf("Reattach: %v", err)
+	}
+	if len(got) != 1 || got[0].ID() != "kept" {
+		t.Fatalf("found %v, want the one machine still running", got)
+	}
+	if owner := got[0].(*machine).e.o; owner != big {
+		t.Fatalf("the big machine went to the %s offer", owner.Type())
+	}
+	if n := finds.Load(); n != 4 {
+		t.Fatalf("%d lookups for 2 leases in 2 zones, want 4", n)
 	}
 }

@@ -83,6 +83,12 @@ type Instance interface {
 	Delete(ctx context.Context) error
 }
 
+// Typed is an [Instance] that knows its machine type, as [Offer.Type] names it,
+// so a machine found again goes to the offer of its own type.
+type Typed interface {
+	Type() string
+}
+
 // Options are what [New] needs besides the offers.
 type Options struct {
 	// User is the Linux account machines are logged into. Defaults to "wings".

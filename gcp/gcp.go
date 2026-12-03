@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -293,7 +294,7 @@ func (o *offer) Find(ctx context.Context, lease string, a cloud.Access) (cloud.I
 	if err != nil {
 		return nil, fmt.Errorf("not found: %w", err)
 	}
-	found := &instance{name: name, o: o, client: client, ip: externalIP(got)}
+	found := &instance{name: name, o: o, client: client, ip: externalIP(got), typ: path.Base(got.GetMachineType())}
 	if status := got.GetStatus(); status != "RUNNING" {
 		// Not serving and never resumed; a stopped instance bills for its disk.
 		o.cfg.Logger.Info("wings: deleting an instance that is not running", "instance", name, "status", status)
@@ -341,11 +342,15 @@ func externalIP(inst *computepb.Instance) string {
 // instance is one Compute Engine instance.
 type instance struct {
 	name, ip string
+	typ      string
 	o        *offer
 	client   *compute.InstancesClient
 }
 
 func (i *instance) Name() string { return i.name }
+
+// Type is the instance's machine type, known for an instance found again.
+func (i *instance) Type() string { return i.typ }
 func (i *instance) Addr() string { return i.ip }
 
 func (i *instance) Alive(ctx context.Context) (bool, error) {
