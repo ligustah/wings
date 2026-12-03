@@ -37,7 +37,8 @@ type Cluster struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	dir string
+	dir  string
+	kept *keptErrors
 
 	spend spendLedger
 	// pulledBytes is what every worker's pull has received, for the runtime log.
@@ -479,6 +480,14 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		cancel()
 		return nil, fmt.Errorf("wings: data dir: %w", err)
 	}
+	log, c.kept = keepErrors(c.dir, log)
+	c.log = log
+	started := false
+	defer func() {
+		if !started {
+			c.kept.close()
+		}
+	}()
 
 	// Opened before any worker exists, so the record starts at the run's start.
 	client, err := c.sharedClient()
@@ -628,6 +637,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		log.Info("wings: cluster ready", "workers", len(workers), "target", cfg.Target.kind,
 			"autoscale", fmt.Sprintf("%d..%d", cfg.Scaling.Min, cfg.Scaling.Max))
 	}
+	started = true
 	return c, nil
 }
 
@@ -2378,6 +2388,7 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	if c.uiSrv != nil {
 		_ = c.uiSrv.Close()
 	}
+	c.kept.close()
 	return errors.Join(errs...)
 }
 

@@ -1,0 +1,70 @@
+package wings
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// THE POINT: a coordinator's warnings outlive the terminal they were printed to,
+// and a run that ends cleanly leaves no crash file behind.
+func TestACoordinatorKeepsItsWarnings(t *testing.T) {
+	dir := t.TempDir()
+	c, err := Start(t.Context(), Config{Target: InProcess(), Dir: dir})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	c.log.Warn("wings: a warning worth keeping", "n", 7)
+	c.log.Info("wings: a line not worth keeping")
+	crashes, _ := filepath.Glob(filepath.Join(dir, "crash-*.log"))
+	if len(crashes) != 1 {
+		t.Fatalf("a running coordinator has %d crash files, want 1", len(crashes))
+	}
+	if err := c.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	kept, err := os.ReadFile(filepath.Join(dir, errorLogName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(kept), "a warning worth keeping") || !strings.Contains(string(kept), "n=7") {
+		t.Fatalf("the warning was not kept:\n%s", kept)
+	}
+	if strings.Contains(string(kept), "not worth keeping") {
+		t.Fatalf("an info line was kept:\n%s", kept)
+	}
+	if crashes, _ := filepath.Glob(filepath.Join(dir, "crash-*.log")); len(crashes) != 0 {
+		t.Fatalf("a clean stop left %v", crashes)
+	}
+}
+
+// THE POINT: a crash's message and stacks are kept on disk, however far they
+// scroll past in the terminal.
+func TestACrashIsKeptOnDisk(t *testing.T) {
+	if dir := os.Getenv("WINGS_TEST_CRASH_DIR"); dir != "" {
+		keepErrors(dir, slog.Default())
+		panic("a deliberate crash")
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestACrashIsKeptOnDisk$")
+	cmd.Env = append(os.Environ(), "WINGS_TEST_CRASH_DIR="+dir)
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("the crashing process exited cleanly:\n%s", out)
+	}
+	crashes, _ := filepath.Glob(filepath.Join(dir, "crash-*.log"))
+	if len(crashes) != 1 {
+		t.Fatalf("found %d crash files, want 1", len(crashes))
+	}
+	kept, err := os.ReadFile(crashes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(kept), "panic: a deliberate crash") || !strings.Contains(string(kept), "goroutine ") {
+		t.Fatalf("the crash file does not hold the crash:\n%s", kept)
+	}
+}

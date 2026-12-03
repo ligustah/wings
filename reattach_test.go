@@ -331,6 +331,7 @@ func abandon(t *testing.T, c *Cluster) {
 	if err := c.closeShared(); err != nil {
 		t.Fatalf("closing the coordinator's streams: %v", err)
 	}
+	c.kept.close()
 }
 
 // THE POINT: a coordinator that dies must not lose its machines. They are still
