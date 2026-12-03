@@ -24,6 +24,7 @@ type provider struct {
 	diskGB      int64
 	diskType    string
 	preemptible bool
+	networkTier string
 	namePrefix  string
 	user        string
 }
@@ -45,6 +46,8 @@ func (p *provider) Flags(fs *flag.FlagSet) {
 	fs.BoolVar(&p.preemptible, "spot", true,
 		"use preemptible Spot instances: much cheaper, reclaimable mid-job, and the "+
 			"default; pass -gcp.spot=false for on-demand")
+	fs.StringVar(&p.networkTier, "network-tier", "", "network tier of each worker's external IP: standard or premium "+
+		"(default standard where the region offers it: its internet egress costs less)")
 	fs.StringVar(&p.namePrefix, "name-prefix", "", "prefix for instance names (default wings)")
 	fs.StringVar(&p.user, "user", "", "Linux account to create and connect as (default wings)")
 }
@@ -63,9 +66,14 @@ func (p *provider) New() (wings.Provisioner, error) {
 	case p.zone == "":
 		return nil, errors.New("-gcp.zone is required")
 	}
+	tier, ok := networkTier(p.networkTier)
+	if !ok {
+		return nil, fmt.Errorf("-gcp.network-tier %q: want standard or premium", p.networkTier)
+	}
 
 	cfg := Config{
 		Project:     p.project,
+		NetworkTier: tier,
 		SourceImage: p.image,
 		DiskSizeGB:  p.diskGB,
 		DiskType:    p.diskType,

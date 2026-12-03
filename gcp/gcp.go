@@ -41,6 +41,10 @@ type Config struct {
 	DiskType string
 	// Network defaults to "global/networks/default".
 	Network string
+	// NetworkTier is the tier of each instance's external IP: "STANDARD" or
+	// "PREMIUM". It defaults to STANDARD where the region offers it, since
+	// Standard egress costs less, and PREMIUM elsewhere.
+	NetworkTier string
 	// Preemptible requests Spot instances — much cheaper, reclaimable mid-job.
 	// wings redispatches a lost worker's work, so this is safe for idempotent
 	// work. A preempted instance deletes itself rather than stopping.
@@ -117,6 +121,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.Network == "" {
 		c.Network = "global/networks/default"
+	}
+	if c.NetworkTier == "" {
+		c.NetworkTier = defaultNetworkTier(c.Zone)
 	}
 	if c.NamePrefix == "" {
 		c.NamePrefix = "wings"
@@ -217,6 +224,32 @@ func (o *offer) Create(ctx context.Context, lease string, a cloud.Access) (cloud
 		return nil, err
 	}
 	name := o.instanceName(lease)
+	inst := o.spec(name, a)
+
+	// Returned with every error from here on: a cancelled Insert can fail after
+	// GCP has accepted it, and the instance must still be deleted.
+	made := &instance{name: name, o: o, client: client}
+	op, err := client.Insert(ctx, &computepb.InsertInstanceRequest{
+		Project: o.cfg.Project, Zone: o.cfg.Zone, InstanceResource: inst,
+	})
+	if err != nil {
+		return made, err
+	}
+	if err := op.Wait(ctx); err != nil {
+		return made, err
+	}
+	got, err := client.Get(ctx, &computepb.GetInstanceRequest{Project: o.cfg.Project, Zone: o.cfg.Zone, Instance: name})
+	if err != nil {
+		return made, fmt.Errorf("describe: %w", err)
+	}
+	if made.ip = externalIP(got); made.ip == "" {
+		return made, errors.New("no external IP; wings reaches workers over SSH and needs one")
+	}
+	return made, nil
+}
+
+// spec is the instance Create asks for.
+func (o *offer) spec(name string, a cloud.Access) *computepb.Instance {
 	inst := &computepb.Instance{
 		Name:        new(name),
 		MachineType: new(fmt.Sprintf("zones/%s/machineTypes/%s", o.cfg.Zone, o.cfg.MachineType)),
@@ -231,8 +264,9 @@ func (o *offer) Create(ctx context.Context, lease string, a cloud.Access) (cloud
 		NetworkInterfaces: []*computepb.NetworkInterface{{
 			Network: new(o.cfg.Network),
 			AccessConfigs: []*computepb.AccessConfig{{
-				Name: new("External NAT"),
-				Type: new("ONE_TO_ONE_NAT"),
+				Name:        new("External NAT"),
+				Type:        new("ONE_TO_ONE_NAT"),
+				NetworkTier: new(o.cfg.NetworkTier),
 			}},
 		}},
 		Metadata: &computepb.Metadata{
@@ -257,27 +291,7 @@ func (o *offer) Create(ctx context.Context, lease string, a cloud.Access) (cloud
 	if o.cfg.DiskType != "" {
 		inst.Disks[0].InitializeParams.DiskType = new(fmt.Sprintf("zones/%s/diskTypes/%s", o.cfg.Zone, o.cfg.DiskType))
 	}
-
-	// Returned with every error from here on: a cancelled Insert can fail after
-	// GCP has accepted it, and the instance must still be deleted.
-	made := &instance{name: name, o: o, client: client}
-	op, err := client.Insert(ctx, &computepb.InsertInstanceRequest{
-		Project: o.cfg.Project, Zone: o.cfg.Zone, InstanceResource: inst,
-	})
-	if err != nil {
-		return made, err
-	}
-	if err := op.Wait(ctx); err != nil {
-		return made, err
-	}
-	got, err := client.Get(ctx, &computepb.GetInstanceRequest{Project: o.cfg.Project, Zone: o.cfg.Zone, Instance: name})
-	if err != nil {
-		return made, fmt.Errorf("describe: %w", err)
-	}
-	if made.ip = externalIP(got); made.ip == "" {
-		return made, errors.New("no external IP; wings reaches workers over SSH and needs one")
-	}
-	return made, nil
+	return inst
 }
 
 // Find installs a's key on the instance through the metadata API.
