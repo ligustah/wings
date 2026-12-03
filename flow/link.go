@@ -144,10 +144,12 @@ func (cs *chanState) awaitPrefetchRoom(ctx context.Context) bool {
 // and starts the pumps that follow its streams. mode is the role of the handle
 // being attached — reader, writer, or both — deciding which streams it follows: a
 // reader follows the value stream (values and closes), a writer follows the
-// consume stream (the reader's reports that free a bounded buffer). Each pump
-// starts once; a later handle with another role starts the one it adds, since
-// the reader and writer of one channel can share this run's state in either
-// order.
+// consume stream (the reader's reports that free a bounded buffer). A handle that
+// may do both follows the value stream only once this run receives (see
+// [chanState.follow]): a run that only sends would otherwise read its own values
+// back and hold them until it ends. Each pump starts once; a later handle with
+// another role starts the one it adds, since the reader and writer of one channel
+// can share this run's state in either order.
 func (cs *chanState) activate(ctx context.Context, store Store, id string, mode handleMode) {
 	cs.mu.Lock()
 	if cs.pumpCtx == nil {
@@ -158,17 +160,28 @@ func (cs *chanState) activate(ctx context.Context, store Store, id string, mode 
 		cs.pumpCtx, cs.stop = context.WithCancel(ctx)
 	}
 	pctx := cs.pumpCtx
-	values := mode != modeWrite && !cs.valuesOn
 	consumes := mode != modeRead && !cs.consumesOn
-	cs.valuesOn = cs.valuesOn || values
 	cs.consumesOn = cs.consumesOn || consumes
 	cs.mu.Unlock()
 
-	if values {
-		go cs.pumpValues(pctx, cs.store, cs.id)
+	if mode == modeRead {
+		cs.follow()
 	}
 	if consumes {
 		go cs.pumpConsumes(pctx, cs.store, cs.id)
+	}
+}
+
+// follow starts the pump that follows the value stream, once. A no-op before
+// activate.
+func (cs *chanState) follow() {
+	cs.mu.Lock()
+	start := cs.pumpCtx != nil && !cs.valuesOn
+	cs.valuesOn = cs.valuesOn || start
+	ctx, store, id := cs.pumpCtx, cs.store, cs.id
+	cs.mu.Unlock()
+	if start {
+		go cs.pumpValues(ctx, store, id)
 	}
 }
 

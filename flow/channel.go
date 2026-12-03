@@ -484,6 +484,9 @@ func (c *Channel[T]) bind(ctx Context, read bool) (*threadState, *chanState, err
 		if err := cs.claimSide(c.name, t.qualified(), read); err != nil {
 			return nil, nil, err
 		}
+		if read {
+			cs.follow()
+		}
 		return t, cs, nil
 	}
 	if t.run != c.run {
@@ -495,6 +498,9 @@ func (c *Channel[T]) bind(ctx Context, read bool) (*threadState, *chanState, err
 	}
 	if err := cs.claimSide(c.name, t.qualified(), read); err != nil {
 		return nil, nil, err
+	}
+	if read {
+		cs.follow()
 	}
 	return t, cs, nil
 }

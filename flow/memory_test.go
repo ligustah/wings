@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"fmt"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -112,7 +113,8 @@ func TestChanStateRetireStopsPumps(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	cs.activate(ctx, store, "run/ch", modeBoth) // reader + writer pumps
+	cs.activate(ctx, store, "run/ch", modeBoth)
+	cs.follow()
 	waitFor(t, "both pumps to start", func() bool { return store.running.Load() == 2 })
 
 	cs.retire()
@@ -403,6 +405,31 @@ func TestChanStatePumpEndsAtTheClose(t *testing.T) {
 		cs.mu.Unlock()
 		return closed && atomic.LoadInt32(&store.following) == 0
 	})
+}
+
+// THE POINT: a run that only sends on a channel, its reader elsewhere, holds none
+// of the values: reading its own sends back would keep each until the run ends.
+func TestASentOnlyChannelHoldsNoValues(t *testing.T) {
+	err := Run(context.Background(), "sender", func(c Context) error {
+		_, w := c.NewChannel[[]byte]()
+		for range 3 {
+			if err := w.Send(c, make([]byte, 1<<20)); err != nil {
+				return err
+			}
+		}
+		cs := threadFrom(c).run.channel(w.Name())
+		deadline := time.Now().Add(200 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if h := heldBytes(cs); h > 0 {
+				return Permanent(fmt.Errorf("the sender holds %d bytes of its own sends", h))
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return nil
+	}, WithStore(NewMemStore()))
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // heldBytes is how many value bytes the channel's queue holds.
