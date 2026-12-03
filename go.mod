@@ -18,7 +18,7 @@ require (
 	github.com/aws/smithy-go v1.28.11
 	github.com/dave/jennifer v1.7.1
 	github.com/joho/godotenv v1.5.1
-	github.com/ligustah/commitlog v0.109.1
+	github.com/ligustah/commitlog v0.109.2
 	github.com/ligustah/commitlog/blockv3 v0.1.0
 	github.com/ligustah/commitlog/compress v0.1.0
 	github.com/ligustah/durable_streams v0.178.6
