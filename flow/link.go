@@ -143,8 +143,9 @@ func (cs *chanState) awaitPrefetchRoom(ctx context.Context) bool {
 // activate makes a channel stream-backed: it remembers the channel's id and store
 // and starts the pumps that follow its streams. mode is the role of the handle
 // being attached — reader, writer, or both — deciding which streams it follows: a
-// reader follows the value stream (values and closes), a writer follows the
-// consume stream (the reader's reports that free a bounded buffer). A handle that
+// reader follows the value stream (values and closes), a writer of a bounded
+// channel follows the consume stream (the reader's reports that free its buffer;
+// an unbounded channel's sender never waits on them). A handle that
 // may do both follows the value stream only once this run receives (see
 // [chanState.follow]): a run that only sends would otherwise read its own values
 // back and hold them until it ends. Each pump starts once; a later handle with
@@ -160,7 +161,7 @@ func (cs *chanState) activate(ctx context.Context, store Store, id string, mode 
 		cs.pumpCtx, cs.stop = context.WithCancel(ctx)
 	}
 	pctx := cs.pumpCtx
-	consumes := mode != modeRead && !cs.consumesOn
+	consumes := mode != modeRead && cs.capacity >= 0 && !cs.consumesOn
 	cs.consumesOn = cs.consumesOn || consumes
 	cs.mu.Unlock()
 

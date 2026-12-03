@@ -108,7 +108,7 @@ func (s *blockStore) Follow(ctx context.Context, _ string, _ int64, _ func(Event
 // other channels — so a run that creates channels in a call and lets them retire
 // does not hold a pump goroutine per channel for its whole life.
 func TestChanStateRetireStopsPumps(t *testing.T) {
-	cs := newChanState(unbounded)
+	cs := newChanState(1)
 	store := &blockStore{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -122,6 +122,21 @@ func TestChanStateRetireStopsPumps(t *testing.T) {
 
 	if ctx.Err() != nil {
 		t.Fatal("retire cancelled the run's context, not just the channel's pumps")
+	}
+}
+
+// THE POINT: a writer of an unbounded channel does not follow the reader's
+// consume reports, since its sends never wait on room.
+func TestAnUnboundedChannelsWriterFollowsNoConsumes(t *testing.T) {
+	cs := newChanState(unbounded)
+	store := &blockStore{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cs.activate(ctx, store, "run/ch", modeWrite)
+	time.Sleep(50 * time.Millisecond)
+	if n := store.running.Load(); n != 0 {
+		t.Fatalf("%d pumps follow an unbounded channel this run only writes", n)
 	}
 }
 
