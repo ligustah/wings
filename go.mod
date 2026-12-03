@@ -18,10 +18,10 @@ require (
 	github.com/aws/smithy-go v1.28.11
 	github.com/dave/jennifer v1.7.1
 	github.com/joho/godotenv v1.5.1
-	github.com/ligustah/commitlog v0.109.0
+	github.com/ligustah/commitlog v0.109.1
 	github.com/ligustah/commitlog/blockv3 v0.1.0
 	github.com/ligustah/commitlog/compress v0.1.0
-	github.com/ligustah/durable_streams v0.178.4
+	github.com/ligustah/durable_streams v0.178.5
 	github.com/ligustah/durable_streams/broker v0.299.0
 	github.com/ligustah/durable_streams/broker/client v0.78.0
 	github.com/ligustah/durable_streams/broker/protos v0.57.0
