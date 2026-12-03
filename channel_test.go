@@ -892,6 +892,69 @@ func TestAWorkerCreatedChannelStreamIsReclaimed(t *testing.T) {
 	}
 }
 
+// THE POINT: a closed channel stops being pushed to the workers that use it once
+// they have it all, though the run that made it goes on: a long-lived run makes
+// a channel an epoch, and each push left running holds a goroutine and a reader.
+func TestAClosedChannelStopsBeingPushed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	c := start(t, Config{Target: LocalProcess(), Workers: 2, Concurrency: 1, CommitInterval: -1})
+	done := make(chan struct{})
+	ran := make(chan error, 1)
+	go func() {
+		ran <- c.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+			r, w := ctx.NewChannel[int]()
+			summed := ctx.Go(sums, feed{Values: r})
+			for _, v := range []int{1, 2, 3} {
+				if err := w.Send(ctx, v); err != nil {
+					return err
+				}
+			}
+			if err := w.Close(ctx); err != nil {
+				return err
+			}
+			if _, err := summed.Await(ctx); err != nil {
+				return err
+			}
+			back, writer := ctx.NewChannel[int]()
+			counted := ctx.Go(counts, writeFeed{Values: writer, Count: 3})
+			for {
+				_, ok, err := back.Recv(ctx)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					break
+				}
+			}
+			if _, err := counted.Await(ctx); err != nil {
+				return err
+			}
+			close(done)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+	select {
+	case <-done:
+	case err := <-ran:
+		t.Fatalf("Run: %v", err)
+	}
+	if pushesTotal(c) == 0 {
+		t.Fatal("no channel was pushed to a worker; the test shows nothing")
+	}
+	waitFor(t, "the closed channels' pushes to end", func() bool { return pushGoroutines() == 0 })
+}
+
+// pushGoroutines is how many goroutines are pushing a channel's streams to a worker.
+func pushGoroutines() int {
+	var b strings.Builder
+	pprof.Lookup("goroutine").WriteTo(&b, 2)
+	return strings.Count(b.String(), "wings.(*Cluster).subscribeChannel.func") +
+		strings.Count(b.String(), "wings.(*Cluster).subscribeConsumes.func")
+}
+
 // THE POINT: a channel is shared by handing it to a call. The workflow on the
 // coordinator and the function on a worker — or two functions on two workers
 // — use it the way two threads would, and the values cross machines.

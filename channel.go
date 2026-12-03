@@ -720,6 +720,73 @@ func (n *workerNode) awaitChannelValue(ctx context.Context, w flow.Wait) error {
 	}
 }
 
+// pushSettleCheck is how often a push looks for the end of its channel.
+const pushSettleCheck = 5 * time.Second
+
+// stopPushWhenSettled ends a push, by stop, once its channel is closed and done
+// reports the worker needs nothing more of it. The push stays on record, so it
+// is not started again.
+func (c *Cluster) stopPushWhenSettled(ctx context.Context, stop context.CancelFunc, id string, done func(context.Context) bool) {
+	t := time.NewTicker(pushSettleCheck)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if c.channelClosed(id) && done(ctx) {
+			stop()
+			return
+		}
+	}
+}
+
+// channelClosed reports whether the relay has seen the channel closed.
+func (c *Cluster) channelClosed(id string) bool {
+	key := chanStreamFor(id)
+	r := c.relay
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	rc, known := r.channels[key], r.closedKeys[key]
+	r.mu.Unlock()
+	if known {
+		return true
+	}
+	if rc == nil {
+		return false
+	}
+	closed, _, _ := rc.counts()
+	return closed
+}
+
+// holdsClose reports whether client's copy of a channel's value stream has the
+// channel's close among its last records: nothing is appended after a close
+// but subscription signs.
+func holdsClose(ctx context.Context, client *dsclient.Client, name string) bool {
+	st, err := eventStream[*protos.Event](client, name)
+	if err != nil {
+		return false
+	}
+	info, err := st.Info(ctx)
+	if err != nil || info.Newest < info.Oldest {
+		return false
+	}
+	from := max(info.Oldest, info.Newest-recordBatch+1)
+	recs, err := st.Read(ctx, from, int(info.Newest-from+1))
+	if err != nil {
+		return false
+	}
+	for _, rec := range recs {
+		if rec.Record.GetChannelItem().GetClosed() {
+			return true
+		}
+	}
+	return false
+}
+
 // subscribeChannel starts pushing a channel's value stream onto a worker that
 // reads it, once. Called by the output mirror when it finds the worker's consume
 // stream, which only a reader creates, so the push never targets the writer.
@@ -751,6 +818,9 @@ func (c *Cluster) subscribeChannel(workerID, id string) {
 	c.pokeRelay()
 
 	values := chanValues(id)
+	w.wg.Go(func() {
+		c.stopPushWhenSettled(pctx, pcancel, id, func(ctx context.Context) bool { return holdsClose(ctx, w.client, values) })
+	})
 	w.wg.Go(func() {
 		if err := ensureStream(pctx, shared, values); err != nil {
 			return
@@ -797,6 +867,11 @@ func (c *Cluster) subscribeConsumes(workerID, id string) {
 	c.mu.Unlock()
 
 	consumes := chanconsPrefix + part
+	// A writer's sends are all behind its close, so once it has closed nothing
+	// waits on what its readers took.
+	w.wg.Go(func() {
+		c.stopPushWhenSettled(pctx, pcancel, id, func(context.Context) bool { return true })
+	})
 	w.wg.Go(func() {
 		if err := ensureStream(pctx, shared, consumes); err != nil {
 			return
