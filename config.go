@@ -177,8 +177,8 @@ type Config struct {
 	// Dir is where the coordinator keeps its durable data. Empty uses
 	// ./wings-data in the working directory, kept across restarts so a run
 	// resumes; set it to put that state somewhere else. wings.log there keeps
-	// wings' warnings and errors, and a crash-*.log the crash of a coordinator
-	// that died.
+	// wings' warnings and errors, a crash-*.log the crash of a coordinator that
+	// died, and a stall-*.txt the goroutines of one whose store stopped answering.
 	Dir string
 
 	// UI, when set to a listen address (e.g. "127.0.0.1:8080"), serves a

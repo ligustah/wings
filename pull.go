@@ -348,6 +348,13 @@ func (c *Cluster) pullStatus(ctx context.Context, w *workerConn, job string) (ap
 	if err != nil {
 		return 0, false, 0, err
 	}
+	// Fires while a read is still unanswered: the stacks then show what the store
+	// is stuck on, which they no longer do once it answers.
+	stall := time.AfterFunc(pullLocalStall, func() {
+		c.kept.dumpStall(c.log, fmt.Sprintf("the coordinator's own store has not answered a read in %s", pullLocalStall))
+	})
+	stall.Stop()
+	defer stall.Stop()
 	for _, name := range names {
 		o, ok := parseOutput(name)
 		if !ok || o.Prefix == priorPrefix || (job != "" && o.Job != streamPart(job)) || c.neverPulled(w, name, o) {
@@ -361,7 +368,9 @@ func (c *Cluster) pullStatus(ctx context.Context, w *workerConn, job string) (ap
 			continue
 		}
 		asked := time.Now()
+		stall.Reset(pullLocalStall)
 		ours, err := committedThrough(ctx, client, name)
+		stall.Stop()
 		localWait = max(localWait, time.Since(asked))
 		if err != nil {
 			return 0, false, 0, err

@@ -153,6 +153,13 @@ func TestAPullFrozenByTheCoordinatorsOwnStoreKeepsTheWorker(t *testing.T) {
 			if got := eventually(t, 3*pullFaultGrace, lost); got != tc.wantLost {
 				t.Fatalf("worker declared lost = %v, want %v", got, tc.wantLost)
 			}
+			dumped := func() bool {
+				dumps, _ := filepath.Glob(filepath.Join(c.dir, "stall-*.txt"))
+				return len(dumps) > 0
+			}
+			if got := eventually(t, 3*pullFaultGrace, dumped); got == tc.wantLost {
+				t.Fatalf("a stall's goroutines kept = %v, want %v", got, !tc.wantLost)
+			}
 			close(release)
 			select {
 			case err := <-done:

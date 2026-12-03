@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"runtime/pprof"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -15,10 +17,17 @@ import (
 // warnings and errors across runs.
 const errorLogName = "wings.log"
 
+// stallDumpEvery bounds how often a stall's goroutines are written down.
+const stallDumpEvery = 10 * time.Minute
+
 // keptErrors is where a coordinator keeps what it would otherwise print only to
-// a terminal: wings' warnings and errors, and the process's crash output.
+// a terminal: wings' warnings and errors, the process's crash output, and the
+// goroutines of a stall.
 type keptErrors struct {
+	dir   string
 	crash string
+	// dumped is when a stall's goroutines were last written down, in unix nanoseconds.
+	dumped atomic.Int64
 }
 
 // crashMu guards crashOwner, the file the process's crash output goes to: a
@@ -32,7 +41,7 @@ var (
 // unrecovered panic or fatal error, with every goroutine's stack, to a crash file
 // there as well as stderr. A file it cannot open is warned about and skipped.
 func keepErrors(dir string, log *slog.Logger) (*slog.Logger, *keptErrors) {
-	k := &keptErrors{}
+	k := &keptErrors{dir: dir}
 	kept := appendFile(filepath.Join(dir, errorLogName))
 	log = slog.New(teeHandler{log.Handler(), slog.NewTextHandler(kept, &slog.HandlerOptions{Level: slog.LevelWarn})})
 
@@ -82,6 +91,38 @@ func (a appendFile) Write(p []byte) (int, error) {
 		err = cerr
 	}
 	return n, err
+}
+
+// dumpStall writes every goroutine's stack, after why, to a stall-*.txt file in
+// the data directory, at most once per stallDumpEvery, so a stall can be read
+// after the fact.
+func (k *keptErrors) dumpStall(log *slog.Logger, why string) {
+	if k == nil || k.dir == "" {
+		return
+	}
+	now := time.Now()
+	last := k.dumped.Load()
+	if last != 0 && now.Sub(time.Unix(0, last)) < stallDumpEvery || !k.dumped.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	name := filepath.Join(k.dir, fmt.Sprintf("stall-%s-%d.txt", now.Format("20060102T150405"), os.Getpid()))
+	f, err := os.Create(name)
+	if err != nil {
+		log.Warn("wings: could not keep a stall's goroutines", "err", err)
+		return
+	}
+	_, err = fmt.Fprintf(f, "%s\n\n", why)
+	if err == nil {
+		err = pprof.Lookup("goroutine").WriteTo(f, 2)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		log.Warn("wings: could not keep a stall's goroutines", "file", name, "err", err)
+		return
+	}
+	log.Warn("wings: kept the goroutines of a stall", "why", why, "file", name)
 }
 
 // close releases the crash file, removing it if nothing was written to it.

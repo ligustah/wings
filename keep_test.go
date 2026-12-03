@@ -43,6 +43,35 @@ func TestACoordinatorKeepsItsWarnings(t *testing.T) {
 	}
 }
 
+// THE POINT: a stall's goroutines are kept on disk for reading after the fact,
+// once per stretch, not once per watch tick.
+func TestAStallKeepsItsGoroutines(t *testing.T) {
+	dir := t.TempDir()
+	log, k := keepErrors(dir, slog.New(slog.DiscardHandler))
+	defer k.close()
+	k.dumpStall(log, "the store is stuck")
+	k.dumpStall(log, "the store is still stuck")
+
+	dumps, err := filepath.Glob(filepath.Join(dir, "stall-*.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dumps) != 1 {
+		t.Fatalf("%d stall dumps kept, want 1: %v", len(dumps), dumps)
+	}
+	got, err := os.ReadFile(dumps[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(got), "the store is stuck") || !strings.Contains(string(got), "TestAStallKeepsItsGoroutines") {
+		t.Fatalf("the stall dump does not hold why and the stacks:\n%.400s", got)
+	}
+	kept, err := os.ReadFile(filepath.Join(dir, errorLogName))
+	if err != nil || !strings.Contains(string(kept), dumps[0]) {
+		t.Fatalf("wings.log does not name the dump (%v):\n%s", err, kept)
+	}
+}
+
 // THE POINT: a crash's message and stacks are kept on disk, however far they
 // scroll past in the terminal.
 func TestACrashIsKeptOnDisk(t *testing.T) {
