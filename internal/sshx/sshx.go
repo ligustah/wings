@@ -29,14 +29,28 @@ type Config struct {
 	Timeout time.Duration
 }
 
-// Client is a live SSH connection.
+// Client is an SSH connection that dials again when it is lost, so its tunnels
+// and commands outlive a network change on either side.
 type Client struct {
-	conn *ssh.Client
+	addr string
+	cfg  *ssh.ClientConfig
+	done chan struct{}
 
 	mu        sync.Mutex
+	conn      *ssh.Client
 	listeners []net.Listener
 	closed    bool
 }
+
+// keepAliveEvery is how often a connection is asked whether it still answers;
+// one silent for keepAliveWait is dropped and dialed again.
+var (
+	keepAliveEvery = 15 * time.Second
+	keepAliveWait  = 15 * time.Second
+)
+
+// redialEvery bounds the wait between attempts to dial a lost connection again.
+const redialEvery = 5 * time.Second
 
 // InsecureIgnoreHostKey accepts whatever host key is offered — the default for a
 // freshly provisioned VM, which has no trusted key record yet. It exposes the
@@ -77,7 +91,9 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		}
 		conn, err := ssh.Dial("tcp", addr, clientCfg)
 		if err == nil {
-			return &Client{conn: conn}, nil
+			c := &Client{addr: addr, cfg: clientCfg, done: make(chan struct{}), conn: conn}
+			go c.keep(conn)
+			return c, nil
 		}
 		lastErr = err
 
@@ -104,7 +120,7 @@ func (c *Client) Upload(ctx context.Context, src io.Reader, size int64, remotePa
 		}
 	}
 
-	sess, err := c.conn.NewSession()
+	sess, err := c.current().NewSession()
 	if err != nil {
 		return fmt.Errorf("ssh upload: session: %w", err)
 	}
@@ -208,7 +224,7 @@ func readAck(r *bufio.Reader) error {
 
 // Run executes cmd and returns its combined output, waiting for it to finish.
 func (c *Client) Run(ctx context.Context, cmd string) (string, error) {
-	sess, err := c.conn.NewSession()
+	sess, err := c.current().NewSession()
 	if err != nil {
 		return "", fmt.Errorf("ssh run: session: %w", err)
 	}
@@ -279,7 +295,7 @@ func (c *Client) Forward(ctx context.Context, remotePort int) (string, error) {
 
 func (c *Client) pipe(local net.Conn, remote string) {
 	defer local.Close()
-	rc, err := c.conn.Dial("tcp", remote)
+	rc, err := c.current().Dial("tcp", remote)
 	if err != nil {
 		return
 	}
@@ -299,14 +315,89 @@ func (c *Client) Close() error {
 		return nil
 	}
 	c.closed = true
+	close(c.done)
 	listeners := c.listeners
 	c.listeners = nil
+	conn := c.conn
 	c.mu.Unlock()
 
 	for _, l := range listeners {
 		_ = l.Close()
 	}
-	return c.conn.Close()
+	return conn.Close()
+}
+
+// current is the connection in use.
+func (c *Client) current() *ssh.Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn
+}
+
+// keep watches conn and, once it is lost, dials the machine again until one
+// answers or the client is closed.
+func (c *Client) keep(conn *ssh.Client) {
+	for {
+		c.watch(conn)
+		for wait := time.Second; ; wait = min(2*wait, redialEvery) {
+			select {
+			case <-c.done:
+				return
+			case <-time.After(wait):
+			}
+			next, err := ssh.Dial("tcp", c.addr, c.cfg)
+			if err != nil {
+				continue
+			}
+			c.mu.Lock()
+			if c.closed {
+				c.mu.Unlock()
+				_ = next.Close()
+				return
+			}
+			c.conn = next
+			c.mu.Unlock()
+			conn = next
+			break
+		}
+	}
+}
+
+// watch returns once conn is lost: closed under it, or silent to a keepalive,
+// which a network change can leave it without ever closing.
+func (c *Client) watch(conn *ssh.Client) {
+	lost := make(chan struct{})
+	go func() { _ = conn.Wait(); close(lost) }()
+	t := time.NewTicker(keepAliveEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-lost:
+			return
+		case <-c.done:
+			return
+		case <-t.C:
+		}
+		reply := make(chan error, 1)
+		go func() {
+			_, _, err := conn.SendRequest("keepalive@openssh.com", true, nil)
+			reply <- err
+		}()
+		select {
+		case err := <-reply:
+			if err == nil {
+				continue
+			}
+		case <-time.After(keepAliveWait):
+		case <-lost:
+			return
+		case <-c.done:
+			return
+		}
+		_ = conn.Close()
+		<-lost
+		return
+	}
 }
 
 // shellQuote wraps s for a POSIX shell.
