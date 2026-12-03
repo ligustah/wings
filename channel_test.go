@@ -359,6 +359,48 @@ func TestARestartedCoordinatorDoesNotReopenClosedChannels(t *testing.T) {
 	}
 }
 
+// THE POINT: a coordinator restarted on channels it has no record of opens them
+// at a pace, not all at once: thousands of logs opened together exhaust its
+// threads with their first checkpoint writes.
+func TestARestartedCoordinatorPacesTheChannelsItOpens(t *testing.T) {
+	const channels = 128
+	dir := t.TempDir()
+	first, err := Start(t.Context(), Config{Target: InProcess(), Dir: dir})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	client, err := first.sharedClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range channels {
+		if err := ensureStream(t.Context(), client, chanValues(fmt.Sprintf("old-run_main_ch%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := first.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	c, err := Start(t.Context(), Config{Target: InProcess(), Dir: dir})
+	if err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	defer c.Stop(context.Background())
+	waitFor(t, "the restarted relay to fold a channel", func() bool { return foldedStreams(c) > 0 })
+	if n := foldedStreams(c); n > channels/2 {
+		t.Fatalf("%d of %d channels were opened at once", n, channels)
+	}
+	waitFor(t, "the restarted relay to fold every channel", func() bool { return foldedStreams(c) == channels })
+}
+
+// foldedStreams is how many streams the relay has started folding.
+func foldedStreams(c *Cluster) int {
+	c.relay.mu.Lock()
+	defer c.relay.mu.Unlock()
+	return len(c.relay.folded)
+}
+
 // knownClosedKeys is the keys of the channels the relay has recorded closed.
 func knownClosedKeys(c *Cluster) []string {
 	c.relay.mu.Lock()

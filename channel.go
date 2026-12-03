@@ -47,6 +47,12 @@ const (
 	chanconsPrefix = flow.ChannelConsumePrefix
 
 	relayInterval = 500 * time.Millisecond
+
+	// foldStartGap paces the folds the relay starts, each opening its streams. A
+	// coordinator restarted on a long run's data finds thousands of channels at
+	// once, and opened together their logs' first checkpoint writes exhaust its
+	// threads.
+	foldStartGap = 10 * time.Millisecond
 )
 
 func chanStreamFor(id string) string { return chanPrefix + streamPart(id) }
@@ -256,7 +262,9 @@ func (c *Cluster) runChannelRelay() {
 				}
 				// o.Name is the id, streamPart-mangled, which the count key (chanStreamFor)
 				// and the value stream name (chanValues) reproduce idempotently.
-				c.foldChannel(client, name, o.Name, o.Prefix == chanvalPrefix)
+				if c.foldChannel(client, name, o.Name, o.Prefix == chanvalPrefix) && pause(c.ctx, foldStartGap) != nil {
+					return
+				}
 			}
 			if !listed {
 				listed = true
@@ -367,12 +375,13 @@ func (c *Cluster) relayFor(id string) *relayChannel {
 // writer's values and closes, or the reader's consumes — so folding it from the
 // start gives exact counts and a restart re-folds to the same totals, since each
 // record is on it exactly once. Link markers are a subscription sign and skipped.
-func (c *Cluster) foldChannel(client *dsclient.Client, name, id string, values bool) {
+// Reports whether it started the fold.
+func (c *Cluster) foldChannel(client *dsclient.Client, name, id string, values bool) bool {
 	r := c.relay
 	r.mu.Lock()
 	if r.folded[name] || c.closed {
 		r.mu.Unlock()
-		return
+		return false
 	}
 	r.folded[name] = true
 	// A per-fold context so dropChannelData can stop this goroutine when the channel
@@ -436,6 +445,7 @@ func (c *Cluster) foldChannel(client *dsclient.Client, name, id string, values b
 			c.wakeOnChannel(id)
 		}
 	})
+	return true
 }
 
 // retireRunChannels retires every channel a finished run created. A completed run
