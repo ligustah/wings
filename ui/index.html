@@ -44,6 +44,10 @@
   .hint { color: var(--muted); font-size: 13px; }
   .dead { color: var(--bad); }
   .draining { color: var(--warn); }
+  .booting { color: var(--muted); white-space: nowrap; }
+  .spinner { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px;
+    border: 2px solid var(--muted); border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
 
   /* Detail: a top-down fork diagram over a selected thread's timeline. */
   .diagram-title { display: flex; align-items: baseline; gap: 12px; padding: 12px 16px 4px; }
@@ -332,7 +336,7 @@ function statusEl(s) { return `<span class="status ${esc(s)}">${esc(s)}</span>`;
 function isTerminal(s) { return s === "completed" || s === "failed"; }
 
 let tab = "overview";      // "overview" | "run"
-let status = null, workers = [], pending = [], sched = null;
+let status = null, workers = [], booting = [], pending = [], sched = null;
 let pendByThread = {};    // "run|thread" -> pending job
 const openGroups = new Set();     // pending groups expanded in the overview
 
@@ -352,15 +356,17 @@ function setTab(t) {
 for (const b of $("tabs").querySelectorAll("button")) b.onclick = () => setTab(b.dataset.tab);
 
 async function refreshCluster() {
-  const [st, ws, ps, sc] = await Promise.all([
+  const [st, ws, bs, ps, sc] = await Promise.all([
     getJSON("api/status").catch(() => null),
     getJSON("api/workers").catch(() => null),
+    getJSON("api/booting").catch(() => null),
     getJSON("api/pending").catch(() => null),
     getJSON("api/sched").catch(() => null),
   ]);
   if (st) status = st;
   sched = sc;
   if (ws) workers = ws;
+  booting = bs || [];
   if (ps) {
     pending = ps;
     pendByThread = {};
@@ -458,7 +464,7 @@ function renderOverview() {
   const perHour = priced.reduce((s, w) => s + w.pricePerHour, 0);
   const tiles = [
     tile("Workers", `${avail.length}${live.length !== avail.length ? " +" + (live.length - avail.length) : ""}`,
-      (live.length !== avail.length ? "draining included · " : "") + range),
+      (live.length !== avail.length ? "draining included · " : "") + (booting.length ? `${booting.length} starting · ` : "") + range),
     tile("Slots busy", cap ? `${running} / ${cap}` : `${running}`,
       cap ? `${Math.round(100 * running / cap)}% now · ${per} per worker` : "slots per worker chosen by each worker"),
     tile("Blocked", blocked, "holding no slot, waiting on a channel or call", blocked ? "warn" : ""),
@@ -475,7 +481,12 @@ function renderOverview() {
     concurrencyTile(live),
   ].join("");
 
-  const wrows = workers.length ? workers.map(w => {
+  const brows = booting.map(b => `<tr>
+      <td class="mono">${esc(b.lease || "new machine")}<div class="slottxt">${esc(b.type || "")}</div></td>
+      <td class="booting"><span class="spinner"></span>${b.phase === "starting" ? "starting worker" : "provisioning"}</td>
+      <td colspan="4" class="hint">asked for ${ago(b.since)} ago</td>
+    </tr>`).join("");
+  const wrows = brows + (workers.length ? workers.map(w => {
     const mine = pending.filter(p => p.worker === w.id);
     mine.sort((a, b) => STATE_ORDER.indexOf(a.state) - STATE_ORDER.indexOf(b.state) || (a.thread || "").localeCompare(b.thread || "", undefined, { numeric: true }));
     const n = s => mine.filter(p => p.state === s).length;
@@ -493,7 +504,7 @@ function renderOverview() {
       <td>${resourcesHTML(w)}</td>
       <td><div class="tchips">${mine.map(threadChip).join("") || '<span class="hint">—</span>'}</div></td>
     </tr>`;
-  }).join("") : `<tr><td class="empty" colspan="6">no workers</td></tr>`;
+  }).join("") : booting.length ? "" : `<tr><td class="empty" colspan="6">no workers</td></tr>`);
 
   const groups = {};
   for (const p of pending) {

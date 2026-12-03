@@ -318,8 +318,9 @@ func (c gatedCloud) Provision(ctx context.Context, leases []string) ([]Machine, 
 	return c.fakeCloud.Provision(ctx, leases)
 }
 
-// THE POINT: the UI is up while the machines are still being made, so a slow or
-// failing start can be watched rather than waited out blind.
+// THE POINT: the UI is up while the machines are still being made, and lists
+// them as booting until their workers are up, so a slow or failing start can be
+// watched rather than waited out blind.
 func TestTheUIServesWhileMachinesAreProvisioned(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns child processes")
@@ -356,11 +357,38 @@ func TestTheUIServesWhileMachinesAreProvisioned(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	booting := getBooting(t, addr)
+	for len(booting) == 1 && booting[0].Lease == "" && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		booting = getBooting(t, addr)
+	}
+	if len(booting) != 1 || booting[0].Phase != bootProvisioning || booting[0].Lease == "" {
+		close(cloud.open)
+		<-started
+		t.Fatalf("while the machine is being made, booting is %+v; want it provisioning under its lease", booting)
+	}
 	close(cloud.open)
 	if err := <-started; err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	if booting := getBooting(t, addr); len(booting) != 0 {
+		t.Fatalf("with the worker up, booting is still %+v", booting)
+	}
 	if err := c.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
+}
+
+func getBooting(t *testing.T, addr string) []bootingMachine {
+	t.Helper()
+	resp, err := http.Get("http://" + addr + "/api/booting")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out []bootingMachine
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

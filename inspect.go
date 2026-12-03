@@ -80,6 +80,7 @@ func (c *Cluster) uiHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/status", c.handleStatus)
 	mux.HandleFunc("GET /api/workers", c.handleWorkers)
+	mux.HandleFunc("GET /api/booting", c.handleBooting)
 	mux.HandleFunc("GET /api/pending", c.handlePending)
 	mux.HandleFunc("GET /api/sched", c.handleSched)
 	mux.HandleFunc("GET /api/streams", c.handleStreams)

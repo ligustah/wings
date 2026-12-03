@@ -63,7 +63,7 @@ const (
 // launchRemote provisions n machines, deploys this program to each, and connects
 // to the broker each starts. The binary is cross-compiled once and uploaded n
 // times.
-func (c *Cluster) launchRemote(ctx context.Context, n int) ([]*workerConn, error) {
+func (c *Cluster) launchRemote(ctx context.Context, n int, boot []*bootingMachine) ([]*workerConn, error) {
 	if c.cfg.Target.prov == nil {
 		return nil, errors.New("wings: Remote target has no Provisioner")
 	}
@@ -93,7 +93,10 @@ func (c *Cluster) launchRemote(ctx context.Context, n int) ([]*workerConn, error
 		}
 	}
 
+	c.bootLeased(boot, leases)
+
 	machines, perr := c.cfg.Target.prov.Provision(ctx, leases)
+	c.bootSupplied(boot, machines)
 	for _, m := range machines {
 		c.spend.acquired(m, time.Now())
 	}

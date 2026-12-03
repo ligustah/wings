@@ -67,6 +67,8 @@ type Cluster struct {
 	// Under mu.
 	bootTime time.Duration
 	runTime  map[string]time.Duration
+	// booting are the machines being brought up, for the UI. Under mu.
+	booting []*bootingMachine
 	// tearingDown is set once Stop starts taking the workers away; the
 	// coordinator's p2p node logs quietly from then.
 	tearingDown atomic.Bool
@@ -820,7 +822,9 @@ func (c *Cluster) placeHeldSoon() {
 // launch brings up n workers for the configured target.
 func (c *Cluster) launch(ctx context.Context, n int) ([]*workerConn, error) {
 	began := time.Now()
-	workers, err := c.launchOn(ctx, n)
+	boot := c.beginBoot(n)
+	defer c.endBoot(boot)
+	workers, err := c.launchOn(ctx, n, boot)
 	if len(workers) > 0 {
 		c.mu.Lock()
 		c.bootTime = time.Since(began)
@@ -833,7 +837,7 @@ func (c *Cluster) launch(ctx context.Context, n int) ([]*workerConn, error) {
 	return workers, err
 }
 
-func (c *Cluster) launchOn(ctx context.Context, n int) ([]*workerConn, error) {
+func (c *Cluster) launchOn(ctx context.Context, n int, boot []*bootingMachine) ([]*workerConn, error) {
 	if c.cfg.P2P != nil {
 		switch c.cfg.Target.kind {
 		case targetInProcess:
@@ -841,7 +845,7 @@ func (c *Cluster) launchOn(ctx context.Context, n int) ([]*workerConn, error) {
 		case targetLocalProcess:
 			return c.launchP2PLocal(ctx, n)
 		case targetRemote:
-			return c.launchRemote(ctx, n)
+			return c.launchRemote(ctx, n, boot)
 		default:
 			return nil, fmt.Errorf("wings: unknown target %d", c.cfg.Target.kind)
 		}
@@ -852,7 +856,7 @@ func (c *Cluster) launchOn(ctx context.Context, n int) ([]*workerConn, error) {
 	case targetLocalProcess:
 		return c.launchLocalProcess(ctx, n)
 	case targetRemote:
-		return c.launchRemote(ctx, n)
+		return c.launchRemote(ctx, n, boot)
 	default:
 		return nil, fmt.Errorf("wings: unknown target %d", c.cfg.Target.kind)
 	}
