@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/ligustah/durable_streams/broker/embed"
+	"github.com/ligustah/durable_streams/dsclient"
+	"github.com/ligustah/wings/flow/protos"
 	"runtime/pprof"
 	"slices"
 	"strings"
@@ -1166,4 +1169,38 @@ func TestAMovedFunctionReplaysItsReceives(t *testing.T) {
 	if n := movedRecv.attempts.Load(); n != 2 {
 		t.Fatalf("the function ran %d times, want 2: once stalled, once moved", n)
 	}
+}
+
+// THE POINT: a push is settled once its mirror has copied everything the shared
+// stream holds, judged from offsets alone; reading a channel's values back to
+// look for its close moved megabytes per check over the worker's link.
+func TestAPushIsSettledOnceItsMirrorCaughtUp(t *testing.T) {
+	open := func() *dsclient.Client {
+		b, err := embed.StartInProcess(embed.InProcessConfig{Dir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = b.Close() })
+		return dsclient.Wrap(b.Client())
+	}
+	shared, worker := open(), open()
+	ctx := t.Context()
+	if err := ensureStream(ctx, shared, "values"); err != nil {
+		t.Fatal(err)
+	}
+	src, err := eventStream[*protos.Event](shared, "values")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.Append(ctx, []*protos.Event{{}, {}}); err != nil {
+		t.Fatal(err)
+	}
+	push := dsclient.MirrorSpec{From: shared, Source: "values", Dest: "values", Group: "push", Create: true}
+	if caughtUp(ctx, worker, push) {
+		t.Fatal("a push that has copied nothing is settled")
+	}
+	mctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() { _ = worker.RunMirror(mctx, push.Group, push) }()
+	waitFor(t, "the push to catch up", func() bool { return caughtUp(ctx, worker, push) })
 }

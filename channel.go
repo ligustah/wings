@@ -762,29 +762,12 @@ func (c *Cluster) channelClosed(id string) bool {
 	return closed
 }
 
-// holdsClose reports whether client's copy of a channel's value stream has the
-// channel's close among its last records: nothing is appended after a close
-// but subscription signs.
-func holdsClose(ctx context.Context, client *dsclient.Client, name string) bool {
-	st, err := eventStream[*protos.Event](client, name)
-	if err != nil {
-		return false
-	}
-	info, err := st.Info(ctx)
-	if err != nil || info.Newest < info.Oldest {
-		return false
-	}
-	from := max(info.Oldest, info.Newest-recordBatch+1)
-	recs, err := st.Read(ctx, from, int(info.Newest-from+1))
-	if err != nil {
-		return false
-	}
-	for _, rec := range recs {
-		if rec.Record.GetChannelItem().GetClosed() {
-			return true
-		}
-	}
-	return false
+// caughtUp reports whether the mirror m, run on client, has copied all its
+// source holds now. Asked of offsets only: a channel's values can be megabytes
+// each, and reading them back to check would crowd the worker's link.
+func caughtUp(ctx context.Context, client *dsclient.Client, m dsclient.MirrorSpec) bool {
+	lag, err := client.MirrorLag(ctx, m)
+	return err == nil && lag == 0
 }
 
 // subscribeChannel starts pushing a channel's value stream onto a worker that
@@ -818,20 +801,24 @@ func (c *Cluster) subscribeChannel(workerID, id string) {
 	c.pokeRelay()
 
 	values := chanValues(id)
+	push := dsclient.MirrorSpec{
+		From:   shared,
+		Source: values,
+		Dest:   values,
+		Group:  pushGroup(w.id, id),
+		Create: true,
+		Batch:  recordBatch,
+	}
+	// Once the relay has seen the close, the shared stream holds it, so a push
+	// that has copied everything there has delivered it.
 	w.wg.Go(func() {
-		c.stopPushWhenSettled(pctx, pcancel, id, func(ctx context.Context) bool { return holdsClose(ctx, w.client, values) })
+		c.stopPushWhenSettled(pctx, pcancel, id, func(ctx context.Context) bool { return caughtUp(ctx, w.client, push) })
 	})
 	w.wg.Go(func() {
 		if err := ensureStream(pctx, shared, values); err != nil {
 			return
 		}
-		err := w.client.RunMirror(pctx, pushGroup(w.id, id), dsclient.MirrorSpec{
-			From:   shared,
-			Source: values,
-			Dest:   values,
-			Create: true,
-			Batch:  recordBatch,
-		})
+		err := w.client.RunMirror(pctx, push.Group, push)
 		if err != nil && pctx.Err() == nil && !errors.Is(err, context.Canceled) {
 			c.log.Warn("wings: stopped pushing a shared channel to a worker", "worker", w.id, "channel", id, "err", err)
 		}
