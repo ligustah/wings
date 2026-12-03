@@ -26,6 +26,29 @@ func TestRebalanceMovesTheLeastHistoryFirst(t *testing.T) {
 	}
 }
 
+// THE POINT: rebalance moves only jobs waiting for a slot. A job sent to a
+// worker with a slot free starts there at once; its start can be reported late,
+// and moving it then only races the worker.
+func TestRebalanceLeavesJobsAWorkerHasSlotsFor(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		slots, want int
+	}{
+		{slots: 2, want: 0},
+		{slots: 1, want: 1},
+	} {
+		busy := &workerConn{id: "busy", inflight: 2}
+		idle := &workerConn{id: "idle"}
+		c := &Cluster{cfg: Config{Concurrency: tc.slots}, workers: []*workerConn{busy, idle}, pending: map[string]*pendingJob{}}
+		for _, id := range []string{"a", "b"} {
+			c.pending[id] = &pendingJob{job: jobEnvelope{ID: id}, worker: busy, since: now.Add(-time.Minute)}
+		}
+		if got := len(c.rebalanceMovesLocked(now)); got != tc.want {
+			t.Errorf("with %d slots and 2 jobs sent, rebalance moves %d, want %d", tc.slots, got, tc.want)
+		}
+	}
+}
+
 // THE POINT: asked to hand back fewer attempts than wait for a slot, a worker
 // hands back the ones the coordinator named first, never one holding a slot.
 func TestAWorkerHandsBackThePreferredAttempts(t *testing.T) {

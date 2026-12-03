@@ -12,13 +12,29 @@ import (
 // less to do, so a worker that joined after submit is not left idle. Runs on the
 // watchdog; a moved job does not count against its attempts.
 func (c *Cluster) rebalance(now time.Time) {
-	type move struct {
-		p        *pendingJob
-		from, to *workerConn
-	}
-	var moves []move
-
 	c.mu.Lock()
+	moves := c.rebalanceMovesLocked(now)
+	c.mu.Unlock()
+
+	if len(moves) == 0 {
+		return
+	}
+	c.log.Debug("wings: moving queued jobs to workers with less to do", "jobs", len(moves),
+		"from", moves[0].from.id, "to", moves[0].to.id)
+	for _, m := range moves {
+		c.move(m.p, fmt.Sprintf("rebalanced: queued on %s while %s had less to do", m.from.id, m.to.id), moveRebalanced, false, false)
+	}
+}
+
+// rebalanceMove is one queued job to move from one worker to another.
+type rebalanceMove struct {
+	p        *pendingJob
+	from, to *workerConn
+}
+
+// rebalanceMovesLocked plans the moves rebalance makes. Call with mu held.
+func (c *Cluster) rebalanceMovesLocked(now time.Time) []rebalanceMove {
+	var moves []rebalanceMove
 	// Movable: jobs unstarted for at least a tick, cheapest first; moving the
 	// head of a queue races the worker for it.
 	queued := map[*workerConn][]*pendingJob{}
@@ -28,8 +44,14 @@ func (c *Cluster) rebalance(now time.Time) {
 		}
 		queued[p.worker] = append(queued[p.worker], p)
 	}
-	for _, q := range queued {
+	for w, q := range queued {
 		slices.SortFunc(q, cheaperToMove)
+		// Only what is past the worker's slots waits for one; the rest is about to
+		// start, its start not yet reported, and moving it races the worker.
+		if slots := c.slotsOf(w); slots > 0 {
+			waiting := max(0, w.load()-slots)
+			queued[w] = q[:min(len(q), waiting)]
+		}
 	}
 
 	// Greedy on a copy of the loads: fullest movable worker to emptiest, while
@@ -61,18 +83,9 @@ func (c *Cluster) rebalance(now time.Time) {
 		queued[from] = queued[from][1:]
 		load[from]--
 		load[to]++
-		moves = append(moves, move{p: p, from: from, to: to})
+		moves = append(moves, rebalanceMove{p: p, from: from, to: to})
 	}
-	c.mu.Unlock()
-
-	if len(moves) == 0 {
-		return
-	}
-	c.log.Debug("wings: moving queued jobs to workers with less to do", "jobs", len(moves),
-		"from", moves[0].from.id, "to", moves[0].to.id)
-	for _, m := range moves {
-		c.move(m.p, fmt.Sprintf("rebalanced: queued on %s while %s had less to do", m.from.id, m.to.id), moveRebalanced, false, false)
-	}
+	return moves
 }
 
 // cheaperToMove orders queued jobs for moving: least history to replay first,
