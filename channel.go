@@ -379,7 +379,12 @@ func (c *Cluster) foldChannel(client *dsclient.Client, name, id string, values b
 		defer c.relay.consumed.Delete(chanStreamFor(id))
 		rc := c.relayFor(id)
 		var from int64
+		// A close settles every wait on the channel (settledOn), so nothing after it
+		// changes what a waiter sees.
 		for fctx.Err() == nil {
+			if closed, _, _ := rc.counts(); closed {
+				return
+			}
 			// Re-opened each pass: a handle opened before the first append binds to the
 			// empty stream and never sees later writes — a moved writer's first append
 			// to the stable stream is that window.

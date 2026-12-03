@@ -3,6 +3,8 @@ package wings
 import (
 	"context"
 	"errors"
+	"fmt"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -242,6 +244,46 @@ func TestARetiredChannelStopsFolding(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// THE POINT: a closed channel stops being folded while its run goes on, so a long
+// run that makes a channel per task does not keep two folds per channel polling
+// until it ends.
+func TestAClosedChannelStopsFoldingBeforeItsRunEnds(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	c := start(t, Config{Target: LocalProcess(), Workers: 2, Concurrency: 1})
+
+	err := c.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+		r, w := ctx.NewChannel[int]()
+		producer := ctx.Go(counts, writeFeed{Values: w, Count: 5})
+		consumer := ctx.Go(sums, feed{Values: r})
+		if _, err := producer.Await(ctx); err != nil {
+			return err
+		}
+		if _, err := consumer.Await(ctx); err != nil {
+			return err
+		}
+		deadline := time.Now().Add(30 * time.Second)
+		for folds := foldGoroutines(); folds > 0; folds = foldGoroutines() {
+			if time.Now().After(deadline) {
+				return flow.Permanent(fmt.Errorf("%d folds still run on the closed channel", folds))
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+// foldGoroutines is how many goroutines are folding a channel stream.
+func foldGoroutines() int {
+	var b strings.Builder
+	pprof.Lookup("goroutine").WriteTo(&b, 2)
+	return strings.Count(b.String(), "wings.(*Cluster).foldChannel.func")
 }
 
 // foldingSizes snapshots how many streams the relay is folding, under its lock.
