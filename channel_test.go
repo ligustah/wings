@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/pprof"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -277,6 +278,113 @@ func TestAClosedChannelStopsFoldingBeforeItsRunEnds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
+}
+
+// THE POINT: the relay records each channel it sees closed, so a coordinator
+// after it need not open the channel to learn so.
+func TestTheRelayRecordsTheChannelsItSeesClosed(t *testing.T) {
+	const channels = 16
+	// Every send commits at once: the body then waits outside flow, which would
+	// hold a coalesced tail back.
+	c := start(t, Config{Target: InProcess(), CommitInterval: -1})
+	sent := make(chan struct{})
+	go c.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+		for range channels {
+			_, w := ctx.NewChannel[int]()
+			if err := w.Send(ctx, 1); err != nil {
+				return err
+			}
+			if err := w.Close(ctx); err != nil {
+				return err
+			}
+		}
+		close(sent)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	<-sent
+	waitFor(t, "the relay to record every channel closed", func() bool { return len(knownClosedKeys(c)) == channels })
+	c.closedChans.flush()
+	recs, err := c.closedChans.latest(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != channels {
+		t.Fatalf("%d channels are recorded closed, want %d", len(recs), channels)
+	}
+}
+
+// THE POINT: a coordinator restarted on a long run's data does not reopen the
+// channels recorded closed: a run leaves thousands, and opening them all at once
+// exhausts the coordinator's threads.
+func TestARestartedCoordinatorDoesNotReopenClosedChannels(t *testing.T) {
+	const channels = 16
+	dir := t.TempDir()
+	first, err := Start(t.Context(), Config{Target: InProcess(), Dir: dir})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	client, err := first.sharedClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var closed []string
+	for i := range channels {
+		id := fmt.Sprintf("old-run_main_ch%d", i)
+		for _, name := range []string{chanValues(id), chanconsPrefix + streamPart(id)} {
+			if err := ensureStream(t.Context(), client, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		closed = append(closed, chanStreamFor(id))
+		first.closedChans.put(closedChannel{Key: chanStreamFor(id)})
+	}
+	if err := first.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+
+	c, err := Start(t.Context(), Config{Target: InProcess(), Dir: dir})
+	if err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	defer c.Stop(context.Background())
+	waitFor(t, "the restarted relay to list the channels", func() bool { return closedChannels(c) == channels })
+	c.relay.mu.Lock()
+	defer c.relay.mu.Unlock()
+	for name := range c.relay.folded {
+		o, _ := parseOutput(name)
+		if slices.Contains(closed, chanPrefix+o.Name) {
+			t.Fatalf("the restarted coordinator reopened %s, of a channel recorded closed", name)
+		}
+	}
+}
+
+// knownClosedKeys is the keys of the channels the relay has recorded closed.
+func knownClosedKeys(c *Cluster) []string {
+	c.relay.mu.Lock()
+	defer c.relay.mu.Unlock()
+	var keys []string
+	for key := range c.relay.closedKeys {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// closedChannels is how many channels the relay has seen closed.
+func closedChannels(c *Cluster) int {
+	c.relay.mu.Lock()
+	chans := make([]*relayChannel, 0, len(c.relay.channels))
+	for _, rc := range c.relay.channels {
+		chans = append(chans, rc)
+	}
+	c.relay.mu.Unlock()
+	n := 0
+	for _, rc := range chans {
+		if closed, _, _ := rc.counts(); closed {
+			n++
+		}
+	}
+	return n
 }
 
 // foldGoroutines is how many goroutines are folding a channel stream.

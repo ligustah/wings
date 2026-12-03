@@ -182,6 +182,9 @@ type channelRelay struct {
 	// on a send can snapshot it while holding the cluster lock without the relay's.
 	// Keyed by the channel key (chanStreamFor), value uint64.
 	consumed sync.Map
+	// closedKeys names the channels known closed, by channel key, which are not
+	// folded (see closedChanStream).
+	closedKeys map[string]bool
 }
 
 func (c *Cluster) startChannelRelay() {
@@ -192,6 +195,7 @@ func (c *Cluster) startChannelRelay() {
 		folding:    map[string]context.CancelFunc{},
 		retiredJob: map[string]flow.Origin{},
 		retiredRun: map[string]bool{},
+		closedKeys: map[string]bool{},
 	}
 	c.wg.Go(c.runChannelRelay)
 }
@@ -216,9 +220,10 @@ func (c *Cluster) runChannelRelay() {
 	if err != nil {
 		return
 	}
+	c.loadClosedChannels()
 	t := time.NewTicker(relayInterval)
 	defer t.Stop()
-	for {
+	for listed := false; ; {
 		names, err := client.ListStreams(c.ctx)
 		if err == nil {
 			var present []string
@@ -246,9 +251,16 @@ func (c *Cluster) runChannelRelay() {
 					c.dropChannelData(chanPrefix + o.Name)
 					continue
 				}
+				if c.knownClosed(chanPrefix + o.Name) {
+					continue
+				}
 				// o.Name is the id, streamPart-mangled, which the count key (chanStreamFor)
 				// and the value stream name (chanValues) reproduce idempotently.
 				c.foldChannel(client, name, o.Name, o.Prefix == chanvalPrefix)
+			}
+			if !listed {
+				listed = true
+				c.forgetClosedAbsent(present)
 			}
 			// A complete listing: evict the retire tombstones of runs and jobs whose
 			// streams are all gone, so retiredRun/retiredJob do not grow for the
@@ -383,6 +395,9 @@ func (c *Cluster) foldChannel(client *dsclient.Client, name, id string, values b
 		// changes what a waiter sees.
 		for fctx.Err() == nil {
 			if closed, _, _ := rc.counts(); closed {
+				if values {
+					c.recordClosed(chanStreamFor(id))
+				}
 				return
 			}
 			// Re-opened each pass: a handle opened before the first append binds to the
@@ -603,6 +618,7 @@ func (c *Cluster) dropChannelData(key string) {
 	}
 	delete(r.channels, key)
 	r.mu.Unlock()
+	c.forgetClosed(key)
 }
 
 // watchRetry is how long a channel watch waits before reopening a stream that
