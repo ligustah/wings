@@ -817,6 +817,7 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 	if id == "" {
 		id = "worker"
 	}
+	dumpGoroutinesOnSignal(log)
 
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { log.Debug("wings: metrics", "err", err) }))
 	metrics, err := newWorkerMetrics(workerStatsInterval)

@@ -93,23 +93,27 @@ func (a appendFile) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// workerDumpName is the file a worker writes its goroutines to, in its
+// temporary directory, when sent SIGUSR1.
+const workerDumpName = "wings-worker-goroutines.txt"
+
 // dumpStall writes every goroutine's stack, after why, to a stall-*.txt file in
 // the data directory, at most once per stallDumpEvery, so a stall can be read
-// after the fact.
-func (k *keptErrors) dumpStall(log *slog.Logger, why string) {
+// after the fact. It reports whether it wrote one.
+func (k *keptErrors) dumpStall(log *slog.Logger, why string) bool {
 	if k == nil || k.dir == "" {
-		return
+		return false
 	}
 	now := time.Now()
 	last := k.dumped.Load()
 	if last != 0 && now.Sub(time.Unix(0, last)) < stallDumpEvery || !k.dumped.CompareAndSwap(last, now.UnixNano()) {
-		return
+		return false
 	}
 	name := filepath.Join(k.dir, fmt.Sprintf("stall-%s-%d.txt", now.Format("20060102T150405"), os.Getpid()))
 	f, err := os.Create(name)
 	if err != nil {
 		log.Warn("wings: could not keep a stall's goroutines", "err", err)
-		return
+		return false
 	}
 	_, err = fmt.Fprintf(f, "%s\n\n", why)
 	if err == nil {
@@ -120,9 +124,23 @@ func (k *keptErrors) dumpStall(log *slog.Logger, why string) {
 	}
 	if err != nil {
 		log.Warn("wings: could not keep a stall's goroutines", "file", name, "err", err)
-		return
+		return false
 	}
 	log.Warn("wings: kept the goroutines of a stall", "why", why, "file", name)
+	return true
+}
+
+// keepWorkerDump writes a worker's goroutine dump beside the coordinator's.
+func (k *keptErrors) keepWorkerDump(log *slog.Logger, worker, dump string) {
+	if k == nil || k.dir == "" {
+		return
+	}
+	name := filepath.Join(k.dir, fmt.Sprintf("stall-%s-worker-%s.txt", time.Now().Format("20060102T150405"), worker))
+	if err := os.WriteFile(name, []byte(dump), 0o644); err != nil {
+		log.Warn("wings: could not keep a worker's goroutines", "worker", worker, "err", err)
+		return
+	}
+	log.Warn("wings: kept the goroutines of a stalled worker", "worker", worker, "file", name)
 }
 
 // close releases the crash file, removing it if nothing was written to it.

@@ -97,3 +97,38 @@ func TestACrashIsKeptOnDisk(t *testing.T) {
 		t.Fatalf("the crash file does not hold the crash:\n%s", kept)
 	}
 }
+
+// runsOnly is a machine that answers Run with out, and records the command.
+type runsOnly struct {
+	Machine
+	out string
+	ran string
+}
+
+func (m *runsOnly) Run(_ context.Context, cmd string) (string, error) {
+	m.ran = cmd
+	return m.out, nil
+}
+
+// THE POINT: a stalled worker's goroutines are read over its machine's shell
+// and kept beside the coordinator's, since a stalled pull may be stuck on the
+// worker's side.
+func TestAStalledWorkersGoroutinesAreKept(t *testing.T) {
+	dir := t.TempDir()
+	log, k := keepErrors(dir, slog.New(slog.DiscardHandler))
+	defer k.close()
+	m := &runsOnly{out: "goroutine 1 [running]:\nmain.serve()"}
+	c := &Cluster{ctx: t.Context(), log: log, kept: k}
+	c.dumpWorkerStall(&workerConn{id: "w1", machine: m})
+
+	if !strings.Contains(m.ran, "-USR1") || !strings.Contains(m.ran, workerDumpName) {
+		t.Fatalf("the worker was asked %q; want it signalled and its dump read", m.ran)
+	}
+	dumps, err := filepath.Glob(filepath.Join(dir, "stall-*-worker-w1.txt"))
+	if err != nil || len(dumps) != 1 {
+		t.Fatalf("worker dumps kept: %v (%v)", dumps, err)
+	}
+	if got, _ := os.ReadFile(dumps[0]); string(got) != m.out {
+		t.Fatalf("the kept dump is %q, want the worker's", got)
+	}
+}

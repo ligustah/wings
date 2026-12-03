@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -131,7 +132,9 @@ func (c *Cluster) pull(w *workerConn) {
 					c.log.Warn("wings: coordinator's pull of a worker has made no progress; reconnecting",
 						append([]any{"worker", w.id, "stalled_for", pullInterruptGrace}, c.stuckPull(w)...)...)
 					// Taken before the pull is cut: its stacks show what it is stuck on.
-					c.kept.dumpStall(c.log, fmt.Sprintf("the pull of worker %s has made no progress for %s", w.id, pullInterruptGrace))
+					if c.kept.dumpStall(c.log, fmt.Sprintf("the pull of worker %s has made no progress for %s", w.id, pullInterruptGrace)) {
+						c.wg.Go(func() { c.dumpWorkerStall(w) })
+					}
 					interrupted = true
 					cancel()
 					err = <-done
@@ -448,4 +451,22 @@ func committedThrough(ctx context.Context, client *dsclient.Client, name string)
 		return -1, err
 	}
 	return info.NewestCommitted, nil
+}
+
+// dumpWorkerStall has a remote worker write its goroutines and keeps them
+// beside the coordinator's: a stalled pull may be stuck on either side.
+func (c *Cluster) dumpWorkerStall(w *workerConn) {
+	r, ok := w.machine.(Runner)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 30*time.Second)
+	defer cancel()
+	out, err := r.Run(ctx, fmt.Sprintf("pkill -USR1 -f %s; sleep 2; cat %s",
+		shellQuote(path.Join(remoteWorkDir, "worker")), shellQuote(path.Join("/tmp", workerDumpName))))
+	if err != nil {
+		c.log.Warn("wings: could not read a stalled worker's goroutines", "worker", w.id, "err", err)
+		return
+	}
+	c.kept.keepWorkerDump(c.log, w.id, out)
 }
