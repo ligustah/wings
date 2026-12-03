@@ -321,6 +321,9 @@ type pendingJob struct {
 	// ran is which worker each attempt was sent to, so the one worker holding an
 	// abandoned attempt's output is the one asked to delete it.
 	ran map[int]*workerConn
+	// mirrorFrom is, by attempt, where on its worker's mirror the attempt's result
+	// can first appear, so a recovery need not read what came before.
+	mirrorFrom map[int]int64
 
 	// done closes once when the job has an outcome; a channel, not a value, since
 	// a retried workflow can rejoin a call and a job may have several waiters.
@@ -1423,6 +1426,20 @@ func (c *Cluster) unblockLocked(p *pendingJob) {
 	}
 }
 
+// sentTo notes that the job's current attempt goes to w. Call with mu held.
+func (p *pendingJob) sentTo(w *workerConn) {
+	if p.ran == nil {
+		p.ran = map[int]*workerConn{}
+	}
+	p.ran[p.job.Attempt] = w
+	if w.mirror != nil {
+		if p.mirrorFrom == nil {
+			p.mirrorFrom = map[int]int64{}
+		}
+		p.mirrorFrom[p.job.Attempt] = w.mirror.end.Load()
+	}
+}
+
 // forget takes a job out of the outstanding set. Call with mu held.
 func (c *Cluster) forget(p *pendingJob) {
 	if cur, ok := c.pending[p.job.ID]; !ok || cur != p {
@@ -1733,10 +1750,7 @@ func (c *Cluster) move(p *pendingJob, why, reason string, counted, infra bool) {
 	job.Checkpoint = p.checkpoint
 	p.job = job
 	p.worker = w
-	if p.ran == nil {
-		p.ran = map[int]*workerConn{}
-	}
-	p.ran[job.Attempt] = w
+	p.sentTo(w)
 	p.since = time.Now()
 	p.started = time.Time{}
 	p.beat = time.Time{}
@@ -2212,7 +2226,7 @@ func (c *Cluster) submitJob(ctx context.Context, job jobEnvelope) (*pendingJob, 
 	}
 	p.worker = w
 	p.placed = true
-	p.ran = map[int]*workerConn{job.Attempt: w}
+	p.sentTo(w)
 	p.since = time.Now()
 	p.waiters = 1
 	c.pending[job.ID] = p

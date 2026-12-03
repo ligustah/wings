@@ -301,6 +301,76 @@ func TestResultsAreMirroredToTheCoordinator(t *testing.T) {
 	}
 }
 
+// THE POINT: a restarted coordinator learns which of its open jobs finished
+// from the mirror after each one's send, not from every result a worker ever
+// returned: a long run's mirror holds them all, payloads included.
+func TestRecoveryReadsOnlyTheResultsItsOpenJobsCanHave(t *testing.T) {
+	c := start(t, Config{Target: InProcess(), Workers: 1})
+	if _, err := mapOn(t.Context(), c, double, []int{1, 2, 3}); err != nil {
+		t.Fatalf("Map: %v", err)
+	}
+	w := firstWorker(t, c)
+
+	mirrorResult := func(id, err string) {
+		t.Helper()
+		if _, aerr := w.mirror.stream.Append(t.Context(), []mirroredResult{{Source: -1, Result: resultEnvelope{ID: id, Error: err}}}); aerr != nil {
+			t.Fatal(aerr)
+		}
+	}
+	mirrorResult("open-job", "from before it was sent")
+	if _, err := mapOn(t.Context(), c, double, []int{4}); err != nil {
+		t.Fatalf("Map: %v", err)
+	}
+	sent := w.mirror.end.Load()
+	open := []*recoveredJob{{
+		job: jobEnvelope{ID: "open-job"}, worker: w.id,
+		ran: map[int]string{0: w.id}, mirrorFrom: map[int]int64{0: sent},
+	}}
+
+	settled, err := c.mirroredResults(t.Context(), open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(settled) != 0 {
+		t.Fatalf("recovery found %v settled; nothing settled after the send", settled)
+	}
+	mirrorResult("open-job", "")
+	settled, err = c.mirroredResults(t.Context(), open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, ok := settled["open-job"]; len(settled) != 1 || !ok || res.Error != "" {
+		t.Fatalf("recovery found %v settled, want only the open job's result from after its send", settled)
+	}
+}
+
+// THE POINT: a job's record says where on its worker's mirror each attempt's
+// result can first appear, so a recovery can start reading there.
+func TestASentJobRecordsWhereItsResultCanAppear(t *testing.T) {
+	c := start(t, Config{Target: InProcess(), Workers: 1, CommitInterval: -1})
+	if _, err := mapOn(t.Context(), c, double, []int{1, 2}); err != nil {
+		t.Fatalf("Map: %v", err)
+	}
+	w := firstWorker(t, c)
+	end := w.mirror.end.Load()
+	if end <= 0 {
+		t.Fatalf("the mirror ends at %d after two results", end)
+	}
+	go slow(c.Bind(t.Context()), time.Minute)
+	waitFor(t, "the slow job to be recorded", func() bool {
+		c.openJobs.flush()
+		recs, err := c.openJobs.latest(t.Context())
+		if err != nil || len(recs) == 0 {
+			return false
+		}
+		from, ok := recs[0].MirrorFrom[recs[0].Job.Attempt]
+		if !ok || from != end {
+			t.Fatalf("the open job records its result can first appear at %d (known %v), want %d", from, ok, end)
+		}
+		return true
+	})
+}
+
 // A mirror that already holds results must not have them read again — that is
 // the offset doing its job, and it is what makes a reattach cheap.
 func TestTheMirrorRemembersWhereItGotTo(t *testing.T) {
@@ -322,6 +392,9 @@ func TestTheMirrorRemembersWhereItGotTo(t *testing.T) {
 	again, err := c.openMirror(t.Context(), w.id)
 	if err != nil {
 		t.Fatalf("reopen mirror: %v", err)
+	}
+	if again.end.Load() != w.mirror.end.Load() {
+		t.Fatalf("a reopened mirror ends at %d, the live one at %d", again.end.Load(), w.mirror.end.Load())
 	}
 	if again.next != live {
 		t.Fatalf("a reopened mirror resumes from %d, the live one from %d; "+

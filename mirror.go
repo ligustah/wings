@@ -3,6 +3,7 @@ package wings
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/wings/flow"
@@ -33,6 +34,8 @@ type mirror struct {
 
 	// next is the source offset to read from, recovered from the stream on attach.
 	next int64
+	// end is at or before the offset the next result lands at on the mirror.
+	end atomic.Int64
 }
 
 // openMirror attaches to a worker's mirror stream and works out where to resume.
@@ -64,35 +67,46 @@ func (c *Cluster) openMirror(ctx context.Context, workerID string) (*mirror, err
 	return m, nil
 }
 
-// resume reads the mirror to its end for the source offset to continue from.
+// resume finds the source offset to continue from in the mirror's last
+// records, reading back from its end: results are mirrored in source order.
 func (m *mirror) resume(ctx context.Context) (int64, error) {
-	var next int64
-	for from := int64(0); ; {
-		recs, err := m.stream.Read(ctx, from, 512)
+	info, err := patiently(ctx, unavailable, func() (dsclient.StreamInfo, error) { return m.stream.Info(ctx) })
+	if err != nil {
+		return 0, fmt.Errorf("wings: read %s: %w", m.stream.Name(), err)
+	}
+	for end := info.Newest; end >= info.Oldest; end -= recordBatch {
+		from := max(info.Oldest, end-recordBatch+1)
+		recs, err := patiently(ctx, unavailable, func() ([]dsclient.OffsetRecord[mirroredResult], error) {
+			return m.stream.Read(ctx, from, int(end-from+1))
+		})
 		if err != nil {
 			return 0, fmt.Errorf("wings: read %s at %d: %w", m.stream.Name(), from, err)
 		}
-		if len(recs) == 0 {
+		if len(recs) > 0 {
+			var next int64
+			for _, r := range recs {
+				next = max(next, r.Record.Source+1)
+				m.end.Store(max(m.end.Load(), r.Offset+1))
+			}
 			return next, nil
 		}
-		for _, r := range recs {
-			if r.Record.Source >= next {
-				next = r.Record.Source + 1
-			}
-			from = r.Offset + 1
-		}
 	}
+	return 0, nil
 }
 
 // append records one result and advances the resume point. Called before the
 // result is delivered, so a result a caller saw is always one that was written
 // down — the other order would leave recovery seeing a delivered job as outstanding.
 func (m *mirror) append(ctx context.Context, source int64, res resultEnvelope) error {
-	if _, err := patiently(ctx, turnedAway, func() ([]int64, error) {
+	offs, err := patiently(ctx, turnedAway, func() ([]int64, error) {
 		return m.stream.Append(ctx, []mirroredResult{{Source: source, Result: res, Worker: m.worker}})
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("wings: mirror result %s from %s: %w", res.ID, m.worker, err)
 	}
 	m.next = source + 1
+	if len(offs) > 0 {
+		m.end.Store(offs[len(offs)-1] + 1)
+	}
 	return nil
 }

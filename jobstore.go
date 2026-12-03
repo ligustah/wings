@@ -1,6 +1,7 @@
 package wings
 
 import (
+	"maps"
 	"time"
 
 	"github.com/ligustah/wings/flow"
@@ -19,8 +20,11 @@ type jobRecord struct {
 	// or yielded. Ran is where each attempt was sent.
 	Worker string         `json:"worker,omitempty"`
 	Ran    map[int]string `json:"ran,omitempty"`
-	Placed bool           `json:"placed,omitempty"`
-	Yield  *yieldEnvelope `json:"yield,omitempty"`
+	// MirrorFrom is, by attempt, where on its worker's mirror its result can
+	// first appear.
+	MirrorFrom map[int]int64  `json:"mirrorFrom,omitempty"`
+	Placed     bool           `json:"placed,omitempty"`
+	Yield      *yieldEnvelope `json:"yield,omitempty"`
 	// ConsumeBase is the channel's consumed count when a send yielded.
 	ConsumeBase uint64 `json:"consumeBase,omitempty"`
 	InfraMoves  int    `json:"infraMoves,omitempty"`
@@ -47,7 +51,7 @@ func ranIDs(ran map[int]*workerConn) map[int]string {
 // recordLocked is p as a jobRecord. Call with Cluster.mu held.
 func (p *pendingJob) recordLocked() jobRecord {
 	return jobRecord{
-		Job: p.job, Origin: p.origin, Worker: workerID(p.worker), Ran: ranIDs(p.ran),
+		Job: p.job, Origin: p.origin, Worker: workerID(p.worker), Ran: ranIDs(p.ran), MirrorFrom: maps.Clone(p.mirrorFrom),
 		Placed: p.placed, Yield: p.yield, ConsumeBase: p.consumeBase, InfraMoves: p.infraMoves,
 		At: time.Now(),
 	}

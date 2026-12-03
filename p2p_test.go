@@ -504,7 +504,13 @@ func TestP2PRecoveryReadsResultStreams(t *testing.T) {
 		t.Fatalf("call work: %v", err)
 	}
 
-	settled, err := c.mirroredResults(ctx)
+	var left []*recoveredJob
+	for _, e := range readJournal(t, c) {
+		if e.Kind == journalCompleted {
+			left = append(left, &recoveredJob{job: jobEnvelope{ID: e.Job}})
+		}
+	}
+	settled, err := c.mirroredResults(ctx, left)
 	if err != nil {
 		t.Fatalf("mirroredResults: %v", err)
 	}

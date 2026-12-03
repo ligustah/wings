@@ -20,6 +20,7 @@ type recoveredJob struct {
 	origin      flow.Origin
 	worker      string         // where its current attempt was sent, or empty
 	ran         map[int]string // where each attempt was sent
+	mirrorFrom  map[int]int64  // by attempt, where its result can first appear on the mirror
 	yield       *yieldEnvelope
 	held        bool
 	complete    bool
@@ -39,7 +40,7 @@ func (c *Cluster) outstandingInStore(ctx context.Context) ([]*recoveredJob, erro
 	out := make([]*recoveredJob, len(recs))
 	for i, r := range recs {
 		out[i] = &recoveredJob{
-			job: r.Job, origin: r.Origin, worker: r.Worker, ran: r.Ran, yield: r.Yield,
+			job: r.Job, origin: r.Origin, worker: r.Worker, ran: r.Ran, mirrorFrom: r.MirrorFrom, yield: r.Yield,
 			held: r.Worker == "" && r.Yield == nil, complete: true, placed: r.Placed,
 			consumeBase: r.ConsumeBase, infraMoves: r.InfraMoves, at: r.At,
 		}
@@ -65,7 +66,7 @@ func (c *Cluster) recoverJobs(ctx context.Context, workers []*workerConn) error 
 	if len(left) == 0 {
 		return nil
 	}
-	settled, err := c.mirroredResults(ctx)
+	settled, err := c.mirroredResults(ctx, left)
 	if err != nil {
 		return err
 	}
@@ -90,6 +91,7 @@ func (c *Cluster) recoverJobs(ctx context.Context, workers []*workerConn) error 
 			placed:      r.placed || !r.held || r.worker != "",
 			yield:       r.yield,
 			ran:         map[int]*workerConn{},
+			mirrorFrom:  r.mirrorFrom,
 			recovered:   true,
 			incomplete:  !r.complete,
 			consumeBase: r.consumeBase,
@@ -240,32 +242,61 @@ func (c *Cluster) outstandingInJournal(ctx context.Context) ([]*recoveredJob, er
 	return out, nil
 }
 
-// mirroredResults reads every settled result a previous coordinator saw, by job.
-// A settled result means the job is over. In the default mode these come from the
-// store-and-forward mirror; in p2p mode there is no mirror, so they are read from
-// the workers' own result streams, which the cluster replicated and kept.
-func (c *Cluster) mirroredResults(ctx context.Context) (map[string]resultEnvelope, error) {
+// mirroredResults reads the settled results a previous coordinator saw of the
+// jobs left, by job. A settled result means the job is over. In the default mode
+// these come from the store-and-forward mirror, read on each worker the jobs ran
+// on from where their results can first appear; in p2p mode there is no mirror,
+// so they are read from the workers' own result streams, which the cluster
+// replicated and kept.
+func (c *Cluster) mirroredResults(ctx context.Context, left []*recoveredJob) (map[string]resultEnvelope, error) {
 	client, err := c.sharedClient()
 	if err != nil {
 		return nil, err
 	}
-	if c.cfg.P2P != nil {
-		return c.settledResults(ctx, client)
+	want := make(map[string]bool, len(left))
+	for _, r := range left {
+		want[r.job.ID] = true
 	}
-	names, err := client.ListStreams(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("wings: list streams: %w", err)
+	if c.cfg.P2P != nil {
+		return c.settledResults(ctx, client, want)
+	}
+	// A recorded position is where the attempt's result can first land; an
+	// attempt without one, from an older record, may have it anywhere.
+	start := map[string]int64{}
+	note := func(worker string, from int64, known bool) {
+		if worker == "" {
+			return
+		}
+		if !known {
+			from = 0
+		}
+		if cur, ok := start[worker]; !ok || from < cur {
+			start[worker] = from
+		}
+	}
+	for _, r := range left {
+		for attempt, worker := range r.ran {
+			from, ok := r.mirrorFrom[attempt]
+			note(worker, from, ok)
+		}
+		from, ok := r.mirrorFrom[r.job.Attempt]
+		note(r.worker, from, ok)
 	}
 	out := map[string]resultEnvelope{}
-	for _, name := range names {
-		if !strings.HasPrefix(name, mirrorPrefix) {
+	for worker, start := range start {
+		name := mirrorStreamFor(worker)
+		ok, err := flow.StreamExists(ctx, client, name)
+		if err != nil {
+			return nil, fmt.Errorf("wings: check %s: %w", name, err)
+		}
+		if !ok {
 			continue
 		}
 		s, err := client.OpenStream[mirroredResult](name)
 		if err != nil {
 			return nil, fmt.Errorf("wings: open %s: %w", name, err)
 		}
-		for from := int64(0); ; {
+		for from := start; ; {
 			recs, err := patiently(ctx, unavailable, func() ([]dsclient.OffsetRecord[mirroredResult], error) { return s.Read(ctx, from, 512) })
 			if err != nil {
 				return nil, fmt.Errorf("wings: read %s at %d: %w", name, from, err)
@@ -275,7 +306,7 @@ func (c *Cluster) mirroredResults(ctx context.Context) (map[string]resultEnvelop
 			}
 			for _, rec := range recs {
 				from = rec.Offset + 1
-				if rec.Record.Result.Yield == nil {
+				if want[rec.Record.Result.ID] && rec.Record.Result.Yield == nil {
 					out[rec.Record.Result.ID] = rec.Record.Result
 				}
 			}
@@ -304,7 +335,7 @@ func (c *Cluster) clusterStreamNames(ctx context.Context, client *dsclient.Clien
 // settledResults is mirroredResults for p2p mode: it reads the workers' result
 // streams directly, since the cluster already holds them replicated. A yield is
 // not a settlement, so it is skipped as it is on the mirror.
-func (c *Cluster) settledResults(ctx context.Context, client *dsclient.Client) (map[string]resultEnvelope, error) {
+func (c *Cluster) settledResults(ctx context.Context, client *dsclient.Client, want map[string]bool) (map[string]resultEnvelope, error) {
 	names, err := c.clusterStreamNames(ctx, client)
 	if err != nil {
 		return nil, fmt.Errorf("wings: list streams: %w", err)
@@ -328,7 +359,7 @@ func (c *Cluster) settledResults(ctx context.Context, client *dsclient.Client) (
 			}
 			for _, rec := range recs {
 				from = rec.Offset + 1
-				if rec.Record.Yield == nil {
+				if want[rec.Record.ID] && rec.Record.Yield == nil {
 					out[rec.Record.ID] = rec.Record
 				}
 			}
