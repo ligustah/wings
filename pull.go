@@ -130,6 +130,8 @@ func (c *Cluster) pull(w *workerConn) {
 				if reconnect {
 					c.log.Warn("wings: coordinator's pull of a worker has made no progress; reconnecting",
 						append([]any{"worker", w.id, "stalled_for", pullInterruptGrace}, c.stuckPull(w)...)...)
+					// Taken before the pull is cut: its stacks show what it is stuck on.
+					c.kept.dumpStall(c.log, fmt.Sprintf("the pull of worker %s has made no progress for %s", w.id, pullInterruptGrace))
 					interrupted = true
 					cancel()
 					err = <-done
