@@ -288,8 +288,8 @@ github.com/ligustah/durable_streams/broker/protos v0.57.0 h1:Ewd299l8kOBwevQeV5G
 github.com/ligustah/durable_streams/broker/protos v0.57.0/go.mod h1:KxVHtmPizCMpitZtoruQ/mAcWQPda1yIHqYNgFbH1l8=
 github.com/ligustah/durable_streams/dsclient v0.63.0 h1:7nXqUFOWETFNZ44oVVYCIylpLuZAKpIKDNNX6Au5bxQ=
 github.com/ligustah/durable_streams/dsclient v0.63.0/go.mod h1:uEseb3cnExDsgaNnldJhFQcyLryFm0hp0sAcvIaI5gI=
-github.com/ligustah/durable_streams/dsembedded v0.95.9 h1:v3EpYm1Ep/DRoLi/FTx3V3ZOZekAGBe7LKn3nzoRpUs=
-github.com/ligustah/durable_streams/dsembedded v0.95.9/go.mod h1:Qwl9xLWrmps63iHnlfys9Zmm9MH/UWDK6bWfGRnLIMU=
+github.com/ligustah/durable_streams/dsembedded v0.95.10 h1:EihT2oRhGNZIRATo+rW3KCJlou73g/KcArKCzPsnc0Y=
+github.com/ligustah/durable_streams/dsembedded v0.95.10/go.mod h1:Qwl9xLWrmps63iHnlfys9Zmm9MH/UWDK6bWfGRnLIMU=
 github.com/ligustah/durable_streams/dswire v0.48.0 h1:3jBcUINAMIxdCbC0N1xC82m9a1cfMXj+sRwb3SpbBFg=
 github.com/ligustah/durable_streams/dswire v0.48.0/go.mod h1:M4d4OCoR+6jsBWKyibjSNNEZdPO6Zk+77YHsC8QclYM=
 github.com/mattn/go-colorable v0.1.9/go.mod h1:u6P/XSegPjTcexA+o6vUJrdnUu04hMope9wVRipJSqc=
