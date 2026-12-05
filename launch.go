@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
 )
 
 // readyTimeout bounds how long we wait for a worker to announce its address; a
