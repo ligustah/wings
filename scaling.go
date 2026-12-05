@@ -110,6 +110,34 @@ func (c *Cluster) largestWorkerLocked() int {
 	return n
 }
 
+// sizeWait is how long a scale-up waits for a worker that just joined to say how
+// many slots it has; the first report is sent at once.
+const sizeWait = 15 * time.Second
+
+// unsizedCapLocked is the most workers a scale-up may add while no live worker
+// has said how many slots it has, when a backlog cannot be told in workers:
+// none while one that just joined is about to say, then one, to learn it. Call
+// with mu held.
+func (c *Cluster) unsizedCapLocked(now time.Time) int {
+	if !c.slotsPerWorkerVary {
+		return math.MaxInt
+	}
+	waiting := false
+	for _, w := range c.workers {
+		if !w.available() {
+			continue
+		}
+		if w.stats != nil {
+			return math.MaxInt
+		}
+		waiting = waiting || now.Sub(w.joined) < sizeWait
+	}
+	if waiting {
+		return 0
+	}
+	return 1
+}
+
 // want is how many workers the backlog calls for, rounded up and clamped to the
 // bounds.
 func (s Scaling) want(outstanding int) int {
@@ -174,6 +202,7 @@ func (c *Cluster) scaleOnce() {
 	slices.SortStableFunc(emptied, costliestFirst)
 	slices.SortStableFunc(idle, costliestFirst)
 	releasing := c.releasing
+	unsized := c.unsizedCapLocked(now)
 	c.mu.Unlock()
 
 	// A worker packing emptied is retired at once: the rest were found to have
@@ -188,7 +217,7 @@ func (c *Cluster) scaleOnce() {
 	fill := max((unserved+s.JobsPerWorker-1)/s.JobsPerWorker, s.Min-live)
 	switch want := s.want(outstanding); {
 	case want > live && fill > 0 && !now.Before(c.scaleUpAt):
-		c.scaleUp(min(want-live, fill, s.MaxStep, s.Max-live-releasing), outstanding)
+		c.scaleUp(min(want-live, fill, s.MaxStep, s.Max-live-releasing, max(unsized, s.Min-live)), outstanding)
 	case want < live:
 		c.scaleDown(live-want, idle)
 	}

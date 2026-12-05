@@ -272,6 +272,7 @@ type workerConn struct {
 	// boot is how long the worker took to come up, zero when not timed.
 	boot      time.Duration
 	idleSince time.Time
+	joined    time.Time
 	// shedAt is when this worker may next be asked to hand back attempts it has
 	// no slot for. Guarded by Cluster.mu.
 	shedAt time.Time
@@ -741,6 +742,7 @@ func (c *Cluster) adopt(w *workerConn) {
 
 	c.mu.Lock()
 	w.idleSince = time.Now()
+	w.joined = w.idleSince
 	c.workers = append(c.workers, w)
 	c.mu.Unlock()
 

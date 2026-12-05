@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -824,5 +825,33 @@ func TestWokenThreadsWithNoSlotMoveToAFreeWorker(t *testing.T) {
 	}
 	if ran[0] == ran[1] {
 		t.Fatalf("both woken threads finished on %s, one queueing for its only slot while another worker sat free", ran[0])
+	}
+}
+
+// THE POINT: with each worker sizing itself, a scale-up decided before any had
+// said its size took every worker to carry one job, so the first burst asked for
+// the Max. Seen for real: 72 jobs on 4-slot workers launched 20, not 18.
+func TestAScaleUpWaitsToLearnAWorkersSize(t *testing.T) {
+	now := time.Now()
+	fresh := &workerConn{id: "fresh", joined: now.Add(-time.Second)}
+	old := &workerConn{id: "old", joined: now.Add(-time.Minute)}
+	sized := &workerConn{id: "sized", joined: now.Add(-time.Second), stats: &workerStats{Slots: 4}}
+	cases := []struct {
+		name    string
+		vary    bool
+		workers []*workerConn
+		want    int
+	}{
+		{"slots set in the config", false, []*workerConn{fresh}, math.MaxInt},
+		{"a worker said its size", true, []*workerConn{fresh, sized}, math.MaxInt},
+		{"one just joined, about to say", true, []*workerConn{fresh}, 0},
+		{"none said for long", true, []*workerConn{old}, 1},
+		{"no worker yet", true, nil, 1},
+	}
+	for _, tc := range cases {
+		c := &Cluster{workers: tc.workers, slotsPerWorkerVary: tc.vary}
+		if got := c.unsizedCapLocked(now); got != tc.want {
+			t.Errorf("%s: cap %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }
