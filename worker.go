@@ -62,13 +62,17 @@ type workerNode struct {
 	answers map[string]map[string]*answerBox
 
 	runMu sync.Mutex
-	// running is how to stop each attempt in flight, keyed by job and attempt so
-	// a cancellation cannot stop the attempt that replaced a moved one here.
+	// running is how to stop each attempt here, from its wait for a first slot
+	// on, keyed by job and attempt so a cancellation cannot stop the attempt
+	// that replaced a moved one here.
 	running map[string]context.CancelCauseFunc
+	// loaded is how to end an attempt's current run alone, for the preemption,
+	// eviction or unload that the worker follows with a reload.
+	loaded map[string]context.CancelCauseFunc
 	// leaving is set once the machine is being taken back; nothing new runs after it.
 	leaving atomic.Bool
-	// stopped names attempts the coordinator stopped before they started here, so
-	// one moved off this queue is refused rather than run when its turn comes.
+	// stopped names attempts the coordinator stopped before they reached this
+	// worker, so one moved off this queue is refused rather than run.
 	stopped map[string]string
 	// slotWaiters are the attempts whose woken thread waits here for a slot.
 	// Guarded by runMu.
@@ -346,9 +350,9 @@ func (n *workerNode) waitingForSlot(s *jobSlot, waiting bool) {
 // attemptKey names one attempt of one job.
 func attemptKey(job string, attempt int) string { return job + "/" + strconv.Itoa(attempt) }
 
-// startAttempt registers an attempt as running and returns the context to run it
-// under, which a coordinator cancellation ends. An attempt stopped before it
-// started is cancelled at once.
+// startAttempt registers an attempt as here and returns the context to wait for
+// slots and run it under, which a coordinator cancellation ends. An attempt
+// stopped before it arrived is cancelled at once.
 func (n *workerNode) startAttempt(ctx context.Context, job jobEnvelope) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	key := attemptKey(job.ID, job.Attempt)
@@ -371,6 +375,38 @@ func (n *workerNode) startAttempt(ctx context.Context, job jobEnvelope) (context
 		n.runMu.Unlock()
 		cancel(nil)
 	}
+}
+
+// startRun registers one run of an attempt and returns the context it runs
+// under, which [workerNode.endRun] ends without ending the attempt.
+func (n *workerNode) startRun(ctx context.Context, job jobEnvelope) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	key := attemptKey(job.ID, job.Attempt)
+	n.runMu.Lock()
+	if n.loaded == nil {
+		n.loaded = map[string]context.CancelCauseFunc{}
+	}
+	n.loaded[key] = cancel
+	n.runMu.Unlock()
+	return ctx, func() {
+		n.runMu.Lock()
+		delete(n.loaded, key)
+		n.runMu.Unlock()
+		cancel(nil)
+	}
+}
+
+// endRun ends an attempt's current run with cause, reporting whether one was
+// running.
+func (n *workerNode) endRun(job string, attempt int, cause error) bool {
+	n.runMu.Lock()
+	cancel := n.loaded[attemptKey(job, attempt)]
+	n.runMu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	cancel(cause)
+	return true
 }
 
 // cancelAttempt ends a running attempt with cause.
@@ -462,6 +498,8 @@ type reloadPlan struct {
 func (n *workerNode) runJob(ctx context.Context, job jobEnvelope) {
 	slot := &jobSlot{n: n, job: job, weight: jobWeight(job.Func, n.concurrency, thisMachine())}
 	defer n.reports.forget(job.ID, job.Attempt)
+	ctx, finish := n.startAttempt(ctx, job)
+	defer finish()
 	if err := slot.take(ctx, false); err != nil {
 		return
 	}
@@ -557,9 +595,8 @@ func (n *workerNode) runOne(ctx context.Context, job jobEnvelope, slot *jobSlot)
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	// Stoppable from the coordinator: a job nobody waits on is not worth its slot.
-	ctx, finish := n.startAttempt(ctx, job)
-	defer finish()
+	ctx, end := n.startRun(ctx, job)
+	defer end()
 
 	// Progress and the last attempt's checkpoint, installed for every job since
 	// Heartbeat is always allowed and the checkpoint is what makes a redispatch cheap.

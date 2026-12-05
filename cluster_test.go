@@ -389,6 +389,38 @@ func TestGivingUpOnAJobStopsItOnTheWorker(t *testing.T) {
 	}
 }
 
+// THE POINT: a stop reached only attempts that had started, so one stopped while
+// it still waited for a slot stayed in the worker's queue: counted as waiting,
+// and later given a slot it had no use for. A stop now ends the wait too.
+func TestAStoppedAttemptLeavesTheSlotQueue(t *testing.T) {
+	c := start(t, Config{Target: InProcess(), Workers: 1, Concurrency: 1})
+	node := c.fleet()[0].node
+
+	busyCtx, endBusy := c.Bind(t.Context()).WithCancel()
+	defer endBusy()
+	go func() { _, _ = slow(busyCtx, 30*time.Second) }()
+	waitFor(t, "the first job to hold the slot", func() bool {
+		return node.slots.usage(1, time.Now()).held == 1
+	})
+
+	ctx, giveUp := c.Bind(t.Context()).WithCancel()
+	defer giveUp()
+	abandoned := make(chan error, 1)
+	go func() {
+		_, err := slow(ctx, time.Millisecond)
+		abandoned <- err
+	}()
+	waitFor(t, "the second job to queue for the slot", func() bool {
+		return node.slots.usage(1, time.Now()).queued == 1
+	})
+	giveUp()
+	<-abandoned
+
+	waitFor(t, "the stopped attempt to leave the slot queue", func() bool {
+		return node.slots.usage(1, time.Now()).queued == 0
+	})
+}
+
 func TestMapEmptyInput(t *testing.T) {
 	c := start(t, Config{Target: InProcess()})
 

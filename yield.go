@@ -136,15 +136,9 @@ func (n *workerNode) handBack(job string, attempt int) {
 // has had the slot. Cooperative: the attempt notices the cancellation at its next
 // context-aware step, commits what it has, and is reloaded from there.
 func (n *workerNode) preempt(job string, attempt int) {
-	key := attemptKey(job, attempt)
-	n.runMu.Lock()
-	cancel, ok := n.running[key]
-	n.runMu.Unlock()
-	if !ok {
-		return
+	if n.endRun(job, attempt, &preemptError{}) {
+		n.log.Info("wings: preempting a running thread to give another a turn", "job", job, "attempt", attempt)
 	}
-	n.log.Info("wings: preempting a running thread to give another a turn", "job", job, "attempt", attempt)
-	cancel(&preemptError{})
 }
 
 // preemptedOf reports whether an attempt was preempted; the worker reloads such a
@@ -158,16 +152,10 @@ func preemptedOf(ctx context.Context, err error) bool {
 // the attempt commits what it has, as an unload does, but the worker keeps the
 // job and drives the reload itself.
 func (n *workerNode) evict(job jobEnvelope, w flow.Wait) {
-	key := attemptKey(job.ID, job.Attempt)
-	n.runMu.Lock()
-	cancel, ok := n.running[key]
-	n.runMu.Unlock()
-	if !ok {
-		return
+	if n.endRun(job.ID, job.Attempt, &evictError{wait: w}) {
+		n.log.Info("wings: evicting a channel-waiter to reload it in place", "job", job.ID, "attempt", job.Attempt,
+			"thread", w.Thread, "channel", w.Channel)
 	}
-	n.log.Info("wings: evicting a channel-waiter to reload it in place", "job", job.ID, "attempt", job.Attempt,
-		"thread", w.Thread, "channel", w.Channel)
-	cancel(&evictError{wait: w})
 }
 
 // evictedWaitOf reports the wait an attempt was evicted on, if it was; the worker
@@ -182,16 +170,10 @@ func evictedWaitOf(ctx context.Context, err error) (flow.Wait, bool) {
 // unload ends a job's attempt because a thread of it has waited too long; the
 // attempt commits what it has and reports a yield.
 func (n *workerNode) unload(job jobEnvelope, w flow.Wait) {
-	key := attemptKey(job.ID, job.Attempt)
-	n.runMu.Lock()
-	cancel, ok := n.running[key]
-	n.runMu.Unlock()
-	if !ok {
-		return
+	if n.endRun(job.ID, job.Attempt, &unloadError{wait: w}) {
+		n.log.Info("wings: unloading a job that has been waiting", "job", job.ID, "attempt", job.Attempt,
+			"thread", w.Thread, "on", w.On)
 	}
-	n.log.Info("wings: unloading a job that has been waiting", "job", job.ID, "attempt", job.Attempt,
-		"thread", w.Thread, "on", w.On)
-	cancel(&unloadError{wait: w})
 }
 
 // yieldOf is the yield an attempt's error amounts to — a suspension (when to run
