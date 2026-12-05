@@ -18,15 +18,15 @@ require (
 	github.com/aws/smithy-go v1.28.11
 	github.com/dave/jennifer v1.7.1
 	github.com/joho/godotenv v1.5.1
-	github.com/ligustah/commitlog v0.109.2
+	github.com/ligustah/commitlog v0.111.0
 	github.com/ligustah/commitlog/blockv3 v0.1.0
 	github.com/ligustah/commitlog/compress v0.1.0
-	github.com/ligustah/durable_streams v0.178.6
-	github.com/ligustah/durable_streams/broker v0.299.0
-	github.com/ligustah/durable_streams/broker/client v0.78.0
-	github.com/ligustah/durable_streams/broker/protos v0.57.0
+	github.com/ligustah/durable_streams v0.180.0
+	github.com/ligustah/durable_streams/broker v0.305.1
+	github.com/ligustah/durable_streams/broker/client v0.80.0
+	github.com/ligustah/durable_streams/broker/protos v0.60.0
 	github.com/ligustah/durable_streams/dsclient v0.63.0
-	github.com/ligustah/durable_streams/dswire v0.48.0
+	github.com/ligustah/durable_streams/dswire v0.50.0
 	go.opentelemetry.io/contrib/instrumentation/runtime v0.72.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
@@ -96,7 +96,7 @@ require (
 	github.com/jsimonetti/rtnetlink v1.4.2 // indirect
 	github.com/klauspost/compress v1.19.2 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
-	github.com/ligustah/durable_streams/dsembedded v0.95.10 // indirect
+	github.com/ligustah/durable_streams/dsembedded v0.95.11 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
 	github.com/mattn/go-isatty v0.0.23 // indirect
 	github.com/mdlayher/netlink v1.8.0 // indirect
