@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"slices"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/durable_streams/dswire"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/ligustah/wings/flow"
 )
@@ -538,6 +541,26 @@ func TestAnOutputErrorFromAWorkerNoLongerInTheFleetIsNotWarned(t *testing.T) {
 	_ = c.onOutputError(dsclient.MirrorCandidate{Source: "kept"}, refused)
 	if !strings.Contains(buf.String(), "worker=kept") {
 		t.Fatalf("no warning for a worker still in the fleet; logged %q", buf.String())
+	}
+}
+
+// A dropped connection to a worker fails its output passes and its catalog
+// watch alike, and the set keeps following once it is back; lost contact, back
+// and gone are the tail's to say, so neither is warned about here.
+func TestADroppedConnectionIsNotWarnedAsOutputTrouble(t *testing.T) {
+	var buf bytes.Buffer
+	c := &Cluster{ctx: t.Context(), log: slog.New(slog.NewTextHandler(&buf, nil)),
+		workers: []*workerConn{{id: "kept"}}}
+	dropped := fmt.Errorf("list the streams: %w", status.Error(codes.Unavailable, "error reading from server: EOF"))
+
+	_ = c.onOutputError(dsclient.MirrorCandidate{Source: "kept"}, dropped)
+	c.onDiscoveryDegraded("kept", fmt.Errorf("%w: %w", dsclient.ErrCatalogWatchUnavailable, dropped))
+	if buf.Len() != 0 {
+		t.Fatalf("warned about a dropped connection: %s", buf.String())
+	}
+	c.onDiscoveryDegraded("kept", fmt.Errorf("%w: %w", dsclient.ErrCatalogWatchUnavailable, status.Error(codes.Unimplemented, "no catalog")))
+	if !strings.Contains(buf.String(), "falling back to polling") {
+		t.Fatalf("no warning for a worker that cannot serve its catalog; logged %q", buf.String())
 	}
 }
 

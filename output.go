@@ -258,13 +258,11 @@ func (c *Cluster) startOutputMirror() error {
 	return nil
 }
 
-// mirrorSources is the fleet as the mirror should see it now. An in-process
-// worker is left out: its writes already are the coordinator's copy.
 // onOutputError logs one worker's trouble without stopping the set. A worker
 // already out of the fleet, retired or lost, is expected to fail a pass that was
 // under way when it left, so that says nothing.
 func (c *Cluster) onOutputError(cand dsclient.MirrorCandidate, err error) error {
-	if c.ctx.Err() != nil || errors.Is(err, context.Canceled) {
+	if c.ctx.Err() != nil || errors.Is(err, context.Canceled) || lostConnection(err) {
 		return nil
 	}
 	if c.liveWorker(cand.Source) {
@@ -275,9 +273,10 @@ func (c *Cluster) onOutputError(cand dsclient.MirrorCandidate, err error) error 
 
 // onDiscoveryDegraded warns that a live worker's new streams are found only by
 // polling, which silently adds minutes of lag on a fleet that retires idle
-// machines.
+// machines. The set keeps trying to follow, so a dropped connection degrades
+// nothing once the worker is back.
 func (c *Cluster) onDiscoveryDegraded(source string, err error) {
-	if c.ctx.Err() == nil && c.liveWorker(source) {
+	if c.ctx.Err() == nil && !lostConnection(err) && c.liveWorker(source) {
 		c.log.Warn("wings: cannot follow a worker's new streams; falling back to polling",
 			"worker", source, "every", outputDiscover, "err", err)
 	}
@@ -291,6 +290,12 @@ func (c *Cluster) liveWorker(id string) bool {
 	return slices.ContainsFunc(c.workers, func(w *workerConn) bool { return w.id == id && !w.dead.Load() })
 }
 
+// lostConnection reports a dropped connection to a worker, which the worker's
+// tail already logs as lost contact and then as back or gone.
+func lostConnection(err error) bool { return status.Code(err) == codes.Unavailable }
+
+// mirrorSources is the fleet as the mirror should see it now. An in-process
+// worker is left out: its writes already are the coordinator's copy.
 func (c *Cluster) mirrorSources(shared *dsclient.Client) []dsclient.MirrorSource {
 	c.mu.Lock()
 	defer c.mu.Unlock()
