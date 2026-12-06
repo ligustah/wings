@@ -652,6 +652,8 @@ func (n *workerNode) runOne(ctx context.Context, job jobEnvelope, slot *jobSlot)
 			buf := make([]byte, 8192)
 			buf = buf[:runtime.Stack(buf, false)]
 			n.log.Error("wings: work function panicked", "fn", job.Func, "job", job.ID, "panic", r)
+			returned.Store(true)
+			txns.abandonAll(ctx)
 			res = resultEnvelope{ID: job.ID, Attempt: job.Attempt,
 				Error: fmt.Sprintf("wings: %s panicked: %v\n\n%s", job.Func, r, buf)}
 		}

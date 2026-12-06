@@ -325,6 +325,24 @@ func (t *attemptTxns) finishAll(ctx context.Context) error {
 	return err
 }
 
+// abandonAll aborts what every thread left open, for an attempt that panicked
+// and so may have stopped between a value and its event.
+func (t *attemptTxns) abandonAll(ctx context.Context) {
+	t.mu.Lock()
+	outs := slices.Collect(maps.Values(t.byThread))
+	t.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outputAppend)
+	defer cancel()
+	for _, a := range outs {
+		a.mu.Lock()
+		if a.tx != nil {
+			_ = a.tx.Abort(ctx)
+			a.tx = nil
+		}
+		a.mu.Unlock()
+	}
+}
+
 // historyStore is the [flow.Store] an attempt's run is kept on, one stream per
 // thread. Reading returns the previous attempt's history, hydrated onto this
 // worker under this attempt's names (see hydrateHistory), so a moved job replays

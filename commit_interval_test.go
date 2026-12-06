@@ -196,6 +196,27 @@ func TestTheBlockingBeatStaysShort(t *testing.T) {
 	}
 }
 
+var panicsMidTransaction = flow.Define(func(ctx flow.Context, _ int) (int, error) {
+	if _, err := ctx.Effect(func() (int, error) { return 1, nil }); err != nil {
+		return 0, err
+	}
+	panic("deliberate panic mid-transaction")
+}, flow.WithName("test.panicsMidTransaction"))
+
+// THE POINT: a panicking attempt leaves no transaction open; one left to time
+// out hides what a retry writes to the same channels.
+func TestAPanicLeavesNoTransactionOpen(t *testing.T) {
+	c := start(t, Config{Target: InProcess(), Workers: 1, CommitInterval: time.Hour, UI: "127.0.0.1:0"})
+	if _, err := panicsMidTransaction(c.Bind(t.Context()), 0); err == nil {
+		t.Fatal("the panic was not reported")
+	}
+	m := c.streamMetrics
+	begun, ended := m.txBegin.Load(), m.txCommit.Load()+m.txAbort.Load()
+	if begun == 0 || begun != ended {
+		t.Fatalf("%d transactions begun, %d ended; want all ended", begun, ended)
+	}
+}
+
 // THE POINT: the CommitInterval reaches the WORKERS, the fsync path that matters
 // most — a worker runs the bulk of the jobs. A forked producer on a worker sends
 // under a long interval, so its channel sends coalesce into far fewer commits
