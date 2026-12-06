@@ -3,6 +3,7 @@ package flow
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ligustah/durable_streams/dswire"
 
@@ -43,7 +44,7 @@ func (c Context) Effect[T any](f func() (T, error)) (T, error) {
 		return out, nil
 	}
 
-	out, ferr := f()
+	out, ferr := flushingPast(c, t, f)
 	var payload []byte
 	if ferr == nil {
 		payload, err = dswire.EncodeRecord(codec, out)
@@ -56,4 +57,23 @@ func (c Context) Effect[T any](f func() (T, error)) (T, error) {
 		return zero, err
 	}
 	return out, ferr
+}
+
+// flushingPast calls f, committing t's open transaction if f outlasts the
+// blocking beat, so the backend does not reap it under a slow f while a quick
+// one costs no commit. Once is enough: f writes nothing, so none opens after.
+func flushingPast[T any](c Context, t *threadState, f func() (T, error)) (T, error) {
+	flushed := make(chan struct{})
+	timer := time.AfterFunc(t.run.opts.blockingBeat, func() {
+		defer close(flushed)
+		_ = t.commitBoundary(c)
+	})
+	// A commit still under way must end before the thread writes again, or it
+	// could part a channel value from its send event.
+	defer func() {
+		if !timer.Stop() {
+			<-flushed
+		}
+	}()
+	return f()
 }

@@ -30,28 +30,26 @@ import (
 const coordPrefix = "wings.coord."
 
 // defaultTxBudget is how long a thread's transaction may stay open before the
-// backend reaps it. Generous because a stream has a single producer, so a
-// long-held transaction blocks no one; a thread that runs long without writing
-// keeps its transaction alive through [flow.Context.Blocking] rather than by a
-// tighter bound.
-const defaultTxBudget = 5 * time.Minute
+// backend reaps it, on an engine whose restart aborts what its writers left open.
+const defaultTxBudget = time.Hour
+
+// sharedTxBudget is defaultTxBudget for a worker on an engine that outlives it.
+// A worker that dies leaves its transaction open there, and until it is reaped
+// readers see nothing a later attempt writes to the same channel.
+const sharedTxBudget = 5 * time.Minute
+
+// maxBlockingBeat keeps liveness reports coming however large the budget.
+const maxBlockingBeat = time.Minute
 
 // coordTxBudget forces the coordinator's per-transaction timeout, overriding the
 // default. Zero uses the default; a var so a test can shrink it to reproduce a
 // reap without a long wait.
 var coordTxBudget time.Duration
 
-// txBudget is the per-transaction timeout a thread opens with: generous by
-// default, widened to outlast a large commit interval so coalescing is not cut
-// short by a reap. This is the reap ceiling, not how often a thread commits — a
-// thread that runs long without writing keeps its transaction alive through
-// [flow.Context.Blocking].
-func txBudget(commitInterval time.Duration) time.Duration {
-	b := defaultTxBudget
-	if want := 3 * commitInterval; want > b {
-		b = want
-	}
-	return b
+// txBudget is the per-transaction timeout a thread opens with: base, widened to
+// outlast a large commit interval so coalescing is not cut short by a reap.
+func txBudget(base, commitInterval time.Duration) time.Duration {
+	return max(base, 3*commitInterval)
 }
 
 // coordBudget is txBudget for the coordinator, forced by coordTxBudget for a test.
@@ -59,18 +57,19 @@ func coordBudget(commitInterval time.Duration) time.Duration {
 	if coordTxBudget > 0 {
 		return coordTxBudget
 	}
-	return txBudget(commitInterval)
+	return txBudget(defaultTxBudget, commitInterval)
 }
 
 // blockingBeat is how often [flow.Context.Blocking] commits the calling thread's
-// transaction and reports liveness while its work runs: a fraction of the
-// transaction budget, so it commits well before a reap, and never longer than the
-// commit interval, so coalesced writes still land on time.
+// transaction and reports liveness while its work runs, and how long a
+// [flow.Context.Effect] may run before its thread's transaction is committed: a
+// fraction of the transaction budget, so well before a reap, and never longer
+// than the commit interval, so coalesced writes still land on time.
 func blockingBeat(budget, commitInterval time.Duration) time.Duration {
 	if budget <= 0 {
 		budget = defaultTxBudget
 	}
-	beat := budget / 4
+	beat := min(budget/4, maxBlockingBeat)
 	if commitInterval > 0 && commitInterval < beat {
 		beat = commitInterval
 	}

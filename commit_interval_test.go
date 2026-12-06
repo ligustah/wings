@@ -137,6 +137,65 @@ func TestACommitIntervalSurvivesALongBlockingStep(t *testing.T) {
 	}
 }
 
+// THE POINT: an Effect that outlasts the transaction budget does not lose the
+// events its thread wrote just before it. Nothing else commits them while it
+// runs, so without a commit of its own the next append fails the run.
+func TestACommitIntervalSurvivesALongEffect(t *testing.T) {
+	defer func(b time.Duration) { coordTxBudget = b }(coordTxBudget)
+	coordTxBudget = 500 * time.Millisecond
+
+	c := start(t, Config{Target: InProcess(), CommitInterval: 100 * time.Millisecond})
+	calls := 0
+	err := c.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+		calls++
+		if _, err := ctx.Effect(func() (int, error) { return 1, nil }); err != nil {
+			return err
+		}
+		_, err := ctx.Effect(func() (int, error) {
+			time.Sleep(8 * time.Second)
+			return 2, nil
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("the run took %d attempts, want 1", calls)
+	}
+}
+
+// THE POINT: quick effects still coalesce; a clock read must not cost an fsync.
+func TestQuickEffectsCoalesceTheirCommits(t *testing.T) {
+	const n = 200
+	c := start(t, Config{Target: InProcess(), CommitInterval: time.Minute, UI: "127.0.0.1:0"})
+	before := c.streamMetrics.txCommit.Load()
+	err := c.Run(t.Context(), flow.NewName(), func(ctx flow.Context) error {
+		for i := range n {
+			if _, err := ctx.Effect(func() (int, error) { return i, nil }); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := c.streamMetrics.txCommit.Load() - before; got > n/10 {
+		t.Fatalf("%d quick effects took %d commits; want them coalesced", n, got)
+	}
+}
+
+// THE POINT: the beat is also a worker's heartbeat, so it stays short however
+// long a transaction may stay open.
+func TestTheBlockingBeatStaysShort(t *testing.T) {
+	for _, interval := range []time.Duration{0, time.Hour} {
+		if got := blockingBeat(0, interval); got > time.Minute {
+			t.Errorf("with a commit interval of %s the beat is %s; want at most a minute", interval, got)
+		}
+	}
+}
+
 // THE POINT: the CommitInterval reaches the WORKERS, the fsync path that matters
 // most — a worker runs the bulk of the jobs. A forked producer on a worker sends
 // under a long interval, so its channel sends coalesce into far fewer commits

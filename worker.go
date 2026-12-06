@@ -39,6 +39,8 @@ type workerNode struct {
 	// commitInterval coalesces each attempt's transactional commits; zero commits
 	// every event. Read from WINGS_COMMIT_INTERVAL, or set directly in process.
 	commitInterval time.Duration
+	// txBudget is how long an attempt's transaction may stay open; see sharedTxBudget.
+	txBudget time.Duration
 	// preemptAfter is how long a thread may hold a slot under contention before it
 	// is preempted and reloaded in place; zero disables preemption. From
 	// Config.PreemptAfter (WINGS_PREEMPT_AFTER). See yield.go and slots.go.
@@ -98,6 +100,7 @@ func newWorkerNode(ctx context.Context, client *dsclient.Client, id string, conc
 		concurrency:    concurrency,
 		timeout:        timeout,
 		commitInterval: commitInterval,
+		txBudget:       sharedTxBudget,
 		log:            log.With("worker", id),
 		client:         client,
 		slots:          newSlots(concurrency),
@@ -901,6 +904,9 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	n.p2p = os.Getenv(envP2PJoin) != ""
+	if !n.p2p && os.Getenv(envBroker) == "" {
+		n.txBudget = defaultTxBudget
+	}
 	n.preemptAfter = preemptAfter
 
 	if check := os.Getenv(PreemptionCheckEnv); check != "" {

@@ -104,7 +104,7 @@ func (a *attemptOutputs) begin(ctx context.Context) error {
 		return nil
 	}
 	if a.budget <= 0 {
-		a.budget = txBudget(a.node.commitInterval)
+		a.budget = txBudget(a.node.txBudget, a.node.commitInterval)
 	}
 	p, tx, err := beginProducerTx(ctx, a.node.client, a.producerID(), a.budget, a.producer)
 	if err != nil {
