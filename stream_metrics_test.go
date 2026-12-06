@@ -22,10 +22,10 @@ func TestStreamMetricsRatesGroupsAndForgets(t *testing.T) {
 	m.sample(t0.Add(2 * time.Second))
 
 	v := m.view()
-	if v.Count != 3 || v.TxCommit != 3 || v.TxRate != 1 {
+	if v.Count != 3 || v.TxCommit != 3 || !v.TxRate.near(trend{1, 1, 1}) {
 		t.Fatalf("count %d commits %d rate %v", v.Count, v.TxCommit, v.TxRate)
 	}
-	if v.Top[0].Name != "wings.history.r.main_0" || v.Top[0].Rate.AppendBytes != 1000 || v.Top[0].Totals.HW != 7 {
+	if v.Top[0].Name != "wings.history.r.main_0" || !v.Top[0].Rate.AppendBytes.near(trend{1000, 1000, 1000}) || v.Top[0].Totals.HW != 7 {
 		t.Errorf("busiest %+v, want main_0 writing 1000 B/s at hw 7", v.Top[0])
 	}
 	if v.Groups[0].Group != "wings.history" || v.Groups[0].Streams != 2 || v.Groups[0].Totals.AppendBytes != 2150 {

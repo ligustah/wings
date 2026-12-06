@@ -285,6 +285,7 @@ type workerConn struct {
 	// metrics is the worker's latest collection of metrics, prevMetrics the one
 	// before. Guarded by Cluster.mu.
 	metrics, prevMetrics *metricsBatch
+	trends               workerTrends
 	// reports are its reports within adviceWindow, and advice what they say of
 	// its concurrency; nil while it looks right.
 	reports []workerStats

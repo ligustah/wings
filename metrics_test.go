@@ -133,8 +133,8 @@ func TestWorkerProcessMetricsReachTheCoordinator(t *testing.T) {
 			return false
 		}
 		w := c.workers[0]
-		batch, view = w.metrics, viewMetrics(w.metrics, w.prevMetrics)
-		return view != nil && view.AppendRate > 0 && view.SlotTakes > 0
+		batch, view = w.metrics, viewWorkerMetrics(w)
+		return view != nil && view.AppendRate > 0 && view.SlotTakes > 0 && view.Trends != nil && view.Trends.AppendRate[2] > 0
 	})
 	if !ok {
 		t.Fatalf("no interval with appends and slots taken; latest %+v", view)

@@ -13,9 +13,9 @@ import (
 )
 
 // streamMetrics is the coordinator engine's durable-streams metrics, kept for
-// the UI: totals per stream while this process holds it, and rates against the
-// previous sample. Bounded by the streams held, since the engine forgets a
-// stream it stops holding.
+// the UI: totals per stream while this process holds it, and its rates as
+// trends. Bounded by the streams held, since the engine forgets a stream it
+// stops holding.
 type streamMetrics struct {
 	streams sync.Map // stream name -> *streamCounters
 
@@ -24,10 +24,11 @@ type streamMetrics struct {
 
 	mu     sync.Mutex
 	prevAt time.Time
+	seen   time.Duration // fed to the trends so far
 	prev   map[string]streamTotals
 	rates  map[string]streamRate
 	prevTx int64
-	txRate float64
+	txRate trend
 }
 
 var _ streams.Metrics = (*streamMetrics)(nil)
@@ -49,9 +50,17 @@ type streamTotals struct {
 }
 
 type streamRate struct {
-	AppendRecords float64 `json:"appendRecords"`
-	AppendBytes   float64 `json:"appendBytes"`
-	ReadRecords   float64 `json:"readRecords"`
+	AppendRecords trend `json:"appendRecords"`
+	AppendBytes   trend `json:"appendBytes"`
+	ReadRecords   trend `json:"readRecords"`
+}
+
+func (r streamRate) plus(o streamRate) streamRate {
+	return streamRate{r.AppendRecords.plus(o.AppendRecords), r.AppendBytes.plus(o.AppendBytes), r.ReadRecords.plus(o.ReadRecords)}
+}
+
+func (r streamRate) over(seen time.Duration) streamRate {
+	return streamRate{r.AppendRecords.over(seen), r.AppendBytes.over(seen), r.ReadRecords.over(seen)}
 }
 
 func newStreamMetrics() *streamMetrics { return &streamMetrics{} }
@@ -93,25 +102,27 @@ func (m *streamMetrics) totals() map[string]streamTotals {
 	return out
 }
 
-// sample takes the rates since the previous sample and keeps this one as the next base.
+// sample folds the rates since the previous sample into the trends and keeps
+// this one as the next base.
 func (m *streamMetrics) sample(now time.Time) {
 	cur := m.totals()
 	commits := m.txCommit.Load()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.prevAt.IsZero() {
-		secs := now.Sub(m.prevAt).Seconds()
+	if dt := now.Sub(m.prevAt); !m.prevAt.IsZero() && dt > 0 {
+		secs := dt.Seconds()
 		rates := make(map[string]streamRate, len(cur))
 		for name, t := range cur {
 			p := m.prev[name] // a stream new since the last sample counts from zero
-			rates[name] = streamRate{
-				AppendRecords: float64(t.AppendRecords-p.AppendRecords) / secs,
-				AppendBytes:   float64(t.AppendBytes-p.AppendBytes) / secs,
-				ReadRecords:   float64(t.ReadRecords-p.ReadRecords) / secs,
-			}
+			r := m.rates[name]
+			r.AppendRecords.add(float64(t.AppendRecords-p.AppendRecords)/secs, dt)
+			r.AppendBytes.add(float64(t.AppendBytes-p.AppendBytes)/secs, dt)
+			r.ReadRecords.add(float64(t.ReadRecords-p.ReadRecords)/secs, dt)
+			rates[name] = r
 		}
 		m.rates = rates
-		m.txRate = float64(commits-m.prevTx) / secs
+		m.txRate.add(float64(commits-m.prevTx)/secs, dt)
+		m.seen += dt
 	}
 	m.prevAt, m.prev, m.prevTx = now, cur, commits
 }
@@ -152,7 +163,7 @@ type streamsView struct {
 	TxBegin  int64             `json:"txBegin"`
 	TxCommit int64             `json:"txCommit"`
 	TxAbort  int64             `json:"txAbort"`
-	TxRate   float64           `json:"txRate"`
+	TxRate   trend             `json:"txRate"`
 	// TxMeanMS is the mean transaction lifetime since the process started.
 	TxMeanMS float64 `json:"txMeanMs"`
 }
@@ -163,10 +174,10 @@ const streamsTop = 100
 func (m *streamMetrics) view() streamsView {
 	cur := m.totals()
 	m.mu.Lock()
-	rates, txRate := m.rates, m.txRate
+	rates, txRate, seen := m.rates, m.txRate, m.seen
 	m.mu.Unlock()
 
-	out := streamsView{Enabled: true, Count: len(cur), TxRate: txRate,
+	out := streamsView{Enabled: true, Count: len(cur), TxRate: txRate.over(seen),
 		TxBegin: m.txBegin.Load(), TxCommit: m.txCommit.Load(), TxAbort: m.txAbort.Load()}
 	if done := out.TxCommit + out.TxAbort; done > 0 {
 		out.TxMeanMS = float64(m.txNanos.Load()) / float64(done) / 1e6
@@ -174,7 +185,7 @@ func (m *streamMetrics) view() streamsView {
 	groups := map[string]*streamGroupView{}
 	all := make([]streamView, 0, len(cur))
 	for name, t := range cur {
-		v := streamView{Name: name, Group: streamGroup(name), Totals: t, Rate: rates[name]}
+		v := streamView{Name: name, Group: streamGroup(name), Totals: t, Rate: rates[name].over(seen)}
 		all = append(all, v)
 		g := groups[v.Group]
 		if g == nil {
@@ -187,9 +198,7 @@ func (m *streamMetrics) view() streamsView {
 		g.Totals.ReadRecords += t.ReadRecords
 		g.Totals.BelowFloor += t.BelowFloor
 		g.Totals.OpenTx += t.OpenTx
-		g.Rate.AppendRecords += v.Rate.AppendRecords
-		g.Rate.AppendBytes += v.Rate.AppendBytes
-		g.Rate.ReadRecords += v.Rate.ReadRecords
+		g.Rate = g.Rate.plus(v.Rate)
 	}
 	for _, g := range groups {
 		out.Groups = append(out.Groups, *g)
@@ -197,9 +206,10 @@ func (m *streamMetrics) view() streamsView {
 	slices.SortFunc(out.Groups, func(a, b streamGroupView) int {
 		return cmp.Or(cmp.Compare(b.Totals.AppendBytes, a.Totals.AppendBytes), cmp.Compare(a.Group, b.Group))
 	})
-	// Busiest first: by write rate, then by bytes ever written.
+	// Busiest first: by the middle window's write rate, steadier than the
+	// newest, then by bytes ever written.
 	slices.SortFunc(all, func(a, b streamView) int {
-		return cmp.Or(cmp.Compare(b.Rate.AppendBytes, a.Rate.AppendBytes),
+		return cmp.Or(cmp.Compare(b.Rate.AppendBytes[1], a.Rate.AppendBytes[1]),
 			cmp.Compare(b.Totals.AppendBytes, a.Totals.AppendBytes), cmp.Compare(a.Name, b.Name))
 	})
 	out.Top = all[:min(len(all), streamsTop)]

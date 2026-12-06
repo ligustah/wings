@@ -386,7 +386,9 @@ function fmtBytes(b) {
   while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
   return (i ? b.toFixed(b >= 100 ? 0 : 1) : Math.round(b)) + " " + u[i];
 }
-function fmtRate(x, unit) { return x >= 0.05 ? num(x) + " " + unit : "—"; }
+// trendText renders a rate's 1m · 5m · 15m averages, each by f, or — while all are idle.
+function trendText(t, f, unit) { return t && t.some(x => x >= 0.05) ? t.map(f).join(" · ") + unit : "—"; }
+const plusTrend = (a, b) => a.map((x, i) => x + b[i]);
 
 async function refreshStreams() {
   const el = $("streams");
@@ -394,37 +396,38 @@ async function refreshStreams() {
   try { v = await getJSON("api/streams"); } catch (e) { el.innerHTML = `<p class="hint">Could not load stream metrics: ${esc(e.message)}</p>`; return; }
   if (!v.enabled) { el.innerHTML = `<p class="hint">Stream metrics are recorded by a live coordinator serving the UI.</p>`; return; }
   const sum = f => v.groups.reduce((a, g) => a + f(g), 0);
-  const rate = sum(g => g.rate.appendBytes), recs = sum(g => g.rate.appendRecords), reads = sum(g => g.rate.readRecords);
+  const sumTrend = f => v.groups.reduce((a, g) => plusTrend(a, f(g)), [0, 0, 0]);
+  const rate = sumTrend(g => g.rate.appendBytes), recs = sumTrend(g => g.rate.appendRecords), reads = sumTrend(g => g.rate.readRecords);
   const total = sum(g => g.totals.appendBytes), below = sum(g => g.totals.belowFloor || 0);
   const tiles = [
     tile("Streams held", v.count, "on the coordinator's engine"),
-    tile("Writing", fmtBytes(rate) + "/s", `${num(recs)} records/s · ${fmtBytes(total)} since start`),
-    tile("Reading", num(reads) + " rec/s", "records read off these streams"),
-    tile("Commits", num(v.txRate) + "/s", `${v.txCommit} committed · ${v.txAbort} aborted · mean ${num(v.txMeanMs)} ms open`,
+    tile("Writing", trendText(rate, fmtBytes, "/s"), `${trendText(recs, num, " records/s")} · ${fmtBytes(total)} since start`),
+    tile("Reading", trendText(reads, num, " rec/s"), "records read off these streams"),
+    tile("Commits", trendText(v.txRate, num, "/s"), `${v.txCommit} committed · ${v.txAbort} aborted · mean ${num(v.txMeanMs)} ms open`,
       v.txAbort > v.txCommit / 10 ? "warn" : ""),
     tile("Reads below floor", below, "reads that asked for reclaimed records and skipped them", below ? "bad" : ""),
   ].join("");
   const groups = v.groups.map(g => `<tr>
       <td class="mono">${esc(g.group)}</td><td class="num">${g.streams}</td>
-      <td class="num">${fmtBytes(g.totals.appendBytes)}</td><td class="num">${g.rate.appendBytes ? fmtBytes(g.rate.appendBytes) + "/s" : "—"}</td>
-      <td class="num">${fmtRate(g.rate.appendRecords, "/s")}</td><td class="num">${fmtRate(g.rate.readRecords, "/s")}</td>
+      <td class="num">${fmtBytes(g.totals.appendBytes)}</td><td class="num">${trendText(g.rate.appendBytes, fmtBytes, "/s")}</td>
+      <td class="num">${trendText(g.rate.appendRecords, num, "/s")}</td><td class="num">${trendText(g.rate.readRecords, num, "/s")}</td>
       <td class="num">${g.totals.openTx || ""}</td>
     </tr>`).join("") || `<tr><td class="empty" colspan="7">no streams</td></tr>`;
   const top = v.top.map(s => `<tr>
       <td class="mono" style="word-break:break-all">${esc(s.name)}</td>
-      <td class="num">${fmtBytes(s.totals.appendBytes)}</td><td class="num">${s.rate.appendBytes ? fmtBytes(s.rate.appendBytes) + "/s" : "—"}</td>
-      <td class="num">${s.totals.appendRecords}</td><td class="num">${fmtRate(s.rate.readRecords, "/s")}</td>
+      <td class="num">${fmtBytes(s.totals.appendBytes)}</td><td class="num">${trendText(s.rate.appendBytes, fmtBytes, "/s")}</td>
+      <td class="num">${s.totals.appendRecords}</td><td class="num">${trendText(s.rate.readRecords, num, "/s")}</td>
       <td class="num">${s.totals.hw}${s.totals.lso !== s.totals.hw ? ` <span class="hint">lso ${s.totals.lso}</span>` : ""}</td>
       <td class="num">${s.totals.openTx || ""}</td>
     </tr>`).join("");
   el.innerHTML = `<div class="tiles">${tiles}</div>
     <div class="ov-sec">By kind</div>
-    <table class="grid-t"><thead><tr><th>kind</th><th class="num">streams</th><th class="num">written</th><th class="num">write rate</th>
-      <th class="num">records/s</th><th class="num">reads/s</th><th class="num">open tx</th></tr></thead><tbody>${groups}</tbody></table>
+    <table class="grid-t"><thead><tr><th>kind</th><th class="num">streams</th><th class="num">written</th><th class="num">write rate<div class="slottxt">1m · 5m · 15m</div></th>
+      <th class="num">records/s<div class="slottxt">1m · 5m · 15m</div></th><th class="num">reads/s<div class="slottxt">1m · 5m · 15m</div></th><th class="num">open tx</th></tr></thead><tbody>${groups}</tbody></table>
     <div class="ov-sec">Busiest streams${v.count > v.top.length ? ` · top ${v.top.length} of ${v.count}` : ""}</div>
-    <table class="grid-t"><thead><tr><th>stream</th><th class="num">written</th><th class="num">write rate</th><th class="num">records</th>
-      <th class="num">reads/s</th><th class="num">high watermark</th><th class="num">open tx</th></tr></thead><tbody>${top}</tbody></table>
-    <p class="hint" style="margin-top:10px">Streams on the coordinator's own engine. Where workers keep their own data, their streams are not counted here.</p>`;
+    <table class="grid-t"><thead><tr><th>stream</th><th class="num">written</th><th class="num">write rate<div class="slottxt">1m · 5m · 15m</div></th><th class="num">records</th>
+      <th class="num">reads/s<div class="slottxt">1m · 5m · 15m</div></th><th class="num">high watermark</th><th class="num">open tx</th></tr></thead><tbody>${top}</tbody></table>
+    <p class="hint" style="margin-top:10px">Rates are averages over the last 1 · 5 · 15 minutes; the busiest streams are ranked by the 5-minute write rate. Streams on the coordinator's own engine. Where workers keep their own data, their streams are not counted here.</p>`;
 }
 
 function ago(t) { return t ? fmtOffset(Math.max(0, Date.now() - Date.parse(t))) : ""; }
@@ -717,20 +720,20 @@ function workerMetricsHTML(ws) {
   const sec = s => fmtDur(1000 * s);
   const warnIf = (c, s) => c ? `<span style="color:var(--warn)">${s}</span>` : s;
   const rows = ws.filter(w => w.metrics).map(w => {
-    const m = w.metrics;
+    const m = w.metrics, r = m.trends || {};
     return `<tr>
       <td class="mono">${esc(w.id)}</td>
       <td class="num">${warnIf(m.queued + m.ready > 0, `${m.queued} / ${m.ready}`)}${m.oldestWait ? `<div class="slottxt">oldest ${sec(m.oldestWait)}</div>` : ""}</td>
-      <td class="num">${waitCell(m.slotWait)}<div class="slottxt">${num(m.slotTakes)} takes/s</div></td>
+      <td class="num">${waitCell(m.slotWait)}<div class="slottxt">${trendText(r.slotTakes, num, " takes/s")}</div></td>
       <td class="num">${waitCell(m.resumeWait)}</td>
       <td class="num">${m.schedP99 ? warnIf(m.schedP99 > 0.01, upTo(m.schedP99)) : "—"}</td>
-      <td class="num">${warnIf(m.gcShare > 0.25, pct(m.gcShare))}<div class="slottxt">${fmtBytes(m.allocRate)}/s allocated</div></td>
-      <td class="num">${m.appendRate ? fmtBytes(m.appendRate) + "/s" : "—"}<div class="slottxt">${fmtRate(m.readRate, "reads/s")}</div></td>
-      <td class="num">${m.txRate ? `${num(m.txRate)}/s · p95 ≤${sec(m.txP95)}` : "—"}${m.txAbortRate ? ` · ${warnIf(true, num(m.txAbortRate) + "/s aborted")}` : ""}<div class="slottxt">${m.openTx} open</div></td>
+      <td class="num">${warnIf(m.gcShare > 0.25, pct(m.gcShare))}<div class="slottxt">${trendText(r.allocRate, fmtBytes, "/s allocated")}</div></td>
+      <td class="num">${trendText(r.appendRate, fmtBytes, "/s")}<div class="slottxt">${trendText(r.readRate, num, " reads/s")}</div></td>
+      <td class="num">${trendText(r.txRate, num, "/s")}${m.txRate ? ` · p95 ≤${sec(m.txP95)}` : ""}${r.txAbortRate && r.txAbortRate.some(x => x >= 0.05) ? ` · ${warnIf(true, trendText(r.txAbortRate, num, "/s aborted"))}` : ""}<div class="slottxt">${m.openTx} open</div></td>
     </tr>`;
   });
   if (!rows.length) return "";
-  return `<div class="ov-sec">Worker metrics · latest 5s</div>
+  return `<div class="ov-sec">Worker metrics · waits over the latest 5s, rates over 1 · 5 · 15 min</div>
     <table class="grid-t"><thead><tr><th>worker</th><th class="num">waiting for a slot<div class="slottxt">not started / woken</div></th>
       <th class="num">slot wait to start<div class="slottxt">p50 / p95</div></th><th class="num">slot wait to resume<div class="slottxt">p50 / p95</div></th><th class="num">CPU wait p99<div class="slottxt">Go scheduler</div></th><th class="num">GC CPU</th>
       <th class="num">stream writes</th><th class="num">transactions</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;

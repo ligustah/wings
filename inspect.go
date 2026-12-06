@@ -183,7 +183,7 @@ func (c *Cluster) handleWorkers(w http.ResponseWriter, _ *http.Request) {
 			a := *wk.advice
 			v.Advice = &a
 		}
-		v.Metrics = viewMetrics(wk.metrics, wk.prevMetrics)
+		v.Metrics = viewWorkerMetrics(wk)
 		if !wk.idleSince.IsZero() {
 			t := wk.idleSince
 			v.IdleSince = &t

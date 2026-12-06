@@ -74,6 +74,38 @@ type workerMetricsView struct {
 	ReadRate    float64 `json:"readRate"`
 	OpenTx      int     `json:"openTx"`
 	BelowFloor  int     `json:"belowFloor,omitempty"`
+	// Trends are the rates above over each of trendWindows.
+	Trends *workerTrends `json:"trends,omitempty"`
+}
+
+// workerTrends are a worker's rates as trends.
+type workerTrends struct {
+	SlotTakes   trend `json:"slotTakes"`
+	AllocRate   trend `json:"allocRate"`
+	TxRate      trend `json:"txRate"`
+	TxAbortRate trend `json:"txAbortRate"`
+	AppendRate  trend `json:"appendRate"`
+	ReadRate    trend `json:"readRate"`
+	seen        time.Duration
+}
+
+// add folds in the rates of a collection interval dt long.
+func (t *workerTrends) add(v *workerMetricsView, dt time.Duration) {
+	t.SlotTakes.add(v.SlotTakes, dt)
+	t.AllocRate.add(v.AllocRate, dt)
+	t.TxRate.add(v.TxRate, dt)
+	t.TxAbortRate.add(v.TxAbortRate, dt)
+	t.AppendRate.add(v.AppendRate, dt)
+	t.ReadRate.add(v.ReadRate, dt)
+	t.seen += dt
+}
+
+func (t workerTrends) over() workerTrends {
+	return workerTrends{
+		SlotTakes: t.SlotTakes.over(t.seen), AllocRate: t.AllocRate.over(t.seen),
+		TxRate: t.TxRate.over(t.seen), TxAbortRate: t.TxAbortRate.over(t.seen),
+		AppendRate: t.AppendRate.over(t.seen), ReadRate: t.ReadRate.over(t.seen), seen: t.seen,
+	}
 }
 
 func viewMetrics(cur, prev *metricsBatch) *workerMetricsView {
@@ -116,11 +148,27 @@ func viewMetrics(cur, prev *metricsBatch) *workerMetricsView {
 }
 
 // onWorkerMetrics keeps a worker's latest collection, and the one before it to
-// take rates against.
+// take rates against, and folds those rates into its trends.
 func (c *Cluster) onWorkerMetrics(w *workerConn, b *metricsBatch) {
 	c.mu.Lock()
+	if prev := w.metrics; prev != nil {
+		if dt := b.At.Sub(prev.At); dt > 0 {
+			w.trends.add(viewMetrics(b, prev), dt)
+		}
+	}
 	w.prevMetrics, w.metrics = w.metrics, b
 	c.mu.Unlock()
+}
+
+// viewWorkerMetrics is viewMetrics of w's latest collections with its trends.
+// Call with Cluster.mu.
+func viewWorkerMetrics(w *workerConn) *workerMetricsView {
+	v := viewMetrics(w.metrics, w.prevMetrics)
+	if v != nil && w.trends.seen > 0 {
+		t := w.trends.over()
+		v.Trends = &t
+	}
+	return v
 }
 
 // handleMetrics answers a worker's latest collection of metrics as it sent it,
