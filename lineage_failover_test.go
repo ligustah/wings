@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,14 +128,14 @@ func TestAThreadOfRunCodeMovedToAnotherWorkerReplaysItsHistory(t *testing.T) {
 }
 
 var spawnsASlowChild = flow.Define(func(ctx flow.Context, takes time.Duration) (flow.None, error) {
-	var err error
-	rejoined, err = ctx.Spawn(func(ctx flow.Context) (string, error) { return slowChild(ctx, takes) }).Await(ctx)
+	got, err := ctx.Spawn(func(ctx flow.Context) (string, error) { return slowChild(ctx, takes) }).Await(ctx)
+	rejoined.Store(&got)
 	return flow.None{}, err
 }, flow.WithName("test.spawnsASlowChild"))
 
 var _ = flow.Main(spawnsASlowChild)
 
-var rejoined string
+var rejoined atomic.Pointer[string]
 
 // THE POINT: a coordinator that dies while a thread of run code is on a
 // worker, and starts again over the same Dir, rejoins that thread — still
@@ -156,7 +157,7 @@ func TestARestartedCoordinatorRejoinsAThreadOfRunCode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cloud := newFakeCloud(t)
 			dir := t.TempDir()
-			rejoined = ""
+			rejoined.Store(new(""))
 
 			first := startRemote(t, dir, cloud, 1)
 			firstCtx, stopFirst := context.WithCancel(t.Context())
@@ -181,8 +182,8 @@ func TestARestartedCoordinatorRejoinsAThreadOfRunCode(t *testing.T) {
 			if err := second.RunWorkflow(t.Context(), spawnsASlowChild, tc.takes); err != nil {
 				t.Fatalf("RunWorkflow after the restart: %v", err)
 			}
-			if rejoined != "finished" {
-				t.Fatalf("got %q, want the thread's result", rejoined)
+			if *rejoined.Load() != "finished" {
+				t.Fatalf("got %q, want the thread's result", *rejoined.Load())
 			}
 			entries := awaitJournal(t, second, func(es []journalEntry) bool {
 				return countKind(es, journalCompleted) >= 1 && countKind(es, journalAttached) >= 1

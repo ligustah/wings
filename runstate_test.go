@@ -22,7 +22,7 @@ func TestARestartedCoordinatorResumesTheRunsLeftUnfinished(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			cfg := Config{Target: InProcess(), Workers: 1, Dir: dir}
-			rejoined = ""
+			rejoined.Store(new(""))
 
 			first, err := Start(t.Context(), cfg)
 			if err != nil {
@@ -58,8 +58,8 @@ func TestARestartedCoordinatorResumesTheRunsLeftUnfinished(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ResumeRuns: %v", err)
 			}
-			if resumed != 1 || rejoined != "finished" {
-				t.Fatalf("resumed %d runs, the thread gave %q; want the one run carried to its end", resumed, rejoined)
+			if resumed != 1 || *rejoined.Load() != "finished" {
+				t.Fatalf("resumed %d runs, the thread gave %q; want the one run carried to its end", resumed, *rejoined.Load())
 			}
 			second.openRuns.flush()
 			left, err := second.openRuns.latest(t.Context())
