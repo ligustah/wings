@@ -431,7 +431,11 @@ func (o *offer) Create(ctx context.Context, lease string, acc cloud.Access) (clo
 		vm.Properties.EvictionPolicy = to.Ptr(armcompute.VirtualMachineEvictionPolicyTypesDelete)
 		vm.Properties.BillingProfile = &armcompute.BillingProfile{MaxPrice: to.Ptr(-1.0)}
 	}
-	vmOp, err := a.vms.BeginCreateOrUpdate(ctx, rg, name, vm, nil)
+	// Not cancelled with ctx: a delete sent before Azure has taken the create
+	// finds nothing, and the VM then appears.
+	createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	vmOp, err := a.vms.BeginCreateOrUpdate(createCtx, rg, name, vm, nil)
 	if _, err := await(ctx, vmOp, err); err != nil {
 		return made, err
 	}
@@ -474,6 +478,11 @@ func (o *offer) Find(ctx context.Context, lease string, acc cloud.Access) (cloud
 		return nil, fmt.Errorf("push key with a run command: %w", err)
 	}
 	return found, nil
+}
+
+// Release implements [cloud.Offer].
+func (o *offer) Release(ctx context.Context, lease string) error {
+	return (&instance{name: o.vmName(lease), o: o}).Delete(ctx)
 }
 
 func (o *offer) tags(lease string) map[string]*string {

@@ -29,6 +29,17 @@ type Reattacher interface {
 	Reattach(ctx context.Context, leases []string) ([]Machine, error)
 }
 
+// Releaser is a [Provisioner] that can delete machines knowing only their
+// leases, so a machine wings asked for but lost hold of is deleted too. Optional
+// but worth implementing.
+type Releaser interface {
+	Provisioner
+
+	// Release deletes whatever exists for leases, running or not. A lease with
+	// nothing left is not an error; nil means nothing is left for any.
+	Release(ctx context.Context, leases []string) error
+}
+
 // Machine is one host a worker can be deployed onto.
 type Machine interface {
 	// ID returns the lease this machine was created for.

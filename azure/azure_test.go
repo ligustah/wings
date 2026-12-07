@@ -216,6 +216,12 @@ func TestAVMIsMadeAndDeletedWithWhatItUses(t *testing.T) {
 			t.Errorf("%s not deleted; deleted %v", k, f.gone)
 		}
 	}
+	if err := o.Release(t.Context(), "l2"); err != nil {
+		t.Fatal(err)
+	}
+	if !f.gone["virtualMachines/wings-l2"] {
+		t.Error("releasing l2 did not delete its VM")
+	}
 	if alive, err := made[0].Alive(t.Context()); err != nil || alive {
 		t.Errorf("after delete alive %v %v, want gone", alive, err)
 	}

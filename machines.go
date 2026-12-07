@@ -64,15 +64,17 @@ func (c *Cluster) openMachineLog(ctx context.Context) (*machineLog, error) {
 	return &machineLog{stream: stream}, nil
 }
 
-// write appends one record synchronously and returns its error: an intent that
-// was not recorded must not be acted on.
-func (l *machineLog) write(ctx context.Context, rec machineRecord) error {
-	if l == nil {
+// write appends recs synchronously and returns its error: an intent that was not
+// recorded must not be acted on.
+func (l *machineLog) write(ctx context.Context, recs ...machineRecord) error {
+	if l == nil || len(recs) == 0 {
 		return nil
 	}
-	rec.At = time.Now()
-	if _, err := patiently(ctx, turnedAway, func() ([]int64, error) { return l.stream.Append(ctx, []machineRecord{rec}) }); err != nil {
-		return fmt.Errorf("wings: record machine %s as %s: %w", rec.Lease, rec.Kind, err)
+	for i := range recs {
+		recs[i].At = time.Now()
+	}
+	if _, err := patiently(ctx, turnedAway, func() ([]int64, error) { return l.stream.Append(ctx, recs) }); err != nil {
+		return fmt.Errorf("wings: record machine %s as %s: %w", recs[0].Lease, recs[0].Kind, err)
 	}
 	return nil
 }

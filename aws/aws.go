@@ -378,7 +378,10 @@ func (o *offer) Create(ctx context.Context, lease string, acc cloud.Access) (clo
 		}
 	}
 
-	out, err := a.ec2.RunInstances(ctx, input)
+	// Not cancelled with ctx: cut short, it leaves an instance whose id is unknown.
+	runCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	out, err := a.ec2.RunInstances(runCtx, input)
 	if err != nil {
 		return made, err
 	}
@@ -397,37 +400,18 @@ func (o *offer) Find(ctx context.Context, lease string, acc cloud.Access) (cloud
 	if err != nil {
 		return nil, err
 	}
-	out, err := a.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
-		Filters: []ec2types.Filter{
-			{Name: awssdk.String("tag:" + leaseTag), Values: []string{lease}},
-			{Name: awssdk.String("instance-state-name"), Values: []string{"pending", "running", "stopping", "stopped"}},
-		},
-	})
+	found, state, err := o.lookup(ctx, lease)
 	if err != nil {
 		return nil, fmt.Errorf("not found: %w", err)
 	}
-	var inst *ec2types.Instance
-	for _, r := range out.Reservations {
-		if len(r.Instances) > 0 {
-			inst = &r.Instances[0]
-			break
-		}
-	}
-	if inst == nil {
+	if found == nil {
 		return nil, errors.New("no instance for this lease")
 	}
-	name := o.instanceName(lease)
-	found := &instance{name: name, o: o, id: awssdk.ToString(inst.InstanceId), ip: awssdk.ToString(inst.PublicIpAddress), typ: string(inst.InstanceType)}
-	for _, g := range inst.SecurityGroups {
-		if awssdk.ToString(g.GroupName) == name+"-ssh" {
-			found.ownedSG = awssdk.ToString(g.GroupId)
-		}
-	}
-	if inst.State == nil || inst.State.Name != ec2types.InstanceStateNameRunning {
+	if state != ec2types.InstanceStateNameRunning {
 		// Not serving and never resumed; terminate it so it stops billing.
-		o.cfg.Logger.Info("wings: terminating an instance that is not running", "instance", name)
+		o.cfg.Logger.Info("wings: terminating an instance that is not running", "instance", found.name)
 		if err := found.Delete(ctx); err != nil {
-			o.cfg.Logger.Warn("wings: could not terminate it", "instance", name, "err", err)
+			o.cfg.Logger.Warn("wings: could not terminate it", "instance", found.name, "err", err)
 		}
 		return nil, errors.New("instance is not running")
 	}
@@ -442,6 +426,54 @@ func (o *offer) Find(ctx context.Context, lease string, acc cloud.Access) (cloud
 		return nil, fmt.Errorf("push key with instance connect: %w", err)
 	}
 	return found, nil
+}
+
+// Release implements [cloud.Offer].
+func (o *offer) Release(ctx context.Context, lease string) error {
+	if _, err := o.api.clients(ctx); err != nil {
+		return err
+	}
+	found, _, err := o.lookup(ctx, lease)
+	if err != nil || found == nil {
+		return err
+	}
+	return found.Delete(ctx)
+}
+
+// lookup returns the instance tagged with lease and its state, or nil if every
+// one is terminated or terminating.
+func (o *offer) lookup(ctx context.Context, lease string) (*instance, ec2types.InstanceStateName, error) {
+	out, err := o.api.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
+		Filters: []ec2types.Filter{
+			{Name: awssdk.String("tag:" + leaseTag), Values: []string{lease}},
+			{Name: awssdk.String("instance-state-name"), Values: []string{"pending", "running", "stopping", "stopped"}},
+		},
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	var inst *ec2types.Instance
+	for _, r := range out.Reservations {
+		if len(r.Instances) > 0 {
+			inst = &r.Instances[0]
+			break
+		}
+	}
+	if inst == nil {
+		return nil, "", nil
+	}
+	name := o.instanceName(lease)
+	found := &instance{name: name, o: o, id: awssdk.ToString(inst.InstanceId), ip: awssdk.ToString(inst.PublicIpAddress), typ: string(inst.InstanceType)}
+	for _, g := range inst.SecurityGroups {
+		if awssdk.ToString(g.GroupName) == name+"-ssh" {
+			found.ownedSG = awssdk.ToString(g.GroupId)
+		}
+	}
+	var state ec2types.InstanceStateName
+	if inst.State != nil {
+		state = inst.State.Name
+	}
+	return found, state, nil
 }
 
 // awaitPublicIP polls until the instance is running and has a public IP.
@@ -572,6 +604,9 @@ func (i *instance) Delete(ctx context.Context) error {
 	var err error
 	if i.id != "" {
 		_, err = i.o.api.ec2.TerminateInstances(ctx, &ec2.TerminateInstancesInput{InstanceIds: []string{i.id}})
+		if isNotFound(err) {
+			err = nil
+		}
 	}
 	if i.ownedSG != "" {
 		i.deleteOwnedSG(ctx)

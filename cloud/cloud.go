@@ -34,6 +34,9 @@ type Offer interface {
 	// Find returns the running machine made for lease, having let a in. A lease
 	// without one is an error.
 	Find(ctx context.Context, lease string, a Access) (Instance, error)
+	// Release deletes whatever exists for lease, running or not. Nothing there
+	// is not an error.
+	Release(ctx context.Context, lease string) error
 
 	// Refusal is how long to stop asking after Create failed with err: zero
 	// when err says nothing about the offer, [Forever] when it will not change.

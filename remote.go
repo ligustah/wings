@@ -103,16 +103,25 @@ func (c *Cluster) launchRemote(ctx context.Context, n int, boot []*bootingMachin
 	if perr != nil {
 		perr = fmt.Errorf("wings: provision %d machines: %w", n, perr)
 		// The intents of those not supplied stay open as failed: a machine may
-		// exist despite the error, and the next start looks for it.
+		// exist despite the error.
 		got := map[string]bool{}
 		for _, m := range machines {
 			got[m.ID()] = true
 		}
+		var missing []string
 		for _, lease := range leases {
 			if !got[lease] {
+				missing = append(missing, lease)
 				_ = c.machines.write(context.WithoutCancel(ctx), machineRecord{
 					Kind: machineFailed, Lease: lease, Err: perr.Error(),
 				})
+			}
+		}
+		// Now rather than at Stop, or a cloud out of capacity for days would leave
+		// thousands to look up. Interrupted, they are Stop's.
+		if ctx.Err() == nil {
+			if err := c.releaseLeases(ctx, missing, true); err != nil {
+				c.log.Warn("wings: could not make sure machines not supplied are gone; looking again at shutdown", "err", err)
 			}
 		}
 	}
@@ -157,15 +166,59 @@ func (c *Cluster) deployAll(ctx context.Context, machines []Machine) ([]*workerC
 			up = append(up, conns[i])
 			continue
 		}
-		if conns[i] != nil {
-			_ = conns[i].close(release)
-		} else {
-			_ = m.Close(release)
-		}
-		c.spend.releasedLease(m.ID(), time.Now())
-		_ = c.machines.write(release, machineRecord{Kind: machineReleased, Lease: m.ID()})
+		wg.Go(func() {
+			if conns[i] != nil {
+				conns[i].machine = nil // discard's to close
+				_ = conns[i].close(release)
+			}
+			c.discard(release, m, errs[i])
+		})
 	}
+	wg.Wait()
 	return up, errors.Join(errs...)
+}
+
+// discard deletes a machine that cannot be used. Its lease stays open if that
+// fails, for Stop or the next Start to try again.
+func (c *Cluster) discard(ctx context.Context, m Machine, why error) {
+	err := m.Close(ctx)
+	c.spend.releasedLease(m.ID(), time.Now())
+	if err != nil {
+		c.log.Warn("wings: could not delete a machine; trying again at shutdown", "lease", m.ID(), "err", err)
+		return
+	}
+	_ = c.machines.write(ctx, machineRecord{Kind: machineReleased, Lease: m.ID(), Err: why.Error()})
+}
+
+// releaseTimeout bounds deleting machines by lease.
+const releaseTimeout = 10 * time.Minute
+
+// releaseLeases deletes whatever exists for leases and, with record, closes them
+// once nothing does. With a provider that is no [Releaser] they are left open.
+func (c *Cluster) releaseLeases(ctx context.Context, leases []string, record bool) error {
+	rel, ok := c.cfg.Target.prov.(Releaser)
+	if !ok || len(leases) == 0 {
+		return nil
+	}
+	relCtx, cancel := context.WithTimeout(ctx, releaseTimeout)
+	defer cancel()
+	if err := rel.Release(relCtx, leases); err != nil {
+		return fmt.Errorf("wings: machines may still be running and billing: %w", err)
+	}
+	recs := make([]machineRecord, len(leases))
+	for i, lease := range leases {
+		c.spend.releasedLease(lease, time.Now())
+		recs[i] = machineRecord{Kind: machineReleased, Lease: lease}
+	}
+	if !record {
+		return nil
+	}
+	writeCtx, stop := context.WithTimeout(ctx, teardownGrace)
+	defer stop()
+	if err := c.machines.write(writeCtx, recs...); err != nil {
+		c.log.Warn("wings: could not record machines as released", "err", err)
+	}
+	return nil
 }
 
 // reattach recovers the machines a previous coordinator left running: every
@@ -209,9 +262,19 @@ func (c *Cluster) reattach(ctx context.Context) ([]*workerConn, error) {
 		alive[m.ID()] = m
 		c.spend.acquired(m, time.Now())
 	}
-	// A lease nothing came back for is gone; close its record.
+	var missing []string
 	for _, lease := range leases {
 		if _, ok := alive[lease]; !ok {
+			missing = append(missing, lease)
+		}
+	}
+	// Missing can also mean unreachable, so only a Releaser can tell those are gone.
+	if _, ok := re.(Releaser); ok {
+		if err := c.releaseLeases(ctx, missing, true); err != nil {
+			c.log.Warn("wings: could not clean up after machines that did not come back; looking again at shutdown", "err", err)
+		}
+	} else {
+		for _, lease := range missing {
 			_ = c.machines.write(ctx, machineRecord{
 				Kind: machineReleased, Lease: lease, Err: "not found on reattach",
 			})
@@ -232,11 +295,7 @@ func (c *Cluster) reattach(ctx context.Context) ([]*workerConn, error) {
 			if err != nil {
 				c.log.Warn("wings: could not resume a recovered machine, destroying it",
 					"lease", m.ID(), "err", err)
-				_ = m.Close(release)
-				c.spend.releasedLease(m.ID(), time.Now())
-				_ = c.machines.write(release, machineRecord{
-					Kind: machineReleased, Lease: m.ID(), Err: err.Error(),
-				})
+				c.discard(release, m, err)
 				return
 			}
 			conns[i] = w
@@ -504,6 +563,9 @@ func dialUntilReady(ctx context.Context, addr, machineID string) (*dsremote.Clie
 
 		select {
 		case <-deadline.Done():
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("wings: gave up waiting for the worker on %s: %w", machineID, ctx.Err())
+			}
 			return nil, fmt.Errorf("wings: worker on %s never answered at %s within %s: %w",
 				machineID, addr, remoteDialTimeout, lastErr)
 		case <-time.After(2 * time.Second):

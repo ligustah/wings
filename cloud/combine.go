@@ -51,6 +51,7 @@ type picked struct {
 
 var (
 	_ wings.Reattacher = (*picked)(nil)
+	_ wings.Releaser   = (*picked)(nil)
 	_ wings.JobSized   = (*picked)(nil)
 	_ wings.Kinded     = (*picked)(nil)
 )
@@ -88,11 +89,20 @@ func (p *picked) Provision(ctx context.Context, leases []string) ([]wings.Machin
 
 // Reattach asks every fleet: a machine of the last run may be on any.
 func (p *picked) Reattach(ctx context.Context, leases []string) ([]wings.Machine, error) {
+	return p.all().(wings.Reattacher).Reattach(ctx, leases)
+}
+
+// Release asks every fleet, as Reattach does.
+func (p *picked) Release(ctx context.Context, leases []string) error {
+	return p.all().(wings.Releaser).Release(ctx, leases)
+}
+
+func (p *picked) all() wings.Provisioner {
 	specs := make([]wings.ProvisionerSpec, len(p.fleets))
 	for i, f := range p.fleets {
 		specs[i] = wings.ProvisionerSpec{Provisioner: f}
 	}
-	return wings.Provisioners(specs...).(wings.Reattacher).Reattach(ctx, leases)
+	return wings.Provisioners(specs...)
 }
 
 // rank orders the fleets by their cheapest offer per job, waiting up to

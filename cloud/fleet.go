@@ -30,8 +30,8 @@ func New(offers []Offer, opts Options) wings.Provisioner {
 	return f
 }
 
-// Fleet is the provisioner [New] returns. Besides [wings.Reattacher] it is
-// [wings.JobSized] and [wings.Kinded], with one kind per machine type.
+// Fleet is the provisioner [New] returns. Besides [wings.Reattacher] and
+// [wings.Releaser] it is [wings.JobSized] and [wings.Kinded], with one kind per machine type.
 type Fleet struct {
 	entries []*entry
 	s       *shared
@@ -39,6 +39,7 @@ type Fleet struct {
 
 var (
 	_ wings.Reattacher = (*Fleet)(nil)
+	_ wings.Releaser   = (*Fleet)(nil)
 	_ wings.JobSized   = (*Fleet)(nil)
 	_ wings.Kinded     = (*Fleet)(nil)
 )
@@ -130,14 +131,7 @@ func (f *Fleet) Provision(ctx context.Context, leases []string) ([]wings.Machine
 // its own type.
 func (f *Fleet) Reattach(ctx context.Context, leases []string) ([]wings.Machine, error) {
 	f.refreshPrices(ctx)
-	var askers []*entry
-	zones := map[string]bool{}
-	for _, e := range f.entries {
-		if !zones[e.o.Zone()] {
-			zones[e.o.Zone()] = true
-			askers = append(askers, e)
-		}
-	}
+	askers := f.onePerZone()
 	found := make([][]wings.Machine, len(askers))
 	errs := make([]error, len(askers))
 	var wg sync.WaitGroup
@@ -163,6 +157,45 @@ func (f *Fleet) Reattach(ctx context.Context, leases []string) ([]wings.Machine,
 		return nil, errors.Join(errs...)
 	}
 	return out, nil
+}
+
+func (f *Fleet) onePerZone() []*entry {
+	var out []*entry
+	zones := map[string]bool{}
+	for _, e := range f.entries {
+		if !zones[e.o.Zone()] {
+			zones[e.o.Zone()] = true
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// releasesAtOnce bounds the leases released in parallel, to stay within a
+// cloud's API rate limit.
+const releasesAtOnce = 64
+
+// Release implements [wings.Releaser], asking every zone offered, as Reattach
+// does. A lease's zones go one after another: a cloud that looks across zones
+// would otherwise be asked to delete the same machine several times at once.
+func (f *Fleet) Release(ctx context.Context, leases []string) error {
+	askers := f.onePerZone()
+	errs := make([]error, len(leases))
+	slots := make(chan struct{}, releasesAtOnce)
+	var wg sync.WaitGroup
+	for i, lease := range leases {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			for _, e := range askers {
+				if err := e.o.Release(ctx, lease); err != nil {
+					errs[i] = errors.Join(errs[i], fmt.Errorf("wings: release %s in %s: %w", lease, e.o.Zone(), err))
+				}
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // ownerOf is the offer a machine asker found belongs to: its zone's offer of the

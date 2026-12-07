@@ -226,10 +226,14 @@ func (o *offer) Create(ctx context.Context, lease string, a cloud.Access) (cloud
 	name := o.instanceName(lease)
 	inst := o.spec(name, a)
 
-	// Returned with every error from here on: a cancelled Insert can fail after
-	// GCP has accepted it, and the instance must still be deleted.
+	// Returned with every error from here on: a failed Insert may have been
+	// accepted, and the instance must still be deleted.
 	made := &instance{name: name, o: o, client: client}
-	op, err := client.Insert(ctx, &computepb.InsertInstanceRequest{
+	// Not cancelled with ctx: a delete sent before GCP has taken the insert finds
+	// nothing, and the instance then appears.
+	insertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	op, err := client.Insert(insertCtx, &computepb.InsertInstanceRequest{
 		Project: o.cfg.Project, Zone: o.cfg.Zone, InstanceResource: inst,
 	})
 	if err != nil {
@@ -342,6 +346,18 @@ func (o *offer) Find(ctx context.Context, lease string, a cloud.Access) (cloud.I
 	return found, nil
 }
 
+// Release implements [cloud.Offer].
+func (o *offer) Release(ctx context.Context, lease string) error {
+	if o.cfg.Project == "" || o.cfg.Zone == "" {
+		return errors.New("gcp: Config needs both Project and Zone")
+	}
+	client, err := o.instances(ctx)
+	if err != nil {
+		return err
+	}
+	return (&instance{name: o.instanceName(lease), o: o, client: client}).Delete(ctx)
+}
+
 func externalIP(inst *computepb.Instance) string {
 	for _, ni := range inst.GetNetworkInterfaces() {
 		for _, ac := range ni.GetAccessConfigs() {
@@ -384,10 +400,13 @@ func (i *instance) Alive(ctx context.Context) (bool, error) {
 
 func (i *instance) Delete(ctx context.Context) error {
 	op, err := i.client.Delete(ctx, &computepb.DeleteInstanceRequest{Project: i.o.cfg.Project, Zone: i.o.cfg.Zone, Instance: i.name})
-	if err != nil {
-		return err
+	if err == nil {
+		err = op.Wait(ctx)
 	}
-	return op.Wait(ctx)
+	if isNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // isNotFound reports whether the API said the instance does not exist.

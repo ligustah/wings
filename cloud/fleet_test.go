@@ -30,9 +30,11 @@ type fakeOffer struct {
 	world map[string]string
 	finds *atomic.Int32
 
-	creates atomic.Int32
-	mu      sync.Mutex
-	deleted []string
+	creates    atomic.Int32
+	mu         sync.Mutex
+	released   []string
+	releaseErr error
+	deleted    []string
 }
 
 func (o *fakeOffer) Type() string { return o.typ }
@@ -71,6 +73,13 @@ func (o *fakeOffer) Find(_ context.Context, lease string, _ Access) (Instance, e
 		return nil, errors.New("not found")
 	}
 	return &fakeInstance{name: "vm-" + lease, o: o, typ: typ}, nil
+}
+
+func (o *fakeOffer) Release(_ context.Context, lease string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.released = append(o.released, lease)
+	return o.releaseErr
 }
 
 func (o *fakeOffer) Refusal(error) time.Duration { return o.refusal }
@@ -559,5 +568,23 @@ func TestAMachineFoundAgainGoesToTheOfferOfItsType(t *testing.T) {
 	}
 	if n := finds.Load(); n != 4 {
 		t.Fatalf("%d lookups for 2 leases in 2 zones, want 4", n)
+	}
+}
+
+// THE POINT: releasing leases asks each zone once, and a zone that cannot answer
+// is an error, since the machine may be there.
+func TestReleaseAsksEveryZone(t *testing.T) {
+	small, big := &fakeOffer{typ: "small", zone: "z"}, &fakeOffer{typ: "big", zone: "z"}
+	elsewhere := &fakeOffer{typ: "small", zone: "y"}
+	f := fleet(t, quiet, small, big, elsewhere)
+	if err := f.Release(t.Context(), []string{"a", "b"}); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if len(small.released) != 2 || len(big.released) != 0 || len(elsewhere.released) != 2 {
+		t.Errorf("released %v, %v and %v; want both leases once per zone", small.released, big.released, elsewhere.released)
+	}
+	elsewhere.releaseErr = errors.New("no answer")
+	if err := f.Release(t.Context(), []string{"a"}); err == nil {
+		t.Error("a zone did not answer, yet the lease was called released")
 	}
 }

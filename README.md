@@ -447,7 +447,9 @@ type Machine interface {
 
 Leases are identities wings mints before it creates anything; your implementation
 makes each machine findable by its lease, and `ID()` returns it. Implement
-`Reattacher` too so a restarted coordinator can recover running machines.
+`Reattacher` too so a restarted coordinator can recover running machines, and
+`Releaser` so that shutting down deletes every machine wings ever asked for, even
+one it lost hold of.
 
 ### Several clouds in one run
 

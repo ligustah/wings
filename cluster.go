@@ -37,6 +37,12 @@ type Cluster struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	// policyCtx is what the autoscaler and the watchdog run under. Stop ends them
+	// first, so the fleet no longer changes while it is released.
+	policyCtx  context.Context
+	stopPolicy context.CancelFunc
+	policies   sync.WaitGroup
+
 	dir  string
 	kept *keptErrors
 
@@ -225,6 +231,8 @@ type workerConn struct {
 	proc    *os.Process // local-process only
 	dir     string      // local-process only: the child's broker directory
 	machine Machine     // remote only
+	// machineGone is whether close deleted machine.
+	machineGone bool
 
 	// lease is the machine's identity in the coordinator's own record. Empty
 	// for a worker that is not a machine.
@@ -463,12 +471,15 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	logBudgetBytes = cfg.logBytes()
 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	policyCtx, stopPolicy := context.WithCancel(runCtx)
 	c := &Cluster{
 		cfg:                cfg,
 		slotsPerWorkerVary: slotsPerWorkerVary,
 		log:                log,
 		ctx:                runCtx,
 		cancel:             cancel,
+		policyCtx:          policyCtx,
+		stopPolicy:         stopPolicy,
 		pending:            map[string]*pendingJob{},
 		byOrigin:           map[string]*pendingJob{},
 		hosted:             map[string]int{},
@@ -568,13 +579,17 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 
 	// fail undoes everything brought up so far — goroutines, workers (released so
 	// their leases close), then the record and engine — on one path.
+	looked := false
 	fail := func(err error, workers []*workerConn) (*Cluster, error) {
 		// Said now: releasing the machines can take minutes.
 		c.log.Error("wings: could not start; releasing what came up", "err", err)
 		cancel()
-		release := context.WithoutCancel(ctx)
-		for _, w := range workers {
-			_ = c.releaseWorker(release, w, true)
+		// Before reattach this start has made nothing, and what a previous one left
+		// is for the next to resume.
+		if looked {
+			if rerr := c.releaseFleet(context.WithoutCancel(ctx), workers, true); rerr != nil {
+				c.log.Error("wings: releasing what came up", "err", rerr)
+			}
 		}
 		c.wg.Wait()
 		c.journal.close()
@@ -612,6 +627,7 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	// Before provisioning: recover whatever a previous coordinator left running
 	// and still billing, so those machines count towards the number wanted and a
 	// restart does not double the cluster.
+	looked = true
 	workers, err := c.reattach(ctx)
 	if err != nil {
 		return fail(err, nil)
@@ -652,8 +668,13 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 		c.adopt(w)
 	}
 
-	c.wg.Go(c.watchdog)
-	c.wg.Go(c.autoscale)
+	for _, run := range []func(){c.watchdog, c.autoscale} {
+		c.policies.Add(1)
+		c.wg.Go(func() {
+			defer c.policies.Done()
+			run()
+		})
+	}
 	if cfg.Scaling.fixed() {
 		log.Info("wings: cluster ready", "workers", len(workers), "target", cfg.Target.kind)
 	} else {
@@ -664,16 +685,62 @@ func Start(ctx context.Context, cfg Config) (*Cluster, error) {
 	return c, nil
 }
 
+// releaseFleet releases workers, then deletes whatever else exists for a lease
+// still open in the machine log, whether or not this coordinator holds it. Call
+// it once nothing can launch another machine.
+func (c *Cluster) releaseFleet(ctx context.Context, workers []*workerConn, record bool) error {
+	var leases []string
+	if _, ok := c.cfg.Target.prov.(Releaser); ok {
+		// Read first: in p2p the workers hold the log's replicas.
+		readCtx, cancel := context.WithTimeout(ctx, teardownGrace)
+		open, err := c.machines.outstanding(readCtx)
+		cancel()
+		if err != nil {
+			c.log.Error("wings: could not read which machines were asked for; deleting only those in use", "err", err)
+			for _, w := range workers {
+				if w.lease != "" {
+					open = append(open, w.lease)
+				}
+			}
+		}
+		leases = open
+	}
+
+	// All at once: releasing a cloud machine can take most of a minute, and a
+	// whole fleet in sequence would be a long, still-billing wait.
+	errs := make([]error, len(workers))
+	var releases sync.WaitGroup
+	for i, w := range workers {
+		releases.Go(func() {
+			errs[i] = c.releaseWorker(ctx, w, record)
+		})
+	}
+	releases.Wait()
+
+	gone := map[string]bool{}
+	for _, w := range workers {
+		gone[w.lease] = w.machineGone
+	}
+	leases = slices.DeleteFunc(leases, func(l string) bool { return gone[l] })
+	if len(leases) > 0 {
+		c.log.Info("wings: deleting whatever is left of machines asked for but not in use", "leases", len(leases))
+	}
+	if err := c.releaseLeases(ctx, leases, record); err != nil {
+		errs = append(errs, fmt.Errorf("%w; the next start over this directory tries again", err))
+	}
+	return errors.Join(errs...)
+}
+
 // releaseWorker closes a worker and its machine's lease together — anything
 // taking a worker out of service goes through here. The lease closes only once
-// the machine is gone, so a crash between the two errs towards looking for a
+// the machine is gone, so a crash or a failed delete errs towards looking for a
 // machine that no longer exists rather than one that bills unwatched.
 func (c *Cluster) releaseWorker(ctx context.Context, w *workerConn, record bool) error {
 	c.workerStates.remove(w.id)
 	err := w.close(ctx)
 	c.spend.releasedLease(w.lease, time.Now())
 	c.dropWorkerStreams(ctx, w)
-	if w.lease == "" || !record {
+	if w.lease == "" || !record || !w.machineGone {
 		return err
 	}
 	// Bounded like the journal's final flush, and best effort: recording the release
@@ -1925,7 +1992,7 @@ func (c *Cluster) watchdog() {
 	var forgot time.Time
 	for {
 		select {
-		case <-c.ctx.Done():
+		case <-c.policyCtx.Done():
 			return
 		case now := <-t.C:
 			c.sweep(now)
@@ -2352,11 +2419,18 @@ func (c *Cluster) Stop(ctx context.Context) error {
 		return nil
 	}
 	c.closed = true
-	// A copy: a worker that dies from here on is deleted from c.workers in place.
-	workers := slices.Clone(c.workers)
 	c.mu.Unlock()
 
 	c.journal.record(journalEntry{Kind: journalClusterStop})
+
+	// Waits out a scale-up under way, so the workers it brought up are in
+	// c.workers below.
+	c.stopPolicy()
+	c.policies.Wait()
+
+	c.mu.Lock()
+	workers := slices.Clone(c.workers)
+	c.mu.Unlock()
 
 	// Drain each worker's outputs before the mirror is cancelled and its machine
 	// destroyed, or a persistent Dir would keep only the front of a file whose
@@ -2407,16 +2481,7 @@ func (c *Cluster) Stop(ctx context.Context) error {
 	c.tearingDown.Store(true)
 	record := c.cfg.P2P == nil
 
-	// All at once: releasing a cloud machine can take most of a minute, and a
-	// whole fleet in sequence would make Stop a long, still-billing wait.
-	errs := make([]error, len(workers))
-	var releases sync.WaitGroup
-	for i, w := range workers {
-		releases.Go(func() {
-			errs[i] = c.releaseWorker(ctx, w, record)
-		})
-	}
-	releases.Wait()
+	errs := []error{c.releaseFleet(ctx, workers, record)}
 	// After the workers that dialed it are gone, stop serving the engine, then
 	// release it last — the in-process workers read through it.
 	if c.engineSrv != nil {
@@ -2463,7 +2528,9 @@ func (w *workerConn) close(ctx context.Context) error {
 		}
 	}
 	if w.machine != nil {
-		errs = append(errs, w.machine.Close(ctx))
+		err := w.machine.Close(ctx)
+		w.machineGone = err == nil
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

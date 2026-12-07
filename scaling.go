@@ -155,7 +155,7 @@ func (c *Cluster) autoscale() {
 
 	for {
 		select {
-		case <-c.ctx.Done():
+		case <-c.policyCtx.Done():
 			return
 		case <-t.C:
 		}
@@ -355,13 +355,16 @@ func (c *Cluster) scaleUp(n, outstanding int) {
 	}
 	c.log.Info("wings: scaling up", "add", n, "outstanding", outstanding)
 
-	workers, err := c.launch(c.ctx, n)
+	workers, err := c.launch(c.policyCtx, n)
 	// What came up is used even when the rest did not.
 	for _, w := range workers {
 		c.adopt(w)
 	}
 	if err == nil {
 		c.scaleFails, c.scaleUpAt = 0, time.Time{}
+		return
+	}
+	if c.policyCtx.Err() != nil {
 		return
 	}
 	// Not fatal: tried again later, backing off so a cloud out of capacity is not
@@ -406,13 +409,17 @@ func (c *Cluster) scaleDown(n int, idle []*workerConn) {
 	// Still in c.workers, so their output is still being mirrored while they
 	// drain; marked draining, so nothing new is sent.
 	for _, w := range retire {
-		c.drainOutputs(context.WithoutCancel(c.ctx), w, "")
+		c.drainOutputs(c.policyCtx, w, "")
 	}
 
 	// In p2p a retiring worker is also a broker holding stream replicas; move them
-	// onto its peers while it still serves, before it is released below. Not past
-	// Stop: the controller that would move them stops with c.ctx.
-	c.retireP2PNodes(c.ctx, retire)
+	// onto its peers while it still serves, before it is released below.
+	c.retireP2PNodes(c.policyCtx, retire)
+
+	// Stop drains and releases whatever is in c.workers, these included.
+	if c.policyCtx.Err() != nil {
+		return
+	}
 
 	c.mu.Lock()
 	c.workers = slices.DeleteFunc(c.workers, func(w *workerConn) bool {

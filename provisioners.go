@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 )
 
 // ProvisionerSpec is one provisioner in a priority chain, optionally capped at
@@ -17,19 +18,30 @@ type ProvisionerSpec struct {
 // Provisioners chains provisioners in priority order: each takes up to its cap of
 // the leases, the next takes what remains, and a provisioner that fails or comes
 // up short spills its leases to the one after it. The result is itself a
-// [Reattacher], asking every chained provisioner to recover its own machines.
+// [Reattacher], asking every chained provisioner to recover its own machines, and
+// a [Releaser] if all of them are.
 //
 //	wings.Remote(wings.Provisioners(
 //		wings.ProvisionerSpec{Provisioner: gcp.New(cfg), Cap: 8},
 //		wings.ProvisionerSpec{Provisioner: aws.New(cfg)},
 //	))
 func Provisioners(specs ...ProvisionerSpec) Provisioner {
-	return &chain{specs: specs}
+	c := &chain{specs: specs}
+	for _, s := range specs {
+		if _, ok := s.Provisioner.(Releaser); !ok {
+			return c
+		}
+	}
+	return releasingChain{c}
 }
 
 type chain struct{ specs []ProvisionerSpec }
 
-var _ Reattacher = (*chain)(nil)
+var (
+	_ Reattacher = (*chain)(nil)
+	_ Reattacher = releasingChain{}
+	_ Releaser   = releasingChain{}
+)
 
 func (c *chain) Provision(ctx context.Context, leases []string) ([]Machine, error) {
 	remaining := leases
@@ -95,6 +107,20 @@ func (c *chain) Reattach(ctx context.Context, leases []string) ([]Machine, error
 		return nil, errors.Join(errs...)
 	}
 	return found, nil
+}
+
+// releasingChain is a chain of nothing but [Releaser]s.
+type releasingChain struct{ *chain }
+
+// Release implements [Releaser].
+func (c releasingChain) Release(ctx context.Context, leases []string) error {
+	errs := make([]error, len(c.specs))
+	var wg sync.WaitGroup
+	for i, spec := range c.specs {
+		wg.Go(func() { errs[i] = spec.Provisioner.(Releaser).Release(ctx, leases) })
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 func describe(p Provisioner) string {
