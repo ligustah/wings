@@ -220,6 +220,10 @@ func CoordinatorMain(opts CoordinatorOptions) {
 	// Teardown gets a fresh context so an interrupt still deletes machines.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	if !isWorkerProcess() {
+		unhook := context.AfterFunc(ctx, func() { log.Info("wings: interrupted; shutting down gracefully...") })
+		defer unhook()
+	}
 
 	if *bench != "" && !isWorkerProcess() {
 		if err := Bench(ctx, cfg, *bench, *benchTime); err != nil {
