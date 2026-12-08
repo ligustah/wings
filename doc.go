@@ -49,12 +49,14 @@
 // # Keeping state small
 //
 // A run's durable footprint is its threads' histories plus the data on its
-// channels, and it is reclaimed as the run goes, not only at the end. A call
-// that returns has its history and the channel values it received dropped at
-// once: the result is recorded in the caller and kept separately, and a replay
-// never re-enters a returned call, so nothing reads them again. So a long run
-// stays small when it is many short calls that return — each one's state is
-// reclaimed as it finishes — rather than one long-lived thread that accumulates.
+// channels. A call that ran on a worker has its history and the channels it
+// created dropped when it returns: only its recorded result is read again. So a
+// long run stays small when its work is many short calls on workers.
+//
+// A resume re-runs the run body and the calls that ran on the coordinator, so
+// the channels those create are kept until the run completes. Blobs are kept
+// until [Cluster.PruneBlobs], and a finished job's recordings until
+// [Recording.Discard].
 //
 // The run body is the one thread that lives for the whole run; keep its own
 // state small. Fan work out to calls and forked threads that return, gather
@@ -62,9 +64,9 @@
 //
 // Move bulk data over a [flow.Channel] rather than through results or the body's
 // memory. A shared channel keeps one copy of each value, on the coordinator's
-// canonical stream for that channel; it is dropped when the call that owns the
-// channel returns, or the run ends. A receiver records only which value it took,
-// not the bytes, and reads them back from that one copy on a replay.
+// stream for that channel, for as long as the channel is kept. A receiver
+// records only which value it took, not the bytes, and reads them back from that
+// one copy on a replay.
 //
 // [Config.RetainHistory] and [Config.RetainChannelData] turn the two reclaims
 // off, keeping a returned call's history or its channel data for inspection and
