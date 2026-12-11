@@ -262,11 +262,10 @@ physical cores instead of hardware threads, so a fleet mixing machines with SMT 
 threads a core, most x86) and without (Arm, t2d) gives a job the same share of each.
 `-mem-per-job` adds memory (GiB): a machine runs no more jobs than its scarcest
 resource holds, so 6 GiB a job runs two on a 16 GiB machine with CPUs to spare.
-`-fill-cpu` makes those a starting point: each worker then measures its load (work
-ready to run per CPU) and sizes itself to hold it at about 110%, so a CPU that frees
-up always has something to take, adding jobs only while some wait and shedding them
-as work gets heavier. It runs at most two jobs per CPU, leaves a tenth of memory free,
-and `-mem-per-job` still caps it.
+`-fill-cpu` makes those a starting point: while all its slots are in use, each worker
+adds one if its CPUs are not full, and tries one fewer if they are, taking it back if
+that leaves them short. It runs at most two jobs per CPU, leaves a tenth of memory
+free, and `-mem-per-job` still caps it.
 An activity can declare more than these defaults where it is defined; a call of
 it then takes as many of its worker's slots as it needs, so big and small jobs
 share a machine, and a machine too small for the biggest is never launched:

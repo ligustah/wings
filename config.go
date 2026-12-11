@@ -170,11 +170,10 @@ type Config struct {
 	// activity declaring more with [flow.WithResources] takes several slots.
 	MemoryPerJob float64
 	// FillCPU has each worker, when Concurrency is zero, keep changing how many
-	// jobs it runs so its CPUs never idle: starting from the per-job settings, it
-	// sizes itself to keep about 110% of its CPUs' worth of work ready to run,
-	// adding jobs only while some wait and shedding them as work gets heavier.
-	// MemoryPerJob still caps it. Workers in the coordinator's own process keep
-	// their size.
+	// jobs it runs to keep its CPUs full: starting from the per-job settings, it
+	// adds a job while all its slots are in use and the CPUs are not full, and
+	// drops one while they stay full without it. MemoryPerJob still caps it.
+	// Workers in the coordinator's own process keep their size.
 	FillCPU bool
 
 	// Prefer is which machine kind a [Kinded] provisioner launches first, given

@@ -3,137 +3,104 @@ package wings
 import (
 	"context"
 	"math"
-	"runtime"
-	"runtime/metrics"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/ligustah/wings/flow"
 )
 
-// fillFor gives f a sample every workerStatsInterval for d and returns the size it
-// settles on.
-func fillFor(f *cpuFiller, now *time.Time, d time.Duration, s fillSample) int {
-	slots := f.slots
+// fillFor gives f a sample every workerStatsInterval for d, every slot held and
+// the CPUs as busy as busy says for that many, and returns the sizes it took.
+func fillFor(f *cpuFiller, now *time.Time, d time.Duration, memCap int, busy func(slots int) float64) []int {
+	sizes := []int{f.slots}
 	for end := now.Add(d); now.Before(end); {
 		*now = now.Add(workerStatsInterval)
-		slots = f.next(*now, s)
-		if slots != s.held {
-			return slots
+		if got := f.next(*now, busy(f.slots), f.slots, memCap); got != sizes[len(sizes)-1] {
+			sizes = append(sizes, got)
 		}
 	}
-	return slots
+	return sizes
 }
 
-// THE POINT: a worker whose slots are all held, with threads waiting and its
-// CPUs part idle, grows by the CPU one job uses: two jobs keeping 56% of the
-// machine busy means four fill it.
-func TestFillerGrowsByTheCPUAJobUses(t *testing.T) {
+// THE POINT: with every slot held, a worker adds slots while its CPUs are not
+// full and stops where they are. The cores are what 1 to 8 jobs that fan out used
+// on 8-CPU machines.
+func TestFillerGrowsUntilTheCPUsAreFull(t *testing.T) {
+	cores := []float64{0, 2, 4, 4.9, 5.9, 6.7, 7.4, 7.6, 7.86}
 	now := time.Unix(0, 0)
-	f := newCPUFiller(2, 8, now)
-	if got := fillFor(f, &now, time.Minute, fillSample{load: 0.56, held: 2, waiting: 2, memCap: math.MaxInt}); got != 4 {
-		t.Fatalf("grew to %d, want 4", got)
+	f := newCPUFiller(4, 16, now)
+	got := fillFor(f, &now, 5*time.Minute, math.MaxInt, func(slots int) float64 { return cores[min(slots, 8)] / 8 })
+	if want := []int{4, 5, 6, 7, 8, 7, 8}; !slices.Equal(got, want) {
+		t.Fatalf("sizes %v, want %v", got, want)
 	}
 }
 
-func TestFillerDoesNotGrowWithoutWaitingThreads(t *testing.T) {
+// Jobs that got heavier leave slots to spare: the worker sheds them one by one
+// until the CPUs are no longer full, takes the last one back, and stays there for
+// fillHold.
+func TestFillerShedsWhatTheCPUsCanSpare(t *testing.T) {
 	now := time.Unix(0, 0)
-	f := newCPUFiller(2, 8, now)
-	if got := fillFor(f, &now, 5*time.Minute, fillSample{load: 0.5, held: 2, memCap: math.MaxInt}); got != 2 {
-		t.Fatalf("grew to %d with nothing waiting", got)
+	f := newCPUFiller(8, 16, now)
+	heavy := func(slots int) float64 { return min(1, float64(slots)/4) }
+	if got, want := fillFor(f, &now, fillHold, math.MaxInt, heavy), []int{8, 7, 6, 5, 4, 3, 4}; !slices.Equal(got, want) {
+		t.Fatalf("sizes %v, want %v", got, want)
+	}
+	if got, want := fillFor(f, &now, 3*time.Minute, math.MaxInt, heavy), []int{4, 3, 4}; !slices.Equal(got, want) {
+		t.Fatalf("after the hold: sizes %v, want %v", got, want)
 	}
 }
 
-// A resize counts only once it has taken effect: until the new slots are all
-// held the CPUs say nothing about the new size.
-func TestFillerWaitsForTheResizeToTakeEffect(t *testing.T) {
+func TestFillerKeepsOneSlot(t *testing.T) {
 	now := time.Unix(0, 0)
-	f := newCPUFiller(2, 8, now)
-	fillFor(f, &now, time.Minute, fillSample{load: 0.5, held: 2, waiting: 4, memCap: math.MaxInt})
-	if got := fillFor(f, &now, 5*time.Minute, fillSample{load: 0.5, held: 2, waiting: 4, memCap: math.MaxInt}); got != 4 {
-		t.Fatalf("resized to %d while the last resize had not taken effect", got)
+	f := newCPUFiller(1, 8, now)
+	if got := fillFor(f, &now, time.Minute, math.MaxInt, func(int) float64 { return 1 }); !slices.Equal(got, []int{1}) {
+		t.Fatalf("sizes %v, want 1 throughout", got)
+	}
+}
+
+// Free slots mean there is too little work to tell, or that the last resize has
+// not taken effect.
+func TestFillerWaitsForEverySlotToBeHeld(t *testing.T) {
+	now := time.Unix(0, 0)
+	f := newCPUFiller(4, 8, now)
+	for _, held := range []int{3, 5} {
+		for range 60 {
+			now = now.Add(workerStatsInterval)
+			if got := f.next(now, 0.5, held, math.MaxInt); got != 4 {
+				t.Fatalf("resized to %d with %d of 4 slots held", got, held)
+			}
+		}
 	}
 }
 
 func TestFillerGrowsWithinItsBounds(t *testing.T) {
+	idle := func(int) float64 { return 0.1 }
 	for _, tc := range []struct {
-		name        string
-		max, memCap int
-		load        float64
-		want        int
+		name              string
+		max, memCap, want int
 	}{
-		{"by CPU", 16, math.MaxInt, 0.1, 4},
-		{"max", 3, math.MaxInt, 0.1, 3},
-		{"memory", 16, 3, 0.1, 3},
-		{"memory full", 16, 1, 0.1, 2},
-		{"idle CPUs", 16, math.MaxInt, 0, 4},
+		{"max", 3, math.MaxInt, 3},
+		{"memory", 16, 4, 4},
+		{"memory full", 16, 1, 2},
 	} {
 		now := time.Unix(0, 0)
 		f := newCPUFiller(2, tc.max, now)
-		if got := fillFor(f, &now, time.Minute, fillSample{load: tc.load, held: 2, waiting: 9, memCap: tc.memCap}); got != tc.want {
-			t.Errorf("%s: grew to %d, want %d", tc.name, got, tc.want)
+		if fillFor(f, &now, 5*time.Minute, tc.memCap, idle); f.slots != tc.want {
+			t.Errorf("%s: grew to %d, want %d", tc.name, f.slots, tc.want)
 		}
 	}
 }
 
-// THE POINT: a worker holds its load at fillLoad: past it by more than a job's
-// worth it sheds the jobs it can do without, and near it it stays put.
-func TestFillerShedsWhatItsLoadCanSpare(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		slots int
-		load  float64
-		want  int
-	}{
-		{"a job over", 5, 1.41, 4},
-		{"jobs got heavier", 4, 2.2, 2},
-		{"on target", 4, 1.125, 4},
-		{"noise above", 4, 1.2, 4},
-		{"noise below", 4, 1.06, 4},
-		{"one big job", 1, 3, 1},
-	} {
-		now := time.Unix(0, 0)
-		f := newCPUFiller(tc.slots, 8, now)
-		if got := fillFor(f, &now, time.Minute, fillSample{load: tc.load, held: tc.slots, waiting: 1, memCap: math.MaxInt}); got != tc.want {
-			t.Errorf("%s: %d slots at load %v went to %d, want %d", tc.name, tc.slots, tc.load, got, tc.want)
-		}
-	}
-}
-
-// Sizing by the load one job adds settles: the size it grows to is one it keeps.
-func TestFillerSettles(t *testing.T) {
+// A slot shed by mistake comes back even where memory holds no more: otherwise
+// each try at one fewer would cost a slot for good.
+func TestFillerTakesAShedSlotBackWithMemoryFull(t *testing.T) {
 	now := time.Unix(0, 0)
-	f := newCPUFiller(2, 8, now)
-	perJob := 0.28
-	slots := 2
-	for range 10 {
-		slots = fillFor(f, &now, time.Minute, fillSample{load: perJob * float64(slots), held: slots, waiting: 3, memCap: math.MaxInt})
+	f := newCPUFiller(4, 8, now)
+	got := fillFor(f, &now, time.Minute, 1, func(slots int) float64 { return min(1, float64(slots)/4) })
+	if want := []int{4, 3, 4}; !slices.Equal(got, want) {
+		t.Fatalf("sizes %v, want %v", got, want)
 	}
-	if slots != 4 {
-		t.Fatalf("settled at %d, want 4: the fewest whose load reaches %v", slots, fillLoad)
-	}
-}
-
-func TestGoLoadCountsReadyGoroutines(t *testing.T) {
-	s := make([]metrics.Sample, len(goLoadMetrics))
-	for i, name := range goLoadMetrics {
-		s[i].Name = name
-	}
-	stop := make(chan struct{})
-	defer close(stop)
-	procs := runtime.GOMAXPROCS(0)
-	for range 2 * procs {
-		go func() {
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-			}
-		}()
-	}
-	waitFor(t, "a load past full", func() bool { return goLoad(s) >= 1.5 })
 }
 
 func TestFillMemCapLeavesAReserve(t *testing.T) {
