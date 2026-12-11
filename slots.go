@@ -21,6 +21,7 @@ import (
 // thread resuming a wait, then to one not yet started.
 type slots struct {
 	mu     sync.Mutex
+	total  int
 	free   int
 	urgent []slotWaiter
 	normal []slotWaiter
@@ -50,7 +51,7 @@ type slotWaiter struct {
 
 func newSlots(n int) *slots {
 	wait, _ := noop.Meter{}.Float64Histogram("")
-	return &slots{free: n, wait: wait}
+	return &slots{total: n, free: n, wait: wait}
 }
 
 // contended reports whether a thread is waiting for a slot — the signal that a
@@ -103,24 +104,41 @@ func (s *slots) acquire(ctx context.Context, urgent bool, n int) error {
 	}
 }
 
-// slotUsage is a snapshot of a worker's slots: how many are held, how many
-// threads wait for one, split into those not yet started and those resuming a
-// wait, and how long the longest of them has waited.
+// slotUsage is a snapshot of a worker's slots: how many it has, how many are
+// held, how many threads wait for one, split into those not yet started and
+// those resuming a wait, and how long the longest of them has waited.
 type slotUsage struct {
-	held, queued, ready int
-	oldest              time.Duration
+	total, held, queued, ready int
+	oldest                     time.Duration
 }
 
-func (s *slots) usage(total int, now time.Time) slotUsage {
+func (s *slots) usage(now time.Time) slotUsage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	u := slotUsage{held: total - s.free, queued: len(s.normal), ready: len(s.urgent)}
+	u := slotUsage{total: s.total, held: s.total - s.free, queued: len(s.normal), ready: len(s.urgent)}
 	for _, q := range [][]slotWaiter{s.urgent, s.normal} {
 		if len(q) > 0 {
 			u.oldest = max(u.oldest, now.Sub(q[0].since))
 		}
 	}
 	return u
+}
+
+// size is how many slots the pool has.
+func (s *slots) size() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.total
+}
+
+// resize makes the pool n slots. Shrinking takes effect as held slots are
+// released: no running thread is stopped.
+func (s *slots) resize(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.free += n - s.total
+	s.total = n
+	s.handOut()
 }
 
 // release gives n slots up: to the waiters in turn, urgent ones first, for as

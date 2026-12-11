@@ -2,6 +2,7 @@ package wings
 
 import (
 	"cmp"
+	"math"
 	"net/http"
 	"slices"
 	"sync"
@@ -99,6 +100,9 @@ func (s *schedStats) resources(worker string, st workerStats) {
 // onWorkerStats takes a worker's report of its own resource use.
 func (c *Cluster) onWorkerStats(w *workerConn, st workerStats) {
 	c.mu.Lock()
+	if w.stats != nil && w.stats.Slots != st.Slots {
+		c.log.Info("wings: worker resized", "worker", w.id, "slots", st.Slots, "was", w.stats.Slots, "cpu", math.Round(st.CPU*100)/100)
+	}
 	w.stats = &st
 	c.keepReport(w, st)
 	c.mu.Unlock()

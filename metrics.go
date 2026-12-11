@@ -270,8 +270,8 @@ func (m *workerMetrics) attach(n *workerNode) error {
 		return err
 	}
 	if _, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
-		u := n.slots.usage(n.concurrency, time.Now())
-		o.ObserveInt64(slots, int64(n.concurrency))
+		u := n.slots.usage(time.Now())
+		o.ObserveInt64(slots, int64(u.total))
 		o.ObserveInt64(held, int64(u.held))
 		o.ObserveInt64(queued, int64(u.queued))
 		o.ObserveInt64(ready, int64(u.ready))

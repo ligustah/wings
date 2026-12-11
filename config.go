@@ -22,6 +22,7 @@ const (
 	envCPUsPerJob     = "WINGS_CPUS_PER_JOB"
 	envCoresPerJob    = "WINGS_CORES_PER_JOB"
 	envMemPerJob      = "WINGS_MEM_PER_JOB"
+	envFillCPU        = "WINGS_FILL_CPU"
 	envJobTimeout     = "WINGS_JOB_TIMEOUT"
 	envWorkerID       = "WINGS_WORKER_ID"
 	envCompression    = "WINGS_COMPRESSION"
@@ -146,7 +147,7 @@ type Config struct {
 	Concurrency int
 
 	// Inherit fills the settings left zero — the worker count and scaling,
-	// Concurrency, CPUsPerJob or CoresPerJob, the bounds and attempts, retention, Compression,
+	// Concurrency, CPUsPerJob or CoresPerJob, FillCPU, the bounds and attempts, retention, Compression,
 	// CommitInterval and PreemptAfter — from those the cluster in Dir last ran
 	// with. Whatever it starts with is recorded for the next coordinator.
 	Inherit bool
@@ -168,6 +169,12 @@ type Config struct {
 	// no more jobs than its memory holds. Zero leaves memory out. A call of an
 	// activity declaring more with [flow.WithResources] takes several slots.
 	MemoryPerJob float64
+	// FillCPU has each worker, when Concurrency is zero, keep changing how many
+	// jobs it runs so its machine's CPUs stay busy: it starts from the per-job
+	// settings, adds jobs while some wait and the CPUs have room, and while they
+	// are full tries one fewer every few minutes. MemoryPerJob still caps it.
+	// Workers in the coordinator's own process keep their size.
+	FillCPU bool
 
 	// Prefer is which machine kind a [Kinded] provisioner launches first, given
 	// the benchmarks -bench kept for this build: the best value (the default),
@@ -427,6 +434,9 @@ func (c Config) setSlotsEnv(env map[string]string) {
 	if c.Concurrency > 0 {
 		env[envConcurrency] = strconv.Itoa(c.Concurrency)
 		return
+	}
+	if c.FillCPU {
+		env[envFillCPU] = "1"
 	}
 	s := c.jobShape()
 	for k, v := range map[string]float64{envCPUsPerJob: s.cpus, envCoresPerJob: s.cores, envMemPerJob: s.memGB} {

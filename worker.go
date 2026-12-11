@@ -29,9 +29,8 @@ import (
 // *dsclient.Client and a name it declares and consumes its streams, so the same
 // type serves an in-process goroutine and a worker process with its own broker.
 type workerNode struct {
-	id          string
-	concurrency int
-	timeout     time.Duration
+	id      string
+	timeout time.Duration
 	// p2p is set when this worker runs its own node of the replicated cluster.
 	// A channel-blocked thread then stays loaded and is woken by the worker's own
 	// stream subscription, so it is not unloaded onto the coordinator (yield.go).
@@ -97,7 +96,6 @@ func newWorkerNode(ctx context.Context, client *dsclient.Client, id string, conc
 	}
 	n := &workerNode{
 		id:             id,
-		concurrency:    concurrency,
 		timeout:        timeout,
 		commitInterval: commitInterval,
 		txBudget:       sharedTxBudget,
@@ -499,7 +497,7 @@ type reloadPlan struct {
 }
 
 func (n *workerNode) runJob(ctx context.Context, job jobEnvelope) {
-	slot := &jobSlot{n: n, job: job, weight: jobWeight(job.Func, n.concurrency, thisMachine())}
+	slot := &jobSlot{n: n, job: job, weight: jobWeight(job.Func, n.slots.size(), thisMachine())}
 	defer n.reports.forget(job.ID, job.Attempt)
 	ctx, finish := n.startAttempt(ctx, job)
 	defer finish()
@@ -839,6 +837,17 @@ func slotsFromEnv() int {
 	return workerSlots(concurrency, s, thisMachine())
 }
 
+// fillMaxFromEnv is the most slots a worker filling its CPUs may grow to: one
+// per CPU, or what it was sized to if more, within what WINGS_MEM_PER_JOB allows.
+func fillMaxFromEnv(slots int) int {
+	m := thisMachine()
+	n := max(slots, m.CPUs)
+	if memGB, _ := strconv.ParseFloat(os.Getenv(envMemPerJob), 64); memGB > 0 {
+		n = min(n, workerSlots(0, jobShape{memGB: memGB}, m))
+	}
+	return n
+}
+
 // runWorkerProcess is what a worker binary does instead of returning from
 // [Start]: it serves until the process is killed.
 func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
@@ -917,6 +926,9 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 	// Only a worker process reports: an in-process worker would report the
 	// coordinator's process as its own.
 	go n.reportStats(ctx)
+	if os.Getenv(envFillCPU) != "" {
+		go n.fillCPU(ctx, fillMaxFromEnv(concurrency))
+	}
 	if err := metrics.attach(n); err != nil {
 		n.log.Warn("wings: worker metrics are off", "err", err)
 	}
@@ -925,7 +937,7 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 	// stdout and flushed before anything blocks.
 	fmt.Fprintln(os.Stdout, readyPrefix+addr)
 
-	n.log.Info("wings: worker serving", "addr", addr, "concurrency", n.concurrency)
+	n.log.Info("wings: worker serving", "addr", addr, "concurrency", n.slots.size())
 	err = n.run(ctx)
 	if cause := context.Cause(ctx); errors.Is(cause, errOrphaned) {
 		return cause

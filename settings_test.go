@@ -12,20 +12,20 @@ import (
 func TestInheritingTakesOnlyTheSettingsLeftUnsaid(t *testing.T) {
 	recorded := settings{
 		Key: settingsKey, Workers: 0, Scaling: Scaling{Min: 1, Max: 6, IdleTimeout: time.Minute},
-		Concurrency: 4, MaxAttempts: 7, PreemptAfter: time.Second, RetainHistory: true,
+		Concurrency: 4, MaxAttempts: 7, PreemptAfter: time.Second, RetainHistory: true, FillCPU: true,
 	}
 
 	var all Config
 	all.inherit(recorded, nil)
 	if all.Scaling != recorded.Scaling || all.Concurrency != 4 || all.MaxAttempts != 7 ||
-		all.PreemptAfter != time.Second || !all.RetainHistory {
+		all.PreemptAfter != time.Second || !all.RetainHistory || !all.FillCPU {
 		t.Fatalf("nothing said, got %+v; want every recorded setting", settingsOf(all))
 	}
 
 	kept := Config{Concurrency: 2}
-	kept.inherit(recorded, map[string]bool{"preempt-after": true, "keep-history": true})
-	if kept.Concurrency != 2 || kept.PreemptAfter != 0 || kept.RetainHistory || kept.MaxAttempts != 7 {
-		t.Fatalf("got %+v; want concurrency 2 and preemption and history off as asked, attempts inherited", settingsOf(kept))
+	kept.inherit(recorded, map[string]bool{"preempt-after": true, "keep-history": true, "fill-cpu": true})
+	if kept.Concurrency != 2 || kept.PreemptAfter != 0 || kept.RetainHistory || kept.FillCPU || kept.MaxAttempts != 7 {
+		t.Fatalf("got %+v; want concurrency 2 and preemption, history and filling off as asked, attempts inherited", settingsOf(kept))
 	}
 
 	fixed := Config{Workers: 3}

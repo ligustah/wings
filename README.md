@@ -81,7 +81,7 @@ history — a coordinator restarted over the same `-dir` replays the recorded in
 A coordinator started over a `-dir` that already holds a cluster carries on every run
 left unfinished there, beside the one it was asked to run — with no workflow named, it
 resumes them alone. Each setting whose flag is not given (the fleet's size and scaling,
-`-concurrency`, `-cpus-per-job` or `-cores-per-job`, `-mem-per-job`, the bounds and attempts, retention, `-compression`,
+`-concurrency`, `-cpus-per-job` or `-cores-per-job`, `-mem-per-job`, `-fill-cpu`, the bounds and attempts, retention, `-compression`,
 `-commit-interval`, `-preempt-after`) is the one the cluster last ran with.
 
 ## Build
@@ -262,6 +262,11 @@ physical cores instead of hardware threads, so a fleet mixing machines with SMT 
 threads a core, most x86) and without (Arm, t2d) gives a job the same share of each.
 `-mem-per-job` adds memory (GiB): a machine runs no more jobs than its scarcest
 resource holds, so 6 GiB a job runs two on a 16 GiB machine with CPUs to spare.
+`-fill-cpu` makes those a starting point: each worker then watches its machine's CPUs
+and runs more jobs while some wait and the CPUs have room, and while they are full
+tries one fewer every few minutes, so it follows work that gets lighter or heavier.
+It runs at most one job per CPU, leaves a tenth of memory free, and `-mem-per-job`
+still caps it.
 An activity can declare more than these defaults where it is defined; a call of
 it then takes as many of its worker's slots as it needs, so big and small jobs
 share a machine, and a machine too small for the biggest is never launched:
