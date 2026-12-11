@@ -128,7 +128,7 @@ func (n *workerNode) shed(count int, prefer []string) {
 // handBack ends an attempt, running or waiting, so the coordinator places it on
 // another worker, where it resumes from its last commit.
 func (n *workerNode) handBack(job string, attempt int) {
-	n.log.Info("wings: handing back a job so this worker can be emptied", "job", job, "attempt", attempt)
+	n.log.Info("wings: handing back a job for another worker to run", "job", job, "attempt", attempt)
 	n.cancelAttempt(job, attempt, &shedError{})
 }
 

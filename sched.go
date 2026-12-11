@@ -101,7 +101,7 @@ func (s *schedStats) resources(worker string, st workerStats) {
 func (c *Cluster) onWorkerStats(w *workerConn, st workerStats) {
 	c.mu.Lock()
 	if w.stats != nil && w.stats.Slots != st.Slots {
-		c.log.Info("wings: worker resized", "worker", w.id, "slots", st.Slots, "was", w.stats.Slots, "cpu", math.Round(st.CPU*100)/100)
+		c.log.Info("wings: worker resized", "worker", w.id, "slots", st.Slots, "was", w.stats.Slots, "cpu", math.Round(st.CPU*100)/100, "load", st.Load)
 	}
 	w.stats = &st
 	c.keepReport(w, st)

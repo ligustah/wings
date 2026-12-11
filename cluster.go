@@ -1998,6 +1998,7 @@ func (c *Cluster) watchdog() {
 			c.sweep(now)
 			c.rebalance(now)
 			c.shedOverfull(now)
+			c.moveFromOverloaded(now)
 			c.pack(now)
 			c.reapDead()
 			if now.Sub(forgot) >= forgetGoneEvery {

@@ -2,7 +2,6 @@ package wings
 
 import (
 	"context"
-	"runtime"
 	"runtime/metrics"
 	"time"
 )
@@ -19,10 +18,14 @@ type workerStats struct {
 	Slots   int `json:"slots"`
 	Held    int `json:"held"`
 	Waiting int `json:"waiting"`
-	// CPUs is what the process may use (GOMAXPROCS); CPU how many cores it kept
-	// busy, on average, since the last report.
+	// CPUs is what the process may use; CPU how many cores it kept busy, on
+	// average, since the last report.
 	CPUs int     `json:"cpus"`
 	CPU  float64 `json:"cpu"`
+	// Load is the machine's one-minute load average, zero where it has none.
+	// Spare is set while a worker sizing itself would stay full with a slot fewer.
+	Load  float64 `json:"load,omitempty"`
+	Spare bool    `json:"spare,omitempty"`
 	// Cores and MemoryGB are the machine's physical cores and GiB of memory.
 	Cores      int     `json:"cores,omitempty"`
 	MemoryGB   float64 `json:"memoryGB,omitempty"`
@@ -64,7 +67,9 @@ func (n *workerNode) reportStats(ctx context.Context) {
 		metrics.Read(samples)
 		st := workerStats{
 			At:         now,
-			CPUs:       runtime.GOMAXPROCS(0),
+			CPUs:       n.cpus,
+			Load:       loadAverage(),
+			Spare:      n.spare.Load(),
 			Cores:      physicalCores(),
 			MemoryGB:   machineMemoryGB(),
 			HeapMB:     float64(uint64Of(samples[0])) / (1 << 20),

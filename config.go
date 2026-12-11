@@ -171,9 +171,10 @@ type Config struct {
 	MemoryPerJob float64
 	// FillCPU has each worker, when Concurrency is zero, keep changing how many
 	// jobs it runs to keep its CPUs full: starting from the per-job settings, it
-	// adds a job while all its slots are in use and the CPUs are not full, and
-	// drops one while they stay full without it. MemoryPerJob still caps it.
-	// Workers in the coordinator's own process keep their size.
+	// adds a job while all its slots are in use and the CPUs are not full. On
+	// Linux, one whose load average is past 120% has a job moved to a worker with
+	// a slot free. MemoryPerJob still caps it. Workers in the coordinator's own
+	// process keep their size.
 	FillCPU bool
 
 	// Prefer is which machine kind a [Kinded] provisioner launches first, given

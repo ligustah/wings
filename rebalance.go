@@ -170,3 +170,95 @@ func (c *Cluster) askShed(w *workerConn, n int, prefer []string) {
 		c.log.Debug("wings: could not ask a worker to hand back jobs", "worker", w.id, "err", err)
 	}
 }
+
+// overloadMove is one running job to move off a worker with more work than its
+// CPUs can do.
+type overloadMove struct {
+	from *workerConn
+	job  string
+	// attempt is the one to hand back, slots how many it gives up with it.
+	attempt, slots int
+}
+
+// moveFromOverloaded moves a running job from each worker that says it would
+// stay busy without it, as long as another has slots free. The worker gives up
+// the job's slots, so nothing takes its place.
+func (c *Cluster) moveFromOverloaded(now time.Time) {
+	c.mu.Lock()
+	moves := c.overloadMovesLocked(now)
+	c.mu.Unlock()
+	c.handBackOverloaded(moves)
+}
+
+func (c *Cluster) handBackOverloaded(moves []overloadMove) {
+	for _, m := range moves {
+		c.log.Info("wings: moving a job off an overloaded worker", "worker", m.from.id, "job", m.job, "slots", m.slots)
+		if m.from.control == nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(m.from.ctx), 10*time.Second)
+		if _, err := m.from.control.Append(ctx, []controlEnvelope{{Job: m.job, Attempt: m.attempt, HandBack: true, GiveUp: m.slots}}); err != nil {
+			c.log.Debug("wings: could not ask a worker to hand back a job", "worker", m.from.id, "err", err)
+		}
+		cancel()
+	}
+}
+
+// overloadMovesLocked plans the moves moveFromOverloaded makes: of the jobs cheap
+// to move, the one with the least history. Call with mu held.
+func (c *Cluster) overloadMovesLocked(now time.Time) []overloadMove {
+	overloaded := func(w *workerConn) bool {
+		return w.available() && w.stats != nil && w.stats.Spare && w.load() <= c.slotsOf(w) && !now.Before(w.shedAt)
+	}
+	if !slices.ContainsFunc(c.workers, overloaded) {
+		return nil
+	}
+	room := 0
+	for _, w := range c.workers {
+		if w.available() && !w.vacating && (w.stats == nil || !w.stats.Spare) {
+			room += max(0, c.slotsOf(w)-w.load())
+		}
+	}
+	on := map[*workerConn][]*pendingJob{}
+	for _, p := range c.pending {
+		switch {
+		case p.worker != nil:
+			on[p.worker] = append(on[p.worker], p)
+		case p.wantsSlot():
+			room--
+		}
+	}
+	var moves []overloadMove
+	settle := c.packAfterLocked()
+	for _, w := range c.workers {
+		if !overloaded(w) {
+			continue
+		}
+		var best *pendingJob
+		for _, p := range on[w] {
+			if p.started.IsZero() || p.blocked || max(1, p.weight) > min(room, c.slotsOf(w)-1) {
+				continue
+			}
+			if bytes, ok := c.packCost(p, now, settle); !ok || bytes > packMaxBytes {
+				continue
+			}
+			if best == nil || p.stateBytes < best.stateBytes {
+				best = p
+			}
+		}
+		if best == nil {
+			continue
+		}
+		n := max(1, best.weight)
+		room -= n
+		w.shedAt = now.Add(shedCooldown)
+		// At once, so the job is not placed back here before the worker reports
+		// its new size.
+		st := *w.stats
+		st.Slots -= n
+		st.Spare = false
+		w.stats = &st
+		moves = append(moves, overloadMove{from: w, job: best.job.ID, attempt: best.job.Attempt, slots: n})
+	}
+	return moves
+}

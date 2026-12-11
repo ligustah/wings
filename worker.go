@@ -79,6 +79,13 @@ type workerNode struct {
 	// Guarded by runMu.
 	slotWaiters map[*jobSlot]struct{}
 
+	// cpus is how many CPUs the process may use, whatever GOMAXPROCS is set to
+	// to fill them. spare says the worker would keep them full with a slot
+	// fewer, and giveUpSlots takes how many to give up (fill.go).
+	cpus        int
+	spare       atomic.Bool
+	giveUpSlots chan int
+
 	// open names streams already stood up for a job, so opening the same name
 	// twice is refused. Names carry the attempt, so a retry back on this worker
 	// does not collide with its predecessor.
@@ -96,6 +103,8 @@ func newWorkerNode(ctx context.Context, client *dsclient.Client, id string, conc
 	}
 	n := &workerNode{
 		id:             id,
+		cpus:           runtime.GOMAXPROCS(0),
+		giveUpSlots:    make(chan int, 1),
 		timeout:        timeout,
 		commitInterval: commitInterval,
 		txBudget:       sharedTxBudget,
@@ -278,6 +287,12 @@ func (n *workerNode) tailControl(ctx context.Context) {
 				continue
 			}
 			if r.Record.HandBack {
+				if r.Record.GiveUp > 0 {
+					select {
+					case n.giveUpSlots <- r.Record.GiveUp:
+					default:
+					}
+				}
 				n.handBack(r.Record.Job, r.Record.Attempt)
 				continue
 			}

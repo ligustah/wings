@@ -16,7 +16,8 @@ func fillFor(f *cpuFiller, now *time.Time, d time.Duration, memCap int, busy fun
 	sizes := []int{f.slots}
 	for end := now.Add(d); now.Before(end); {
 		*now = now.Add(workerStatsInterval)
-		if got := f.next(*now, busy(f.slots), f.slots, memCap); got != sizes[len(sizes)-1] {
+		b := busy(f.slots)
+		if got := f.next(*now, min(b, 1), b, f.slots, memCap); got != sizes[len(sizes)-1] {
 			sizes = append(sizes, got)
 		}
 	}
@@ -31,31 +32,63 @@ func TestFillerGrowsUntilTheCPUsAreFull(t *testing.T) {
 	now := time.Unix(0, 0)
 	f := newCPUFiller(4, 16, now)
 	got := fillFor(f, &now, 5*time.Minute, math.MaxInt, func(slots int) float64 { return cores[min(slots, 8)] / 8 })
-	if want := []int{4, 5, 6, 7, 8, 7, 8}; !slices.Equal(got, want) {
+	if want := []int{4, 5, 6, 7, 8}; !slices.Equal(got, want) {
 		t.Fatalf("sizes %v, want %v", got, want)
 	}
 }
 
-// Jobs that got heavier leave slots to spare: the worker sheds them one by one
-// until the CPUs are no longer full, takes the last one back, and stays there for
-// fillHold.
-func TestFillerShedsWhatTheCPUsCanSpare(t *testing.T) {
-	now := time.Unix(0, 0)
-	f := newCPUFiller(8, 16, now)
-	heavy := func(slots int) float64 { return min(1, float64(slots)/4) }
-	if got, want := fillFor(f, &now, fillHold, math.MaxInt, heavy), []int{8, 7, 6, 5, 4, 3, 4}; !slices.Equal(got, want) {
-		t.Fatalf("sizes %v, want %v", got, want)
-	}
-	if got, want := fillFor(f, &now, 3*time.Minute, math.MaxInt, heavy), []int{4, 3, 4}; !slices.Equal(got, want) {
-		t.Fatalf("after the hold: sizes %v, want %v", got, want)
+// THE POINT: a worker offers a slot up only when its load is past fillOver, the
+// rest would still fill its CPUs, and the load average has caught up with its
+// size. High load with idle CPUs is bursts, and calls for more jobs.
+func TestFillerOffersASlotItCanSpare(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		slots      int
+		busy, load float64
+		d          time.Duration
+		want       bool
+	}{
+		{"overloaded", 8, 1, 1.25, 2 * time.Minute, true},
+		{"load average behind", 8, 1, 1.25, 45 * time.Second, false},
+		{"in the band", 8, 1, 1.15, 2 * time.Minute, false},
+		{"one fewer leaves idle CPUs", 2, 1, 1.5, 2 * time.Minute, false},
+		{"one big job", 1, 1, 3, 2 * time.Minute, false},
+		{"load unknown", 8, 1, 0, 2 * time.Minute, false},
+		{"bursts over idle CPUs", 8, 0.9, 1.5, 2 * time.Minute, false},
+	} {
+		now := time.Unix(0, 0)
+		f := newCPUFiller(tc.slots, tc.slots, now)
+		for end := now.Add(tc.d); now.Before(end); {
+			now = now.Add(workerStatsInterval)
+			f.next(now, tc.busy, tc.load, tc.slots, math.MaxInt)
+		}
+		if f.spare != tc.want || f.slots != tc.slots {
+			t.Errorf("%s: spare %v at %d slots, want %v at %d", tc.name, f.spare, f.slots, tc.want, tc.slots)
+		}
 	}
 }
 
-func TestFillerKeepsOneSlot(t *testing.T) {
+// A slot given up that leaves the CPUs short comes back, even where memory holds
+// no more, and the worker offers none for fillHold.
+func TestFillerTakesBackASlotItNeeded(t *testing.T) {
 	now := time.Unix(0, 0)
-	f := newCPUFiller(1, 8, now)
-	if got := fillFor(f, &now, time.Minute, math.MaxInt, func(int) float64 { return 1 }); !slices.Equal(got, []int{1}) {
-		t.Fatalf("sizes %v, want 1 throughout", got)
+	f := newCPUFiller(8, 8, now)
+	load := func(slots int) float64 {
+		if slots < 8 {
+			return 0.9
+		}
+		return 1.25
+	}
+	fillFor(f, &now, 2*time.Minute, 1, load)
+	if !f.spare {
+		t.Fatal("offered no slot at load 1.25")
+	}
+	f.giveUp(now, 1)
+	if got, want := fillFor(f, &now, fillHold, 1, load), []int{7, 8}; !slices.Equal(got, want) || f.spare {
+		t.Fatalf("sizes %v, offering %v; want %v and no offer", got, f.spare, want)
+	}
+	if fillFor(f, &now, time.Minute, 1, load); !f.spare {
+		t.Fatalf("offered no slot after %v", fillHold)
 	}
 }
 
@@ -67,7 +100,7 @@ func TestFillerWaitsForEverySlotToBeHeld(t *testing.T) {
 	for _, held := range []int{3, 5} {
 		for range 60 {
 			now = now.Add(workerStatsInterval)
-			if got := f.next(now, 0.5, held, math.MaxInt); got != 4 {
+			if got := f.next(now, 0.5, 0.5, held, math.MaxInt); got != 4 {
 				t.Fatalf("resized to %d with %d of 4 slots held", got, held)
 			}
 		}
@@ -92,14 +125,54 @@ func TestFillerGrowsWithinItsBounds(t *testing.T) {
 	}
 }
 
-// A slot shed by mistake comes back even where memory holds no more: otherwise
-// each try at one fewer would cost a slot for good.
-func TestFillerTakesAShedSlotBackWithMemoryFull(t *testing.T) {
-	now := time.Unix(0, 0)
-	f := newCPUFiller(4, 8, now)
-	got := fillFor(f, &now, time.Minute, 1, func(slots int) float64 { return min(1, float64(slots)/4) })
-	if want := []int{4, 3, 4}; !slices.Equal(got, want) {
-		t.Fatalf("sizes %v, want %v", got, want)
+func TestParseLoadAverage(t *testing.T) {
+	for in, want := range map[string]float64{"15.43 4.88 1.87 26/846 29274\n": 15.43, "": 0, "x": 0} {
+		if got := parseLoadAverage(in); got != want {
+			t.Errorf("parseLoadAverage(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// THE POINT: an overloaded worker has a running job moved only while another has
+// a slot free, the one cheapest to move, and stops counting its slot at once so
+// the job does not come straight back.
+func TestAnOverloadedWorkerHandsAJobToOneWithRoom(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name     string
+		idle     int
+		unplaced bool
+		redo     time.Duration
+		want     string
+	}{
+		{"room", 1, false, time.Second, "small"},
+		{"no room", 0, false, time.Second, ""},
+		{"room spoken for", 1, true, time.Second, ""},
+		{"too much to redo", 1, false, time.Hour, ""},
+	} {
+		busy := &workerConn{id: "busy", inflight: 3, stats: &workerStats{Slots: 3, Spare: true}}
+		other := &workerConn{id: "other", inflight: 2 - tc.idle, stats: &workerStats{Slots: 2}}
+		c := &Cluster{workers: []*workerConn{busy, other}, pending: map[string]*pendingJob{}}
+		for id, bytes := range map[string]int64{"big": 1 << 20, "small": 1, "mid": 1 << 10} {
+			c.pending[id] = &pendingJob{job: jobEnvelope{ID: id}, worker: busy, weight: 1, stateBytes: bytes,
+				since: now.Add(-time.Hour), started: now.Add(-time.Hour), checkpointAt: now.Add(-tc.redo)}
+		}
+		if tc.unplaced {
+			c.pending["new"] = &pendingJob{job: jobEnvelope{ID: "new"}}
+		}
+		got := ""
+		for _, m := range c.overloadMovesLocked(now) {
+			got += m.job
+		}
+		if got != tc.want {
+			t.Errorf("%s: moved %q, want %q", tc.name, got, tc.want)
+		}
+		if want := 3 - len(got)/len("small"); busy.stats.Slots != want {
+			t.Errorf("%s: worker counted at %d slots, want %d", tc.name, busy.stats.Slots, want)
+		}
+		if again := c.overloadMovesLocked(now); len(again) > 0 && tc.want != "" {
+			t.Errorf("%s: moved another at once", tc.name)
+		}
 	}
 }
 
@@ -271,4 +344,72 @@ func TestAWorkerFillsItsCPUs(t *testing.T) {
 			t.Fatalf("the worker stayed at %d slots", slots())
 		}
 	}
+}
+
+var untilStopped = flow.Define(func(ctx flow.Context, d time.Duration) (int, error) {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+	}
+	return 1, nil
+}, flow.WithName("test.untilStopped"))
+
+// THE POINT: a running job moved off an overloaded worker runs on the one with a
+// slot free, and the worker it left runs with a slot fewer.
+func TestAJobMovesOffAnOverloadedWorker(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns child processes")
+	}
+	cpus := thisMachine().CPUs
+	if cpus < 4 {
+		t.Skip("too few CPUs for two slots a worker")
+	}
+	defer func(d time.Duration) { packAfter = d }(packAfter)
+	packAfter = 0
+	c := start(t, Config{Target: LocalProcess(), Workers: 2, CPUsPerJob: float64(cpus) / 2, FillCPU: true})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go c.Run(ctx, flow.NewName(), func(ctx flow.Context) error {
+		var jobs []*flow.Future[int]
+		for range 3 {
+			jobs = append(jobs, ctx.Go(untilStopped, time.Minute))
+		}
+		for _, j := range jobs {
+			if _, err := j.Await(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	var from *workerConn
+	var moves []overloadMove
+	waitFor(t, "a worker with both slots in use and one with a slot free", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.bootTime = 0
+		for _, w := range c.workers {
+			if w.stats != nil && w.stats.Slots == 2 && w.load() == 2 {
+				st := *w.stats
+				st.Spare = true
+				w.stats, from = &st, w
+				moves = c.overloadMovesLocked(time.Now())
+			}
+		}
+		return len(moves) > 0
+	})
+	c.handBackOverloaded(moves)
+	waitFor(t, "the job to start on the other worker", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		p := c.pending[moves[0].job]
+		return p != nil && p.worker != nil && p.worker != from && !p.started.IsZero()
+	})
+	waitFor(t, "the worker to report a slot fewer", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return from.stats.At.After(from.shedAt.Add(-shedCooldown)) && from.stats.Slots == 1
+	})
 }

@@ -3,8 +3,11 @@ package wings
 import (
 	"context"
 	"math"
+	"os"
 	"runtime"
 	"runtime/metrics"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -14,42 +17,52 @@ const (
 	fillWindow = 15 * time.Second
 	// fillFull is the busy share from which a machine's CPUs count as full.
 	fillFull = 0.97
-	// fillHold is how long a worker keeps its size after one slot fewer left its
-	// CPUs short of full.
+	// fillOver is the load average per CPU past which a worker has threads to
+	// spare for another.
+	fillOver = 1.2
+	// fillLoadLag is how long the load average takes to follow a resize.
+	fillLoadLag = time.Minute
+	// fillHold is how long a worker keeps its size after giving up a slot left
+	// its CPUs short of full.
 	fillHold = 10 * time.Minute
 	// fillReserve is the share of its machine's memory a worker leaves free when
 	// it adds jobs.
 	fillReserve = 0.1
 )
 
-// cpuFiller decides how many slots a worker runs to keep its CPUs full. With
-// every slot held it adds one while the CPUs are not full, and tries one fewer
-// while they are: a full CPU does not say how many jobs it could do without.
+// cpuFiller decides how many slots a worker runs to keep its CPUs full: with
+// every slot held it adds one while they are not. It gives none up by itself,
+// only says when it could: that helps only if another worker has room.
 type cpuFiller struct {
 	slots, max int
+	// spare is set while the worker would stay full with a slot fewer.
+	spare bool
 
 	since time.Time
 	busy  float64
 	n     int
 
-	shed bool
-	hold time.Time
+	resized time.Time
+	shed    bool
+	hold    time.Time
 }
 
 func newCPUFiller(slots, max int, now time.Time) *cpuFiller {
-	return &cpuFiller{slots: min(slots, max), max: max, since: now}
+	return &cpuFiller{slots: min(slots, max), max: max, since: now, resized: now}
 }
 
 func (f *cpuFiller) restart(now time.Time) {
 	f.since, f.busy, f.n = now, 0, 0
 }
 
-// next takes the share of CPU time busy since the last call, the slots held and
-// the most slots memory holds, and returns how many slots to run with. Only
-// samples with every slot held count: until then the last resize has not taken
-// effect, or there is too little work to tell.
-func (f *cpuFiller) next(now time.Time, busy float64, held, memCap int) int {
+// next takes the share of CPU time busy since the last call, the load average
+// per CPU (zero if unknown), the slots held and the most slots memory holds, and
+// returns how many slots to run with. Only samples with every slot held count:
+// until then the last resize has not taken effect, or there is too little work
+// to tell.
+func (f *cpuFiller) next(now time.Time, busy, load float64, held, memCap int) int {
 	if held != f.slots {
+		f.spare = false
 		f.restart(now)
 		return f.slots
 	}
@@ -59,19 +72,31 @@ func (f *cpuFiller) next(now time.Time, busy float64, held, memCap int) int {
 		return f.slots
 	}
 	full := f.busy/float64(f.n) >= fillFull
-	switch {
-	case !full && f.shed:
+	f.restart(now)
+	f.spare = full && f.slots > 1 && !now.Before(f.hold) && now.Sub(f.resized) >= fillLoadLag &&
+		load > fillOver && load*float64(f.slots-1)/float64(f.slots) >= 1
+	if full {
+		return f.slots
+	}
+	want := f.slots + 1
+	if f.shed {
 		// The memory cap does not apply: this many fit before, and a Go heap
 		// rarely hands a finished job's memory back.
-		f.slots++
 		f.shed = false
 		f.hold = now.Add(fillHold)
-	case !full:
-		f.slots = max(f.slots, min(f.slots+1, f.max, memCap))
-	case f.slots > 1 && !now.Before(f.hold):
-		f.slots--
-		f.shed = true
+	} else {
+		want = max(f.slots, min(want, f.max, memCap))
 	}
+	if want != f.slots {
+		f.slots, f.resized = want, now
+	}
+	return f.slots
+}
+
+// giveUp takes n slots away, for threads moved to another worker.
+func (f *cpuFiller) giveUp(now time.Time, n int) int {
+	f.slots = max(1, f.slots-n)
+	f.shed, f.spare, f.resized = true, false, now
 	f.restart(now)
 	return f.slots
 }
@@ -136,28 +161,62 @@ func fillMemCap(held int, processBytes uint64) int {
 // ctx ends.
 func (n *workerNode) fillCPU(ctx context.Context, max int) {
 	f := newCPUFiller(n.slots.size(), max, time.Now())
-	n.slots.resize(f.slots)
+	resize := func(slots int) {
+		n.slots.resize(slots)
+		if loadAverage() > 0 {
+			runtime.GOMAXPROCS(fillProcs(n.cpus, slots))
+		}
+	}
+	resize(f.slots)
 	meter := newCPUMeter()
 	mem := []metrics.Sample{{Name: "/memory/classes/total:bytes"}}
 	t := time.NewTicker(workerStatsInterval)
 	defer t.Stop()
 	for {
-		var now time.Time
+		was := f.slots
 		select {
 		case <-ctx.Done():
 			return
-		case now = <-t.C:
+		case k := <-n.giveUpSlots:
+			f.giveUp(time.Now(), k)
+		case now := <-t.C:
+			busy, ok := meter.read()
+			if !ok {
+				continue
+			}
+			metrics.Read(mem)
+			held := n.slots.usage(now).held
+			f.next(now, busy, loadAverage()/float64(runtime.NumCPU()), held, fillMemCap(held, uint64Of(mem[0])))
 		}
-		busy, ok := meter.read()
-		if !ok {
-			continue
-		}
-		metrics.Read(mem)
-		u := n.slots.usage(now)
-		want := f.next(now, busy, u.held, fillMemCap(u.held, uint64Of(mem[0])))
-		if want != u.total {
-			n.slots.resize(want)
-			n.log.Debug("wings: worker resized to fill its CPUs", "slots", want, "was", u.total, "busy", math.Round(busy*100)/100)
+		n.spare.Store(f.spare)
+		if f.slots != was {
+			resize(f.slots)
+			n.log.Debug("wings: worker resized to fill its CPUs", "slots", f.slots, "was", was)
 		}
 	}
+}
+
+// fillProcs is the GOMAXPROCS of a worker filling its CPUs. The load average
+// counts OS threads, and Go runs no more of them than GOMAXPROCS: at the number
+// of CPUs, work past what they can do would never show.
+func fillProcs(cpus, slots int) int { return max(cpus, slots) + 2 }
+
+// parseLoadAverage reads the one-minute load average from /proc/loadavg's text,
+// zero if it cannot.
+func parseLoadAverage(s string) float64 {
+	one, _, _ := strings.Cut(s, " ")
+	v, err := strconv.ParseFloat(one, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+// loadAverage is the machine's one-minute load average, zero where it has none.
+func loadAverage() float64 {
+	b, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return 0
+	}
+	return parseLoadAverage(string(b))
 }

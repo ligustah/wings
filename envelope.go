@@ -39,8 +39,11 @@ type controlEnvelope struct {
 	// first; any not named come after.
 	Prefer []string `json:"prefer,omitempty"`
 	// HandBack asks the worker to hand back the attempt Job and Attempt name,
-	// running or not, so the coordinator can empty the worker.
+	// running or not, so the coordinator can place it on another.
 	HandBack bool `json:"handBack,omitempty"`
+	// GiveUp asks a worker sizing itself to run with this many slots fewer once
+	// it has handed the attempt back.
+	GiveUp int `json:"giveUp,omitempty"`
 	// Report asks the worker to beat once for every attempt it holds that has
 	// started, with its checkpoint and what it waits on. Job is empty.
 	Report bool `json:"report,omitempty"`
