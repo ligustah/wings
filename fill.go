@@ -12,31 +12,31 @@ const (
 	// fillWindow is how long a worker filling its CPUs watches them at one size,
 	// all its slots held, before it resizes.
 	fillWindow = 30 * time.Second
-	// fillFull is the share of its CPUs busy at which a machine counts as full;
-	// below fillRoom it has room for another job.
-	fillFull = 0.95
-	fillRoom = 0.85
-	// fillProbe is how often a worker whose CPUs are full tries a job fewer, to
-	// find the fewest that keep them full as work gets heavier.
-	fillProbe = 5 * time.Minute
+	// fillLoad is the load a worker filling its CPUs aims for: runnable work per
+	// CPU, so above 1 a little is always ready to take a CPU that frees up.
+	fillLoad = 1.1
+	// fillSlack is how far the load may stray from fillLoad before a resize, so
+	// noise does not flip the size back and forth.
+	fillSlack = 0.05
 	// fillReserve is the share of its machine's memory a worker leaves free when
 	// it adds jobs.
 	fillReserve = 0.1
+	// fillTick is how often a worker filling its CPUs counts its runnable work.
+	fillTick = 250 * time.Millisecond
 )
 
-// fillSample is one look at a worker filling its CPUs: the share of the
-// machine's CPU time that was busy since the last, its slots held, the threads
-// waiting for one, and the most slots its memory holds.
+// fillSample is one look at a worker filling its CPUs: its load, how much
+// runnable work it had per CPU since the last look, its slots held, the
+// threads waiting for one, and the most slots its memory holds.
 type fillSample struct {
-	busy          float64
+	load          float64
 	held, waiting int
 	memCap        int
 }
 
-// cpuFiller decides how many slots a worker runs to keep its machine's CPUs
-// busy. It grows while threads wait and the CPUs have room, by the CPU one job
-// uses, and while they are full it tries a slot fewer every fillProbe, keeping
-// it if they stay full.
+// cpuFiller decides how many slots a worker runs to hold its load at fillLoad:
+// it takes the load one job adds as the window's load over its slots, and sizes
+// to the fewest that reach fillLoad. It grows only while threads wait.
 type cpuFiller struct {
 	slots, max int
 
@@ -44,14 +44,10 @@ type cpuFiller struct {
 	sum     float64
 	n       int
 	starved bool
-
-	// probeFrom is the size before a slot-fewer probe, zero when not probing.
-	probeFrom int
-	nextProbe time.Time
 }
 
 func newCPUFiller(slots, max int, now time.Time) *cpuFiller {
-	f := &cpuFiller{slots: min(slots, max), max: max, nextProbe: now.Add(fillProbe)}
+	f := &cpuFiller{slots: min(slots, max), max: max}
 	f.restart(now)
 	return f
 }
@@ -68,35 +64,37 @@ func (f *cpuFiller) next(now time.Time, s fillSample) int {
 		f.restart(now)
 		return f.slots
 	}
-	f.sum += s.busy
+	f.sum += s.load
 	f.n++
 	f.starved = f.starved && s.waiting > 0
 	if f.n < 3 || now.Sub(f.since) < fillWindow {
 		return f.slots
 	}
-	u := f.sum / float64(f.n)
+	load := f.sum / float64(f.n)
+	perJob := load / float64(f.slots)
 	switch {
-	case f.probeFrom > 0:
-		if u < fillFull {
-			f.slots = f.probeFrom
-		}
-		f.probeFrom = 0
-		f.nextProbe = now.Add(fillProbe)
-	case u >= fillFull:
-		if f.slots > 1 && !now.Before(f.nextProbe) {
-			f.probeFrom = f.slots
-			f.slots--
-		}
-	case u < fillRoom && f.starved:
+	case load < fillLoad-fillSlack && f.starved:
 		want := 2 * f.slots
-		if u > 0 {
-			want = min(want, int(math.Ceil(float64(f.slots)/u)))
+		if perJob > 0 {
+			want = min(want, int(math.Ceil(fillLoad/perJob-1e-9)))
 		}
 		f.slots = max(f.slots, min(want, f.max, s.memCap))
+	case load > fillLoad+fillSlack:
+		f.slots = max(1, min(f.slots, int(math.Ceil(fillLoad/perJob-1e-9))))
 	}
 	f.restart(now)
 	return f.slots
 }
+
+// goLoad is this process's goroutines running or ready to run per CPU it may
+// use, not counting the caller.
+func goLoad(s []metrics.Sample) float64 {
+	metrics.Read(s)
+	procs := max(1, uint64Of(s[2]))
+	return math.Max(0, float64(uint64Of(s[0])+uint64Of(s[1]))-1) / float64(procs)
+}
+
+var goLoadMetrics = []string{"/sched/goroutines/running:goroutines", "/sched/goroutines/runnable:goroutines", "/sched/gomaxprocs:threads"}
 
 // cpuMeter reads the share of this machine's CPU time that was busy since its
 // last reading, or of this process's where the machine's cannot be read.
@@ -154,15 +152,24 @@ func fillMemCap(held int, processBytes uint64) int {
 	return math.MaxInt
 }
 
-// fillCPU resizes the worker's slots every workerStatsInterval to keep its
-// machine's CPUs busy, at most max, until ctx ends.
+// fillCPU resizes the worker's slots to hold its load at fillLoad, at most
+// max, until ctx ends. The load is the larger of the process's runnable
+// goroutines per CPU and the machine's busy share, so work run outside Go is
+// seen too, though only up to full.
 func (n *workerNode) fillCPU(ctx context.Context, max int) {
 	f := newCPUFiller(n.slots.size(), max, time.Now())
 	n.slots.resize(f.slots)
 	meter := newCPUMeter()
 	mem := []metrics.Sample{{Name: "/memory/classes/total:bytes"}}
-	t := time.NewTicker(workerStatsInterval)
+	load := make([]metrics.Sample, len(goLoadMetrics))
+	for i, name := range goLoadMetrics {
+		load[i].Name = name
+	}
+	var sum float64
+	var counted int
+	t := time.NewTicker(fillTick)
 	defer t.Stop()
+	last := time.Now()
 	for {
 		var now time.Time
 		select {
@@ -170,16 +177,24 @@ func (n *workerNode) fillCPU(ctx context.Context, max int) {
 			return
 		case now = <-t.C:
 		}
-		busy, ok := meter.read()
-		if !ok {
+		sum += goLoad(load)
+		counted++
+		if now.Sub(last) < workerStatsInterval {
 			continue
 		}
+		last = now
+		busy, ok := meter.read()
+		if !ok {
+			busy = 0
+		}
+		l := math.Max(sum/float64(counted), busy)
+		sum, counted = 0, 0
 		metrics.Read(mem)
 		u := n.slots.usage(now)
-		want := f.next(now, fillSample{busy: busy, held: u.held, waiting: u.queued + u.ready, memCap: fillMemCap(u.held, uint64Of(mem[0]))})
+		want := f.next(now, fillSample{load: l, held: u.held, waiting: u.queued + u.ready, memCap: fillMemCap(u.held, uint64Of(mem[0]))})
 		if want != u.total {
 			n.slots.resize(want)
-			n.log.Debug("wings: worker resized to fill its CPUs", "slots", want, "was", u.total, "cpu", math.Round(busy*100)/100)
+			n.log.Debug("wings: worker resized to fill its CPUs", "slots", want, "was", u.total, "load", math.Round(l*100)/100)
 		}
 	}
 }

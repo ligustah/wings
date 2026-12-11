@@ -3,6 +3,8 @@ package wings
 import (
 	"context"
 	"math"
+	"runtime"
+	"runtime/metrics"
 	"testing"
 	"time"
 
@@ -29,7 +31,7 @@ func fillFor(f *cpuFiller, now *time.Time, d time.Duration, s fillSample) int {
 func TestFillerGrowsByTheCPUAJobUses(t *testing.T) {
 	now := time.Unix(0, 0)
 	f := newCPUFiller(2, 8, now)
-	if got := fillFor(f, &now, time.Minute, fillSample{busy: 0.56, held: 2, waiting: 2, memCap: math.MaxInt}); got != 4 {
+	if got := fillFor(f, &now, time.Minute, fillSample{load: 0.56, held: 2, waiting: 2, memCap: math.MaxInt}); got != 4 {
 		t.Fatalf("grew to %d, want 4", got)
 	}
 }
@@ -37,7 +39,7 @@ func TestFillerGrowsByTheCPUAJobUses(t *testing.T) {
 func TestFillerDoesNotGrowWithoutWaitingThreads(t *testing.T) {
 	now := time.Unix(0, 0)
 	f := newCPUFiller(2, 8, now)
-	if got := fillFor(f, &now, 5*time.Minute, fillSample{busy: 0.5, held: 2, memCap: math.MaxInt}); got != 2 {
+	if got := fillFor(f, &now, 5*time.Minute, fillSample{load: 0.5, held: 2, memCap: math.MaxInt}); got != 2 {
 		t.Fatalf("grew to %d with nothing waiting", got)
 	}
 }
@@ -47,8 +49,8 @@ func TestFillerDoesNotGrowWithoutWaitingThreads(t *testing.T) {
 func TestFillerWaitsForTheResizeToTakeEffect(t *testing.T) {
 	now := time.Unix(0, 0)
 	f := newCPUFiller(2, 8, now)
-	fillFor(f, &now, time.Minute, fillSample{busy: 0.5, held: 2, waiting: 4, memCap: math.MaxInt})
-	if got := fillFor(f, &now, 5*time.Minute, fillSample{busy: 0.5, held: 2, waiting: 4, memCap: math.MaxInt}); got != 4 {
+	fillFor(f, &now, time.Minute, fillSample{load: 0.5, held: 2, waiting: 4, memCap: math.MaxInt})
+	if got := fillFor(f, &now, 5*time.Minute, fillSample{load: 0.5, held: 2, waiting: 4, memCap: math.MaxInt}); got != 4 {
 		t.Fatalf("resized to %d while the last resize had not taken effect", got)
 	}
 }
@@ -57,7 +59,7 @@ func TestFillerGrowsWithinItsBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		max, memCap int
-		busy        float64
+		load        float64
 		want        int
 	}{
 		{"by CPU", 16, math.MaxInt, 0.1, 4},
@@ -68,43 +70,70 @@ func TestFillerGrowsWithinItsBounds(t *testing.T) {
 	} {
 		now := time.Unix(0, 0)
 		f := newCPUFiller(2, tc.max, now)
-		if got := fillFor(f, &now, time.Minute, fillSample{busy: tc.busy, held: 2, waiting: 9, memCap: tc.memCap}); got != tc.want {
+		if got := fillFor(f, &now, time.Minute, fillSample{load: tc.load, held: 2, waiting: 9, memCap: tc.memCap}); got != tc.want {
 			t.Errorf("%s: grew to %d, want %d", tc.name, got, tc.want)
 		}
 	}
 }
 
-// THE POINT: as work gets heavier the CPUs stay full with a job fewer, so a full
-// worker tries one fewer every fillProbe and keeps it while they stay full.
-func TestFillerShedsAJobTheCPUsStayFullWithout(t *testing.T) {
-	now := time.Unix(0, 0)
-	f := newCPUFiller(4, 8, now)
-	full := fillSample{busy: 0.99, held: 4, waiting: 1, memCap: math.MaxInt}
-	if got := fillFor(f, &now, fillProbe-time.Minute, full); got != 4 {
-		t.Fatalf("shed a job to %d before fillProbe", got)
-	}
-	if got := fillFor(f, &now, 2*time.Minute, full); got != 3 {
-		t.Fatalf("tried %d, want a job fewer", got)
-	}
-	full.held = 3
-	if got := fillFor(f, &now, time.Minute, full); got != 3 {
-		t.Fatalf("went to %d though the CPUs stayed full with 3", got)
-	}
-	if got := fillFor(f, &now, fillProbe+time.Minute, full); got != 2 {
-		t.Fatalf("went to %d, want the next probe to try 2", got)
+// THE POINT: a worker holds its load at fillLoad: past it by more than a job's
+// worth it sheds the jobs it can do without, and near it it stays put.
+func TestFillerShedsWhatItsLoadCanSpare(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		slots int
+		load  float64
+		want  int
+	}{
+		{"a job over", 5, 1.41, 4},
+		{"jobs got heavier", 4, 2.2, 2},
+		{"on target", 4, 1.125, 4},
+		{"noise above", 4, 1.2, 4},
+		{"noise below", 4, 1.06, 4},
+		{"one big job", 1, 3, 1},
+	} {
+		now := time.Unix(0, 0)
+		f := newCPUFiller(tc.slots, 8, now)
+		if got := fillFor(f, &now, time.Minute, fillSample{load: tc.load, held: tc.slots, waiting: 1, memCap: math.MaxInt}); got != tc.want {
+			t.Errorf("%s: %d slots at load %v went to %d, want %d", tc.name, tc.slots, tc.load, got, tc.want)
+		}
 	}
 }
 
-func TestFillerTakesBackAJobTheCPUsNeeded(t *testing.T) {
+// Sizing by the load one job adds settles: the size it grows to is one it keeps.
+func TestFillerSettles(t *testing.T) {
 	now := time.Unix(0, 0)
-	f := newCPUFiller(4, 8, now)
-	fillFor(f, &now, fillProbe+time.Minute, fillSample{busy: 0.99, held: 4, waiting: 1, memCap: math.MaxInt})
-	if got := fillFor(f, &now, time.Minute, fillSample{busy: 0.9, held: 3, waiting: 1, memCap: math.MaxInt}); got != 4 {
-		t.Fatalf("stayed at %d though a job fewer left the CPUs idle", got)
+	f := newCPUFiller(2, 8, now)
+	perJob := 0.28
+	slots := 2
+	for range 10 {
+		slots = fillFor(f, &now, time.Minute, fillSample{load: perJob * float64(slots), held: slots, waiting: 3, memCap: math.MaxInt})
 	}
-	if got := fillFor(f, &now, fillProbe-time.Minute, fillSample{busy: 0.99, held: 4, waiting: 1, memCap: math.MaxInt}); got != 4 {
-		t.Fatalf("probed again at once, to %d", got)
+	if slots != 4 {
+		t.Fatalf("settled at %d, want 4: the fewest whose load reaches %v", slots, fillLoad)
 	}
+}
+
+func TestGoLoadCountsReadyGoroutines(t *testing.T) {
+	s := make([]metrics.Sample, len(goLoadMetrics))
+	for i, name := range goLoadMetrics {
+		s[i].Name = name
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	procs := runtime.GOMAXPROCS(0)
+	for range 2 * procs {
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+			}
+		}()
+	}
+	waitFor(t, "a load past full", func() bool { return goLoad(s) >= 1.5 })
 }
 
 func TestFillMemCapLeavesAReserve(t *testing.T) {
@@ -202,11 +231,11 @@ func TestFillCPUReachesTheWorker(t *testing.T) {
 func TestFillMaxFromEnv(t *testing.T) {
 	cpus := thisMachine().CPUs
 	t.Setenv(envMemPerJob, "")
-	if got := fillMaxFromEnv(1); got != cpus {
-		t.Errorf("max %d, want one per CPU, %d", got, cpus)
+	if got := fillMaxFromEnv(1); got != 2*cpus {
+		t.Errorf("max %d, want two per CPU, %d", got, 2*cpus)
 	}
-	if got := fillMaxFromEnv(cpus + 3); got != cpus+3 {
-		t.Errorf("max %d, want the %d it was sized to", got, cpus+3)
+	if got := fillMaxFromEnv(2*cpus + 3); got != 2*cpus+3 {
+		t.Errorf("max %d, want the %d it was sized to", got, 2*cpus+3)
 	}
 	if machineMemoryGB() > 0 {
 		t.Setenv(envMemPerJob, "1e6")

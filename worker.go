@@ -837,11 +837,11 @@ func slotsFromEnv() int {
 	return workerSlots(concurrency, s, thisMachine())
 }
 
-// fillMaxFromEnv is the most slots a worker filling its CPUs may grow to: one
+// fillMaxFromEnv is the most slots a worker filling its CPUs may grow to: two
 // per CPU, or what it was sized to if more, within what WINGS_MEM_PER_JOB allows.
 func fillMaxFromEnv(slots int) int {
 	m := thisMachine()
-	n := max(slots, m.CPUs)
+	n := max(slots, 2*m.CPUs)
 	if memGB, _ := strconv.ParseFloat(os.Getenv(envMemPerJob), 64); memGB > 0 {
 		n = min(n, workerSlots(0, jobShape{memGB: memGB}, m))
 	}
