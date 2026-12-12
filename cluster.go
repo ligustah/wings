@@ -118,10 +118,6 @@ type Cluster struct {
 	// slotsPerWorkerVary says each worker sizes itself, so how much one carries
 	// is read off the live ones rather than configured.
 	slotsPerWorkerVary bool
-	// packCandidate is the worker pack would empty, emptiable since packSince.
-	// Guarded by mu.
-	packCandidate *workerConn
-	packSince     time.Time
 
 	// journal is the coordinator's own durable record, on that same instance.
 	// It is the one thing the coordinator keeps for itself rather than for a
@@ -288,6 +284,9 @@ type workerConn struct {
 	// is placed on it while another worker can take it (pack.go). Guarded by
 	// Cluster.mu.
 	vacating bool
+	// packSince is since when the other workers have had room for this one's
+	// threads, zero while they do not. Guarded by Cluster.mu.
+	packSince time.Time
 	// stats is the worker's latest report of its own resource use; nil until one.
 	stats *workerStats
 	// metrics is the worker's latest collection of metrics, prevMetrics the one
@@ -399,6 +398,8 @@ type pendingJob struct {
 	// weight is how many of its worker's slots the job was charged; see
 	// jobWeight.
 	weight int
+	// askedBack is when its worker was last asked to hand the job back (pack.go).
+	askedBack time.Time
 	// checkpoint is the last progress reported, handed to the next attempt, and
 	// checkpointAt when it came.
 	checkpoint   []byte

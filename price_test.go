@@ -53,8 +53,7 @@ func TestPackingEmptiesTheCostliestWorkerFirst(t *testing.T) {
 	c := &Cluster{cfg: Config{Scaling: Scaling{Min: 1, Max: 3}}, pending: map[string]*pendingJob{}, log: slog.New(slog.DiscardHandler)}
 	cheap := pricedWorker("cheap", 0.10, 4, 1)
 	pricey := pricedWorker("pricey", 0.90, 4, 1)
-	spare := pricedWorker("spare", 0.10, 4, 0)
-	c.workers = []*workerConn{cheap, pricey, spare}
+	c.workers = []*workerConn{cheap, pricey}
 	for i, w := range []*workerConn{cheap, pricey} {
 		id := string(rune('a' + i))
 		c.pending[id] = &pendingJob{job: jobEnvelope{ID: id}, worker: w, started: time.Now()}

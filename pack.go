@@ -10,21 +10,25 @@ import (
 	"github.com/ligustah/wings/flow"
 )
 
-// Packing empties a worker whose threads the others have room for, and the
-// autoscaler retires it at once: a node costs the same busy or idle, so fewer,
-// fuller nodes cost less. A worker is emptied only when moving everything on it
-// is cheap. One that went idle on its own is left to the idle timeout.
+// Packing empties the workers whose threads the others have room for, and the
+// autoscaler retires each once it is empty: a node costs the same busy or idle,
+// so fewer, fuller nodes cost less. Nothing more is placed on such a worker, and
+// its threads leave one by one, each when moving it is cheap. One that went idle
+// on its own is left to the idle timeout.
+
 // packAfter is how long a worker must have been emptiable before it is
 // emptied, so a dip in the load does not move threads back and forth. A
 // variable for tests.
 var packAfter = 30 * time.Second
 
 const (
-	// packMaxBytes bounds the history an emptying may have replayed in all.
+	// packMaxBytes bounds the history emptying one worker may have replayed.
 	packMaxBytes = 64 << 20
 	// packMaxRedo bounds the work a running thread may lose: the time since its
 	// history last grew or it last checkpointed, which a move has it do again.
 	packMaxRedo = 15 * time.Second
+	// packAskAgain is how long after asking for a thread back to ask again.
+	packAskAgain = 10 * time.Second
 )
 
 // packAfterLocked is packAfter, or a boot if that takes longer: a worker
@@ -43,10 +47,7 @@ func (c *Cluster) packCost(p *pendingJob, now time.Time, settle time.Duration) (
 	case p.started.IsZero():
 		return p.stateBytes, true
 	case p.blocked:
-		if c.p2p != nil && (p.wait == string(flow.WaitRecv) || p.wait == string(flow.WaitSend)) {
-			return 0, false
-		}
-		return p.stateBytes, true
+		return p.stateBytes, !c.pinned(p)
 	}
 	last := p.started
 	for _, t := range []time.Time{p.historyAt, p.checkpointAt} {
@@ -57,25 +58,78 @@ func (c *Cluster) packCost(p *pendingJob, now time.Time, settle time.Duration) (
 	return p.stateBytes, now.Sub(last) <= packMaxRedo
 }
 
-// pack empties the costliest worker the others can take every thread of (among
-// equals, the one with least to move) once it has been so for the settle time,
-// and asks again each settle time while it is not empty. It moves the worker's unstarted jobs itself and asks the worker to hand back
-// the rest; placement passes the worker by meanwhile. Only an autoscaled fleet
-// above its floor is packed: elsewhere an emptied worker is never retired.
+// pinned reports whether a job can wake only where it is: a thread parked on a
+// channel in p2p. Call with mu held.
+func (c *Cluster) pinned(p *pendingJob) bool {
+	return c.p2p != nil && p.blocked && (p.wait == string(flow.WaitRecv) || p.wait == string(flow.WaitSend))
+}
+
+// packableLocked picks the workers to empty: as many as leave the rest room for
+// all their threads, the costliest first, then those with the fewest. on is the
+// jobs each worker has and unplaced the jobs with none, which have first call on
+// the room. Call with mu held.
+func (c *Cluster) packableLocked(live []*workerConn, on map[*workerConn][]*pendingJob, unplaced int) []*workerConn {
+	type option struct {
+		w     *workerConn
+		bytes int64
+	}
+	var options []option
+	room := -unplaced
+	for _, w := range live {
+		room += max(0, c.slotsOf(w)-w.load())
+		if c.slotsOf(w) == 0 || len(on[w]) == 0 && !w.vacating || slices.ContainsFunc(on[w], c.pinned) {
+			continue
+		}
+		var bytes int64
+		for _, p := range on[w] {
+			bytes += p.stateBytes
+		}
+		if bytes <= packMaxBytes {
+			options = append(options, option{w, bytes})
+		}
+	}
+	first := func(b bool) int {
+		if b {
+			return 0
+		}
+		return 1
+	}
+	// One picked before stays ahead of its equals, so the choice settles.
+	slices.SortStableFunc(options, func(a, b option) int {
+		return cmp.Or(cmp.Compare(first(a.w.vacating), first(b.w.vacating)), cmp.Compare(b.w.price(), a.w.price()),
+			cmp.Compare(len(on[a.w]), len(on[b.w])),
+			cmp.Compare(first(!a.w.packSince.IsZero()), first(!b.w.packSince.IsZero())), cmp.Compare(a.bytes, b.bytes))
+	})
+	var picked []*workerConn
+	left := len(live) - max(1, c.cfg.Scaling.Min)
+	for _, o := range options {
+		if len(picked) == left {
+			break
+		}
+		after := room - max(0, c.slotsOf(o.w)-o.w.load()) - o.w.load()
+		if after < 0 {
+			continue
+		}
+		room = after
+		picked = append(picked, o.w)
+	}
+	return picked
+}
+
+// pack marks the workers packableLocked has picked for the settle time as being
+// emptied, moves their unstarted jobs and asks for the started ones back as each
+// becomes cheap to move. Only an autoscaled fleet above its floor is packed:
+// elsewhere an emptied worker is never retired.
 func (c *Cluster) pack(now time.Time) {
-	s := c.cfg.Scaling
-	if !s.enabled() {
+	if !c.cfg.Scaling.enabled() {
 		return
 	}
-	type handBack struct {
-		job     string
-		attempt int
-	}
-	var (
-		victim *workerConn
+	type emptying struct {
+		w      *workerConn
 		queued []*pendingJob
-		backs  []handBack
-	)
+		backs  []controlEnvelope
+	}
+	var work []emptying
 
 	c.mu.Lock()
 	var live []*workerConn
@@ -94,97 +148,59 @@ func (c *Cluster) pack(now time.Time) {
 			unplaced++
 		}
 	}
-
-	type option struct {
-		w     *workerConn
-		bytes int64
-	}
 	settle := c.packAfterLocked()
-	var best *option
+	picked := c.packableLocked(live, on, unplaced)
 	for _, w := range live {
-		if c.slotsOf(w) == 0 || len(live) <= max(1, s.Min) || len(on[w]) == 0 && !w.vacating {
-			continue
-		}
-		var bytes int64
-		movable := true
-		for _, p := range on[w] {
-			b, ok := c.packCost(p, now, settle)
-			if !ok {
-				movable = false
-				break
+		if !slices.Contains(picked, w) {
+			w.packSince = time.Time{}
+			if w.vacating {
+				w.vacating = false
+				c.noteWorkerLocked(w)
 			}
-			bytes += b
-		}
-		if !movable || bytes > packMaxBytes {
 			continue
 		}
-		room := -unplaced
-		for _, o := range live {
-			if o != w && !o.vacating {
-				room += max(0, c.slotsOf(o)-o.load())
+		if w.packSince.IsZero() {
+			w.packSince = now
+		}
+		if !w.vacating {
+			if now.Sub(w.packSince) < settle {
+				continue
 			}
-		}
-		if room < w.load() {
-			continue
-		}
-		if best == nil || cmp.Or(cmp.Compare(best.w.price(), w.price()),
-			cmp.Compare(len(on[w]), len(on[best.w])), cmp.Compare(bytes, best.bytes)) < 0 {
-			best = &option{w: w, bytes: bytes}
-		}
-	}
-
-	for _, w := range live {
-		if w.vacating && (best == nil || best.w != w) {
-			w.vacating = false
+			w.vacating = true
 			c.noteWorkerLocked(w)
+			c.log.Info("wings: emptying a worker the others have room for, so it can be retired",
+				"worker", w.id, "jobs", len(on[w]))
 		}
-	}
-	switch {
-	case best == nil:
-		c.packCandidate = nil
-	case best.w != c.packCandidate:
-		c.packCandidate, c.packSince = best.w, now
-	case now.Sub(c.packSince) >= settle:
-		c.packSince = now
-		if !best.w.vacating {
-			best.w.vacating = true
-			c.noteWorkerLocked(best.w)
-		}
-		if len(on[best.w]) == 0 {
-			break
-		}
-		victim = best.w
-		for _, p := range on[victim] {
-			if p.started.IsZero() {
-				queued = append(queued, p)
-			} else {
-				backs = append(backs, handBack{job: p.job.ID, attempt: p.job.Attempt})
+		e := emptying{w: w}
+		for _, p := range on[w] {
+			switch _, ok := c.packCost(p, now, settle); {
+			case !ok:
+			case p.started.IsZero():
+				e.queued = append(e.queued, p)
+			case now.Sub(p.askedBack) >= packAskAgain:
+				p.askedBack = now
+				e.backs = append(e.backs, controlEnvelope{Job: p.job.ID, Attempt: p.job.Attempt, HandBack: true})
 			}
+		}
+		if len(e.queued)+len(e.backs) > 0 {
+			work = append(work, e)
 		}
 	}
 	c.mu.Unlock()
 
-	if victim == nil {
-		return
-	}
-	c.log.Info("wings: emptying a worker the others have room for, so it can be retired",
-		"worker", victim.id, "queued", len(queued), "handed_back", len(backs))
-	slices.SortFunc(queued, cheaperToMove)
-	for _, p := range queued {
-		c.move(p, fmt.Sprintf("packed: %s is being emptied", victim.id), movePacked, false, false)
-	}
-	if victim.control == nil || victim.dead.Load() {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(victim.ctx), 10*time.Second)
-	defer cancel()
-	msgs := make([]controlEnvelope, len(backs))
-	for i, b := range backs {
-		msgs[i] = controlEnvelope{Job: b.job, Attempt: b.attempt, HandBack: true}
-	}
-	if len(msgs) > 0 {
-		if _, err := victim.control.Append(ctx, msgs); err != nil {
-			c.log.Debug("wings: could not ask a worker to hand back its jobs", "worker", victim.id, "err", err)
+	for _, e := range work {
+		c.log.Debug("wings: moving jobs off a worker being emptied", "worker", e.w.id, "queued", len(e.queued), "handed_back", len(e.backs))
+		slices.SortFunc(e.queued, cheaperToMove)
+		for _, p := range e.queued {
+			c.move(p, fmt.Sprintf("packed: %s is being emptied", e.w.id), movePacked, false, false)
 		}
+		if len(e.backs) == 0 || e.w.control == nil || e.w.dead.Load() {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(e.w.ctx), 10*time.Second)
+		if _, err := e.w.control.Append(ctx, e.backs); err != nil {
+			c.log.Debug("wings: could not ask a worker to hand back its jobs", "worker", e.w.id, "err", err)
+		}
+		cancel()
 	}
 }
