@@ -60,6 +60,14 @@ func TestTooHighAConcurrencyIsReported(t *testing.T) {
 	if !strings.Contains(logs.String(), "suggested=8") {
 		t.Fatalf("the warning does not say what to set:\n%s", logs.String())
 	}
+	filling := &Cluster{cfg: Config{FillCPU: true}, log: slog.New(slog.DiscardHandler)}
+	w2 := &workerConn{id: "w2"}
+	for _, r := range reports(40, 16, 8, 16, 7.9) {
+		filling.keepReport(w2, r)
+	}
+	if w2.advice != nil {
+		t.Errorf("advised %+v for a worker that sizes itself", w2.advice)
+	}
 	if len(w.reports) > int(adviceWindow/workerStatsInterval)+1 {
 		t.Fatalf("kept %d reports, more than the window holds", len(w.reports))
 	}

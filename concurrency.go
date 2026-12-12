@@ -87,6 +87,9 @@ func (c *Cluster) keepReport(w *workerConn, st workerStats) {
 	if i > 0 {
 		w.reports = slices.Clone(w.reports[i:])
 	}
+	if c.cfg.FillCPU && c.cfg.Concurrency == 0 {
+		return
+	}
 	w.advice = adviseConcurrency(w.reports)
 	if w.advice == nil || (!c.advisedAt.IsZero() && time.Since(c.advisedAt) < adviceEvery) {
 		return
