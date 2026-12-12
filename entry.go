@@ -102,7 +102,7 @@ func CoordinatorMain(opts CoordinatorOptions) {
 		// Autoscaling, off unless -max-workers is set.
 		maxWorkers    = flag.Int("max-workers", 0, "autoscale up to this many workers; 0 keeps the count fixed")
 		minWorkers    = flag.Int("min-workers", 0, "when autoscaling, never drop below this many workers")
-		jobsPerWorker = flag.Int("jobs-per-worker", 0, "when autoscaling, how much backlog one worker should carry; 0 means -concurrency, or if that is unset the most slots a live worker has")
+		jobsPerWorker = flag.Int("jobs-per-worker", 0, "when autoscaling, how many jobs one worker should carry; 0 means -concurrency, or if that is unset the slots the live workers have on average")
 		idleTimeout   = flag.Duration("idle-timeout", 0, "when autoscaling, how long a worker must be idle before it is retired; 0 means as long as the last worker took to boot")
 		scaleInterval = flag.Duration("scale-interval", 0, "when autoscaling, how often the policy is evaluated")
 		maxScaleStep  = flag.Int("max-scale-step", 0, "when autoscaling, the most workers one decision may add")

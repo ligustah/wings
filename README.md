@@ -242,15 +242,16 @@ target where each worker keeps its own data, `-inspect` that directory instead.
 ## Autoscaling
 
 Set `-max-workers` (or `Config.Scaling`) and wings sizes the fleet from the queue:
-workers wanted is outstanding jobs ÷ `-jobs-per-worker`, clamped to
-`[-min-workers, -max-workers]`. The policy names no provider, so the same numbers add
-goroutines, child processes, or VMs depending only on `-target`.
+once jobs have been queued for as long as a worker takes to boot, it adds their
+average number ÷ `-jobs-per-worker`, rounded, within `[-min-workers, -max-workers]`.
+The policy names no provider, so the same numbers add goroutines, child processes, or
+VMs depending only on `-target`.
 
 | flag | meaning |
 |---|---|
 | `-max-workers` | ceiling; setting it turns autoscaling on |
 | `-min-workers` | floor, held even with an empty queue (at least 1) |
-| `-jobs-per-worker` | backlog one worker should carry (default: `-concurrency`, else the most slots a live worker has) |
+| `-jobs-per-worker` | jobs one worker should carry (default: `-concurrency`, else the slots the live workers have on average) |
 | `-idle-timeout` | how long a worker must sit idle before retirement (default 60s) |
 | `-scale-interval` | how often the policy runs (default 2s) |
 | `-max-scale-step` | most workers one decision may add |

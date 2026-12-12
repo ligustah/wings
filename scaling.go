@@ -21,8 +21,10 @@ type Scaling struct {
 	// is a spend limit.
 	Max int
 
-	// JobsPerWorker is how much backlog one worker should carry: workers wanted
-	// is outstanding jobs divided by this. Defaults to [Config.Concurrency], else 1.
+	// JobsPerWorker is how many jobs one worker should carry. Once jobs have been
+	// queued for as long as a worker takes to boot, their average number divided by
+	// this, rounded, is how many workers are added. Defaults to
+	// [Config.Concurrency], else the slots the live workers have on average.
 	JobsPerWorker int
 
 	// IdleTimeout is how long a worker must be idle before it is retired.
@@ -203,7 +205,12 @@ func (c *Cluster) scaleOnce() {
 		}
 	}
 	outstanding := c.slotsTakenLocked(wanting)
-	unserved := c.unservedLocked(now)
+	sized, slots := c.slotsLocked()
+	perWorker := float64(s.JobsPerWorker)
+	if c.slotsPerWorkerVary && sized > 0 {
+		perWorker = float64(slots) / float64(sized)
+	}
+	boot := c.bootTime
 	idleAfter := c.idleTimeoutLocked()
 	want := s.want(outstanding)
 	if c.slotsPerWorkerVary {
@@ -238,9 +245,10 @@ func (c *Cluster) scaleOnce() {
 		live, releasing = live-n, releasing+n
 	}
 
-	// A new worker only gets what the live ones will not have started by the
-	// time it is up, so above the floor no more are added than that keeps busy.
-	fill := max((unserved+s.JobsPerWorker-1)/s.JobsPerWorker, s.Min-live)
+	// A queue gone before a new worker could be up is not worth one, nor is one
+	// that would leave it mostly idle.
+	queued := c.queued.next(now, outstanding-slots, boot)
+	fill := max(int(math.Round(queued/perWorker)), s.Min-live)
 	switch {
 	case want > live && fill > 0 && !now.Before(c.scaleUpAt):
 		c.scaleUp(min(want-live, fill, s.MaxStep, s.Max-live-releasing, max(unsized, s.Min-live)), outstanding)
@@ -268,80 +276,45 @@ func (c *Cluster) idleTimeoutLocked() time.Duration {
 	return defaultIdleTimeout
 }
 
-// unservedLocked is how many slots are taken by the queued jobs the live workers
-// will not have started by the time a worker launched now could be up, playing the slots
-// forward by each function's typical run time. A slot whose job has no known run
-// time is taken to stay busy. Until a launch has been timed, every queued job.
-// Call with mu held.
-func (c *Cluster) unservedLocked(now time.Time) int {
-	const never = time.Duration(math.MaxInt64)
-	boot := c.bootTime
+// queueDepth averages how many slots the queued jobs are short of, over the time
+// there has been a queue.
+type queueDepth struct {
+	since time.Time
+	sum   float64
+	n     int
+}
 
-	slots := 0
+// next takes the slots short now and returns their average once there has been a
+// queue for as long as over, then starts again; zero until then.
+func (q *queueDepth) next(now time.Time, short int, over time.Duration) float64 {
+	if short <= 0 {
+		*q = queueDepth{}
+		return 0
+	}
+	if q.n == 0 {
+		q.since = now
+	}
+	q.sum += float64(short)
+	q.n++
+	if now.Sub(q.since) < over {
+		return 0
+	}
+	avg := q.sum / float64(q.n)
+	*q = queueDepth{}
+	return avg
+}
+
+// slotsLocked is how many workers are live and how many slots they have between
+// them; one that has not said how many it has is taken to have one. Call with mu
+// held.
+func (c *Cluster) slotsLocked() (live, slots int) {
 	for _, w := range c.workers {
 		if w.available() {
+			live++
 			slots += max(1, c.slotsOf(w))
 		}
 	}
-	var queued []*pendingJob
-	onWorker := map[*workerConn][]*pendingJob{}
-	for _, p := range c.pending {
-		if !p.wantsSlot() {
-			continue
-		}
-		if p.worker == nil || !p.worker.available() || p.started.IsZero() {
-			queued = append(queued, p)
-			continue
-		}
-		onWorker[p.worker] = append(onWorker[p.worker], p)
-	}
-	// A started job's thread that waited and woke needs a slot again, so a
-	// worker's started jobs beyond its slots are waiting, not running.
-	var free []time.Duration
-	for w, ps := range onWorker {
-		if n := c.slotsOf(w); n > 0 && len(ps) > n {
-			slices.SortFunc(ps, func(a, b *pendingJob) int { return a.started.Compare(b.started) })
-			queued = append(queued, ps[n:]...)
-			ps = ps[:n]
-		}
-		for _, p := range ps {
-			left := never
-			if d, ok := c.runTime[p.job.Func]; ok {
-				left = max(d-now.Sub(p.started), 0)
-			}
-			free = append(free, left)
-		}
-	}
-	if boot <= 0 {
-		return c.slotsTakenLocked(queued)
-	}
-	for len(free) < slots {
-		free = append(free, 0)
-	}
-	if len(free) == 0 {
-		return c.slotsTakenLocked(queued)
-	}
-	slices.SortFunc(queued, func(a, b *pendingJob) int { return a.since.Compare(b.since) })
-
-	started := 0
-	for _, p := range queued {
-		i := 0
-		for j, t := range free {
-			if t < free[i] {
-				i = j
-			}
-		}
-		if free[i] >= boot {
-			break
-		}
-		started++
-		if d, ok := c.runTime[p.job.Func]; ok {
-			free[i] += d
-		} else {
-			free[i] = never
-		}
-	}
-	return c.slotsTakenLocked(queued[started:])
+	return live, slots
 }
 
 // slotsTakenLocked is how many slots ps take, each weighed as on the largest
@@ -361,18 +334,6 @@ func (c *Cluster) slotsTakenLocked(ps []*pendingJob) int {
 		n += jobWeight(p.job.Func, c.slotsOf(big), big.sizeOf())
 	}
 	return n
-}
-
-// noteRunTimeLocked folds one job's run time into its function's typical one.
-// Call with mu held.
-func (c *Cluster) noteRunTimeLocked(fn string, ran time.Duration) {
-	if c.runTime == nil {
-		c.runTime = map[string]time.Duration{}
-	}
-	if old, ok := c.runTime[fn]; ok {
-		ran = old + (ran-old)/4
-	}
-	c.runTime[fn] = ran
 }
 
 func (c *Cluster) scaleUp(n, outstanding int) {

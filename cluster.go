@@ -68,11 +68,11 @@ type Cluster struct {
 	// releasing is how many retired workers' machines are still being released:
 	// out of the fleet, but billing, so still counted against Scaling.Max. Under mu.
 	releasing int
-	// bootTime is how long the last launch took to bring a worker up, and
-	// runTime each function's typical run time; both feed the scaling policy.
-	// Under mu.
+	// queued is how long and how deep the queue has been. Only the autoscale
+	// goroutine uses it.
+	queued queueDepth
+	// bootTime is how long the last launch took to bring a worker up. Under mu.
 	bootTime time.Duration
-	runTime  map[string]time.Duration
 	// booting are the machines being brought up, for the UI. Under mu.
 	booting []*bootingMachine
 	// tearingDown is set once Stop starts taking the workers away; the
@@ -1535,7 +1535,6 @@ func (c *Cluster) forget(p *pendingJob) {
 	c.metrics.settled(p.moves)
 	if !p.started.IsZero() {
 		ran := time.Since(p.started)
-		c.noteRunTimeLocked(p.job.Func, ran)
 		if c.sched != nil {
 			c.sched.finished(p.job.Func, ran)
 		}

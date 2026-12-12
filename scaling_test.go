@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -656,55 +655,55 @@ func eventually(t *testing.T, limit time.Duration, cond func() bool) bool {
 	return cond()
 }
 
-// THE POINT: a new worker is only worth what the live slots will not have
-// started by the time it is up. Slots are played forward by each function's
-// run time; one whose job has no known run time stays busy.
-func TestUnservedIsWhatTheLiveSlotsLeaveForANewWorker(t *testing.T) {
-	now := time.Now()
-	w := &workerConn{id: "w"}
-	running := func(fn string, for_ time.Duration) *pendingJob {
-		return &pendingJob{job: jobEnvelope{Func: fn}, worker: w, started: now.Add(-for_), done: make(chan struct{})}
-	}
-	queued := func(fn string, n int) []*pendingJob {
-		var out []*pendingJob
-		for i := range n {
-			out = append(out, &pendingJob{job: jobEnvelope{Func: fn}, worker: w, since: now.Add(time.Duration(i)), done: make(chan struct{})})
-		}
-		return out
-	}
-	cases := []struct {
+// THE POINT: a queue counts by its average once it has lasted a boot, and not at
+// all if it empties before.
+func TestTheQueueIsAveragedOverABoot(t *testing.T) {
+	const boot = time.Minute
+	for _, tc := range []struct {
 		name string
-		boot time.Duration
-		jobs []*pendingJob
-		want int
+		// short is one reading every 30s.
+		short []int
+		want  []float64
 	}{
-		{"no boot timed yet", 0, append(queued("a", 3), running("a", 0)), 3},
-		{"slots free before the boot take one job each", 80 * time.Second,
-			append(queued("a", 4), running("a", 30*time.Second), running("a", 30*time.Second)), 2},
-		{"short jobs all start before the boot", 80 * time.Second, queued("b", 10), 0},
-		{"an unknown run time keeps its slot", 80 * time.Second,
-			append(queued("a", 4), running("x", 0), running("x", 0)), 4},
-		{"a free slot takes one job of unknown run time", 80 * time.Second,
-			append(queued("x", 3), running("a", 75*time.Second)), 1},
-		{"started jobs beyond the slots wait for one", 80 * time.Second,
-			[]*pendingJob{running("x", 3), running("x", 2), running("x", 1), running("x", 0)}, 2},
-		{"started jobs beyond the slots, no boot timed yet", 0,
-			[]*pendingJob{running("a", 3), running("a", 2), running("a", 1)}, 1},
+		{"steady", []int{15, 15, 15, 15, 15, 15}, []float64{0, 0, 15, 0, 0, 15}},
+		{"varying", []int{20, 10, 15}, []float64{0, 0, 15}},
+		{"gone in time", []int{40, 20, 0, 40, 20, 0}, []float64{0, 0, 0, 0, 0, 0}},
+		{"none", []int{0, -5, 0}, []float64{0, 0, 0}},
+	} {
+		var q queueDepth
+		now := time.Now()
+		for i, short := range tc.short {
+			if got := q.next(now, short, boot); got != tc.want[i] {
+				t.Errorf("%s: after %v, %v queued, want %v", tc.name, time.Duration(i)*30*time.Second, got, tc.want[i])
+			}
+			now = now.Add(30 * time.Second)
+		}
 	}
-	for _, tc := range cases {
-		c := &Cluster{
-			cfg:      Config{Concurrency: 2},
-			workers:  []*workerConn{w},
-			pending:  map[string]*pendingJob{},
-			bootTime: tc.boot,
-			runTime:  map[string]time.Duration{"a": 60 * time.Second, "b": 10 * time.Second},
+	var q queueDepth
+	if got := q.next(time.Now(), 3, 0); got != 3 {
+		t.Errorf("with no boot timed yet: %v queued, want 3", got)
+	}
+}
+
+// THE POINT: jobs of a function that is usually quick can run for long, and the
+// queue behind them still brings a worker up.
+func TestAQueueBehindUnusuallyLongJobsScalesUp(t *testing.T) {
+	c := start(t, Config{
+		Target:      InProcess(),
+		Concurrency: 1,
+		Scaling:     Scaling{Min: 1, Max: 3, Interval: 20 * time.Millisecond, IdleTimeout: time.Hour},
+	})
+	for range 3 {
+		if _, err := mapOn(t.Context(), c, slow, []time.Duration{20 * time.Millisecond}); err != nil {
+			t.Fatalf("Map: %v", err)
 		}
-		for i, p := range tc.jobs {
-			c.pending[strconv.Itoa(i)] = p
-		}
-		if got := c.unservedLocked(now); got != tc.want {
-			t.Errorf("%s: unserved = %d, want %d", tc.name, got, tc.want)
-		}
+	}
+	c.mu.Lock()
+	c.bootTime = time.Second
+	c.mu.Unlock()
+	go mapOn(t.Context(), c, slow, []time.Duration{time.Minute, time.Minute, time.Minute})
+	if !eventually(t, 30*time.Second, func() bool { return c.Workers() == 3 }) {
+		t.Fatalf("%d workers for three long jobs of one slot each, want 3", c.Workers())
 	}
 }
 
