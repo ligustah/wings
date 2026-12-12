@@ -92,6 +92,30 @@ func TestFillerTakesBackASlotItNeeded(t *testing.T) {
 	}
 }
 
+// What a worker may grow to is its most until it is full at some size, or has not
+// grown for a while, and then that size.
+func TestFillerSaysWhatItMayGrowTo(t *testing.T) {
+	now := time.Unix(0, 0)
+	f := newCPUFiller(2, 8, now)
+	if got := f.most(now, math.MaxInt); got != 8 {
+		t.Errorf("at the start: %d, want the 8 it may reach", got)
+	}
+	if got := f.most(now, 5); got != 5 {
+		t.Errorf("with memory for 5: %d", got)
+	}
+	if got := f.most(now.Add(fillGrowing), math.MaxInt); got != 2 {
+		t.Errorf("not grown for %v: %d, want its 2", fillGrowing, got)
+	}
+	fillFor(f, &now, fillWindow, math.MaxInt, func(int) float64 { return 0.5 })
+	if got := f.most(now, math.MaxInt); f.slots != 3 || got != 8 {
+		t.Errorf("after growing to %d: %d, want 8", f.slots, got)
+	}
+	fillFor(f, &now, fillWindow, math.MaxInt, func(int) float64 { return 1 })
+	if got := f.most(now, math.MaxInt); got != 3 {
+		t.Errorf("full at 3: %d, want 3", got)
+	}
+}
+
 // Free slots mean there is too little work to tell, or that the last resize has
 // not taken effect.
 func TestFillerWaitsForEverySlotToBeHeld(t *testing.T) {

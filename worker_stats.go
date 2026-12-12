@@ -18,6 +18,8 @@ type workerStats struct {
 	Slots   int `json:"slots"`
 	Held    int `json:"held"`
 	Waiting int `json:"waiting"`
+	// MaxSlots is how many slots a worker sizing itself may yet grow to.
+	MaxSlots int `json:"maxSlots,omitempty"`
 	// CPUs is what the process may use; CPU how many cores it kept busy, on
 	// average, since the last report.
 	CPUs int     `json:"cpus"`
@@ -70,6 +72,7 @@ func (n *workerNode) reportStats(ctx context.Context) {
 			CPUs:       n.cpus,
 			Load:       loadAverage(),
 			Spare:      n.spare.Load(),
+			MaxSlots:   int(n.maxSlots.Load()),
 			Cores:      physicalCores(),
 			MemoryGB:   machineMemoryGB(),
 			HeapMB:     float64(uint64Of(samples[0])) / (1 << 20),

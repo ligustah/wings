@@ -82,8 +82,10 @@ type workerNode struct {
 	// cpus is how many CPUs the process may use, whatever GOMAXPROCS is set to
 	// to fill them. spare says the worker would keep them full with a slot
 	// fewer, and giveUpSlots takes how many to give up (fill.go).
-	cpus        int
-	spare       atomic.Bool
+	cpus  int
+	spare atomic.Bool
+	// maxSlots is how many slots the worker may yet grow to.
+	maxSlots    atomic.Int64
 	giveUpSlots chan int
 
 	// open names streams already stood up for a job, so opening the same name
@@ -938,10 +940,14 @@ func runWorkerProcess(ctx context.Context, log *slog.Logger) error {
 	if check := os.Getenv(PreemptionCheckEnv); check != "" {
 		go n.watchPreemption(ctx, check)
 	}
+	fill := os.Getenv(envFillCPU) != ""
+	if fill {
+		n.maxSlots.Store(int64(fillMaxFromEnv(concurrency)))
+	}
 	// Only a worker process reports: an in-process worker would report the
 	// coordinator's process as its own.
 	go n.reportStats(ctx)
-	if os.Getenv(envFillCPU) != "" {
+	if fill {
 		go n.fillCPU(ctx, fillMaxFromEnv(concurrency))
 	}
 	if err := metrics.attach(n); err != nil {

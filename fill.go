@@ -22,6 +22,10 @@ const (
 	fillOver = 1.2
 	// fillLoadLag is how long the load average takes to follow a resize.
 	fillLoadLag = time.Minute
+	// fillGrowing is how long after its last resize, or after it last had a slot
+	// to spare, a worker may still be taken to have slots to add, should it never
+	// see them all held for long enough to tell.
+	fillGrowing = 2 * time.Minute
 	// fillHold is how long a worker keeps its size after giving up a slot left
 	// its CPUs short of full.
 	fillHold = 10 * time.Minute
@@ -37,11 +41,16 @@ type cpuFiller struct {
 	slots, max int
 	// spare is set while the worker would stay full with a slot fewer.
 	spare bool
+	// settled is set once the worker was seen full, or able to grow no more, at
+	// this size.
+	settled bool
 
 	since time.Time
 	busy  float64
 	n     int
 
+	// resized is when the size last changed, or the worker last had a slot free
+	// and nothing waiting for one.
 	resized time.Time
 	shed    bool
 	hold    time.Time
@@ -73,6 +82,7 @@ func (f *cpuFiller) next(now time.Time, busy, load float64, held, memCap int) in
 	}
 	full := f.busy/float64(f.n) >= fillFull
 	f.restart(now)
+	f.settled = true
 	f.spare = full && f.slots > 1 && !now.Before(f.hold) && now.Sub(f.resized) >= fillLoadLag &&
 		load > fillOver && load*float64(f.slots-1)/float64(f.slots) >= 1
 	if full {
@@ -88,9 +98,17 @@ func (f *cpuFiller) next(now time.Time, busy, load float64, held, memCap int) in
 		want = max(f.slots, min(want, f.max, memCap))
 	}
 	if want != f.slots {
-		f.slots, f.resized = want, now
+		f.slots, f.resized, f.settled = want, now, false
 	}
 	return f.slots
+}
+
+// most is how many slots the worker may yet grow to: its size, once settled.
+func (f *cpuFiller) most(now time.Time, memCap int) int {
+	if f.settled || now.Sub(f.resized) >= fillGrowing {
+		return f.slots
+	}
+	return max(f.slots, min(f.max, memCap))
 }
 
 // giveUp takes n slots away, for threads moved to another worker.
@@ -185,8 +203,14 @@ func (n *workerNode) fillCPU(ctx context.Context, max int) {
 				continue
 			}
 			metrics.Read(mem)
-			held := n.slots.usage(now).held
-			f.next(now, busy, loadAverage()/float64(runtime.NumCPU()), held, fillMemCap(held, uint64Of(mem[0])))
+			u := n.slots.usage(now)
+			held := u.held
+			if held < f.slots && u.queued+u.ready == 0 {
+				f.resized = now
+			}
+			memCap := fillMemCap(held, uint64Of(mem[0]))
+			f.next(now, busy, loadAverage()/float64(runtime.NumCPU()), held, memCap)
+			n.maxSlots.Store(int64(f.most(now, memCap)))
 		}
 		n.spare.Store(f.spare)
 		if f.slots != was {

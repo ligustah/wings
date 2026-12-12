@@ -153,6 +153,39 @@ func TestAutoscalingSizesNewWorkersByTheLiveOnes(t *testing.T) {
 	}
 }
 
+// THE POINT: a worker still adding slots is taken to reach the most it may, so a
+// backlog first brings up only the workers needed even then, and the rest once
+// the live ones have shown what they hold. Workers of different sizes each count
+// for what they hold themselves.
+func TestAScaleUpCountsOnWhatWorkersMayGrowTo(t *testing.T) {
+	fleet := func(n, slots, most int) (ws []*workerConn) {
+		for range n {
+			ws = append(ws, &workerConn{stats: &workerStats{Slots: slots, MaxSlots: most}})
+		}
+		return ws
+	}
+	for _, tc := range []struct {
+		name              string
+		workers           []*workerConn
+		outstanding, want int
+	}{
+		{"one, growing", fleet(1, 4, 10), 118, 12},
+		{"all growing", fleet(12, 4, 10), 118, 12},
+		{"settled at 8", fleet(12, 8, 8), 118, 15},
+		{"settled and enough", fleet(15, 8, 8), 118, 15},
+		{"fewer jobs", fleet(15, 8, 8), 60, 8},
+		{"one big, the rest small", append(fleet(7, 8, 8), fleet(1, 16, 16)...), 118, 11},
+		{"not said yet", append(fleet(1, 8, 8), &workerConn{}), 16, 2},
+		{"at the ceiling", fleet(12, 8, 8), 1000, 24},
+	} {
+		c := &Cluster{workers: tc.workers}
+		s := Scaling{Min: 1, Max: 24, JobsPerWorker: c.largestWorkerLocked()}
+		if got := c.wantVaryingLocked(s, tc.outstanding); got != tc.want {
+			t.Errorf("%s: want %d workers for %d jobs, got %d", tc.name, tc.want, tc.outstanding, got)
+		}
+	}
+}
+
 type sizedCloud struct {
 	Provisioner
 	slots func(MachineSize) int

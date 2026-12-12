@@ -96,15 +96,15 @@ func (s Scaling) initialWorkers(configured int) int {
 	return s.Min
 }
 
-// largestWorkerLocked is the most slots a live worker has reported, at least
-// one: what a new worker is taken to carry when each sizes itself by its
-// machine. The largest, so a scale-up launches too few rather than too many,
-// and the next decision adds what is still short. Call with mu held.
+// largestWorkerLocked is the most slots a live worker has reported, or may yet
+// grow to, at least one: what a new worker is taken to carry when each sizes
+// itself by its machine. The largest, so a scale-up launches too few rather than
+// too many, and the next decision adds what is still short. Call with mu held.
 func (c *Cluster) largestWorkerLocked() int {
 	n := 1
 	for _, w := range c.workers {
 		if w.available() && w.stats != nil {
-			n = max(n, w.stats.Slots)
+			n = max(n, w.stats.Slots, w.stats.MaxSlots)
 		}
 	}
 	return n
@@ -145,6 +145,30 @@ func (s Scaling) want(outstanding int) int {
 	return min(max(n, s.Min), s.Max)
 }
 
+// wantVaryingLocked is want for workers that size themselves, whose sizes can
+// differ: the live ones are kept, and as many added as carry what is past the
+// most those may grow to hold. JobsPerWorker is what a new one is taken to carry.
+// Call with mu held.
+func (c *Cluster) wantVaryingLocked(s Scaling, outstanding int) int {
+	live, holds := 0, 0
+	for _, w := range c.workers {
+		if !w.available() {
+			continue
+		}
+		live++
+		if w.stats == nil {
+			holds += s.JobsPerWorker
+			continue
+		}
+		holds += max(1, w.stats.Slots, w.stats.MaxSlots)
+	}
+	short := outstanding - holds
+	if short <= 0 {
+		return min(s.want(outstanding), max(live, s.Min))
+	}
+	return min(max(live+(short+s.JobsPerWorker-1)/s.JobsPerWorker, s.Min), s.Max)
+}
+
 // autoscale evaluates the policy on a timer until the cluster stops. One
 // goroutine, each decision carried out synchronously, so a slow provision cannot
 // answer the same backlog twice.
@@ -181,8 +205,10 @@ func (c *Cluster) scaleOnce() {
 	outstanding := c.slotsTakenLocked(wanting)
 	unserved := c.unservedLocked(now)
 	idleAfter := c.idleTimeoutLocked()
+	want := s.want(outstanding)
 	if c.slotsPerWorkerVary {
 		s.JobsPerWorker = c.largestWorkerLocked()
+		want = c.wantVaryingLocked(s, outstanding)
 	}
 	live, idle, emptied := 0, []*workerConn(nil), []*workerConn(nil)
 	for _, w := range c.workers {
@@ -215,7 +241,7 @@ func (c *Cluster) scaleOnce() {
 	// A new worker only gets what the live ones will not have started by the
 	// time it is up, so above the floor no more are added than that keeps busy.
 	fill := max((unserved+s.JobsPerWorker-1)/s.JobsPerWorker, s.Min-live)
-	switch want := s.want(outstanding); {
+	switch {
 	case want > live && fill > 0 && !now.Before(c.scaleUpAt):
 		c.scaleUp(min(want-live, fill, s.MaxStep, s.Max-live-releasing, max(unsized, s.Min-live)), outstanding)
 	case want < live:

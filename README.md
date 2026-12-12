@@ -266,7 +266,8 @@ resource holds, so 6 GiB a job runs two on a 16 GiB machine with CPUs to spare.
 in use and its CPUs are not full. One whose load average is past 120% (Linux only)
 gives a slot up and has a thread moved, if another worker has a slot free. A worker
 runs at most two jobs per CPU, leaves a tenth of memory free, and `-mem-per-job` still
-caps it.
+caps it. A scale-up counts on workers still adding slots to reach the most they may,
+so it starts few and adds the rest once they are full.
 An activity can declare more than these defaults where it is defined; a call of
 it then takes as many of its worker's slots as it needs, so big and small jobs
 share a machine, and a machine too small for the biggest is never launched:
