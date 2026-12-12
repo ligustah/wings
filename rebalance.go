@@ -181,8 +181,8 @@ type overloadMove struct {
 }
 
 // moveFromOverloaded moves a running job from each worker that says it would
-// stay busy without it, as long as another has slots free. The worker gives up
-// the job's slots, so nothing takes its place.
+// stay busy without it, as long as another has slots and CPU free. The worker
+// gives up the job's slots, so nothing takes its place.
 func (c *Cluster) moveFromOverloaded(now time.Time) {
 	c.mu.Lock()
 	moves := c.overloadMovesLocked(now)
@@ -215,7 +215,7 @@ func (c *Cluster) overloadMovesLocked(now time.Time) []overloadMove {
 	}
 	room := 0
 	for _, w := range c.workers {
-		if w.available() && !w.vacating && (w.stats == nil || !w.stats.Spare) {
+		if w.available() && !w.vacating && !w.cpuFull() && (w.stats == nil || !w.stats.Spare) {
 			room += max(0, c.slotsOf(w)-w.load())
 		}
 	}

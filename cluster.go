@@ -2135,14 +2135,18 @@ func (c *Cluster) pickBut(avoid *workerConn) *workerConn {
 }
 
 // placesBefore orders workers for pick: one with a slot free before one
-// without; among those with one, the cheaper per slot, then the fuller first;
-// among those without, the less loaded. Call with mu held.
+// without; among those with one, with FillCPU one with CPU to spare first, then
+// the cheaper per slot, then the fuller; among those without, the less loaded.
+// Call with mu held.
 func (c *Cluster) placesBefore(a, b *workerConn) bool {
 	ra, rb := c.hasRoom(a), c.hasRoom(b)
 	switch {
 	case ra != rb:
 		return ra
 	case ra:
+		if fa, fb := a.cpuFull(), b.cpuFull(); c.cfg.FillCPU && fa != fb {
+			return fb
+		}
 		if pa, pb := c.slotPrice(a), c.slotPrice(b); pa != pb && pa > 0 && pb > 0 {
 			return pa < pb
 		}
@@ -2156,6 +2160,12 @@ func (c *Cluster) placesBefore(a, b *workerConn) bool {
 		}
 		return a.inflight < b.inflight
 	}
+}
+
+// cpuFull reports whether w's last report had its CPUs full. Call with the
+// cluster's mu held.
+func (w *workerConn) cpuFull() bool {
+	return w.stats != nil && w.stats.CPUs > 0 && w.stats.CPU >= fillFull*float64(w.stats.CPUs)
 }
 
 // price is what w's machine costs per hour, zero when not known.

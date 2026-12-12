@@ -165,17 +165,19 @@ func TestAnOverloadedWorkerHandsAJobToOneWithRoom(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		idle     int
+		cpu      float64
 		unplaced bool
 		redo     time.Duration
 		want     string
 	}{
-		{"room", 1, false, time.Second, "small"},
-		{"no room", 0, false, time.Second, ""},
-		{"room spoken for", 1, true, time.Second, ""},
-		{"too much to redo", 1, false, time.Hour, ""},
+		{"room", 1, 4, false, time.Second, "small"},
+		{"no room", 0, 4, false, time.Second, ""},
+		{"room spoken for", 1, 4, true, time.Second, ""},
+		{"room on a worker just as full", 1, 7.9, false, time.Second, ""},
+		{"too much to redo", 1, 4, false, time.Hour, ""},
 	} {
 		busy := &workerConn{id: "busy", inflight: 3, stats: &workerStats{Slots: 3, Spare: true}}
-		other := &workerConn{id: "other", inflight: 2 - tc.idle, stats: &workerStats{Slots: 2}}
+		other := &workerConn{id: "other", inflight: 2 - tc.idle, stats: &workerStats{Slots: 2, CPUs: 8, CPU: tc.cpu}}
 		c := &Cluster{workers: []*workerConn{busy, other}, pending: map[string]*pendingJob{}}
 		for id, bytes := range map[string]int64{"big": 1 << 20, "small": 1, "mid": 1 << 10} {
 			c.pending[id] = &pendingJob{job: jobEnvelope{ID: id}, worker: busy, weight: 1, stateBytes: bytes,
@@ -197,6 +199,21 @@ func TestAnOverloadedWorkerHandsAJobToOneWithRoom(t *testing.T) {
 		if again := c.overloadMovesLocked(now); len(again) > 0 && tc.want != "" {
 			t.Errorf("%s: moved another at once", tc.name)
 		}
+	}
+}
+
+// THE POINT: with FillCPU a job goes to a worker with CPU to spare before one
+// that is fuller but has none.
+func TestAJobIsPlacedWhereThereIsCPU(t *testing.T) {
+	full := &workerConn{id: "full", inflight: 3, stats: &workerStats{Slots: 4, CPUs: 8, CPU: 7.9}}
+	half := &workerConn{id: "half", inflight: 1, stats: &workerStats{Slots: 4, CPUs: 8, CPU: 4}}
+	c := &Cluster{cfg: Config{FillCPU: true}, workers: []*workerConn{full, half}}
+	if w := c.pick(); w != half {
+		t.Errorf("placed on %s", w.id)
+	}
+	c.cfg.FillCPU = false
+	if w := c.pick(); w != full {
+		t.Errorf("without FillCPU placed on %s, want the fuller", w.id)
 	}
 }
 

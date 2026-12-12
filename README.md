@@ -265,8 +265,8 @@ threads a core, most x86) and without (Arm, t2d) gives a job the same share of e
 resource holds, so 6 GiB a job runs two on a 16 GiB machine with CPUs to spare.
 `-fill-cpu` makes those a starting point: each worker adds a slot while all it has are
 in use and its CPUs are not full. One whose load average is past 120% (Linux only)
-gives a slot up and has a thread moved, if another worker has a slot free. A worker
-runs at most two jobs per CPU, leaves a tenth of memory free, and `-mem-per-job` still
+gives a slot up and has a thread moved, if another worker has a slot and CPU free. A
+worker runs at most two jobs per CPU, leaves a tenth of memory free, and `-mem-per-job` still
 caps it. A scale-up counts on workers still adding slots to reach the most they may,
 so it starts few and adds the rest once they are full.
 An activity can declare more than these defaults where it is defined; a call of
