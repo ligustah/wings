@@ -170,6 +170,10 @@ func (s *Selector) Do(ctx Context) error {
 	if err != nil {
 		return err
 	}
+	// A thread cancelled along with the attempt looks finished; it did not win.
+	if err := t.ended(); err != nil {
+		return err
+	}
 	t.record(&protos.SelectEvent{Chosen: uint64(chosen)})
 	if err := t.err(); err != nil {
 		return err

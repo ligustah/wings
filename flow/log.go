@@ -68,6 +68,9 @@ func (h *logHandler) Handle(ctx context.Context, rec slog.Record) error {
 
 	ev, err := h.t.expect[*protos.LogEvent]()
 	if err != nil {
+		if h.t.ended() != nil {
+			return err
+		}
 		h.t.fail(err)
 		return err
 	}

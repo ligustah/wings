@@ -141,7 +141,7 @@ type clusterPlacer struct{ c *Cluster }
 func (p clusterPlacer) Place(ctx context.Context, th flow.Thread, body func(flow.Context) ([]byte, error)) ([]byte, error) {
 	ctx = flow.WithOrigin(ctx, threadOrigin(th))
 	if th.Fn != "" {
-		return p.c.runJob(ctx, jobEnvelope{Func: th.Fn, Payload: th.Input})
+		return p.runJob(ctx, jobEnvelope{Func: th.Fn, Payload: th.Input})
 	}
 	if !rootKnown(th.Root) {
 		return flow.InProcess().Place(ctx, th, body)
@@ -150,9 +150,20 @@ func (p clusterPlacer) Place(ctx context.Context, th flow.Thread, body func(flow
 	if err := flow.Share(ctx); err != nil {
 		return nil, err
 	}
-	out, err := p.c.runJob(ctx, jobEnvelope{Root: th.Root, Lineage: th.Lineage})
+	out, err := p.runJob(ctx, jobEnvelope{Root: th.Root, Lineage: th.Lineage})
 	if err != nil && unknownRoot(err) {
 		return flow.InProcess().Place(ctx, th, body)
+	}
+	return out, err
+}
+
+// runJob is [Cluster.runJob], except that a job lost to the cluster stopping is
+// not reported until the run's context has ended too (hosting): until then the
+// run would take it for the job's own failure.
+func (p clusterPlacer) runJob(ctx context.Context, job jobEnvelope) ([]byte, error) {
+	out, err := p.c.runJob(ctx, job)
+	if err != nil && p.c.ctx.Err() != nil {
+		<-ctx.Done()
 	}
 	return out, err
 }

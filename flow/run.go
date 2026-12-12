@@ -421,6 +421,9 @@ func (r *threadRunner) attempt(ctx context.Context, history []*protos.Event, off
 		return nil, protos.WorkflowStatus_WORKFLOW_STATUS_FAILED, perr
 	}
 
+	if err == nil && t.wasCut() {
+		out, err = nil, ctx.Err()
+	}
 	status := r.classify(ctx, err)
 
 	end := &protos.RunEndEvent{Status: status, Result: packResult(out, err)}

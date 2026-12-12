@@ -140,6 +140,8 @@ type threadState struct {
 
 	tx         Tx
 	persistErr error // the first persistence failure, if any
+	// cut is set once the body was refused something because the attempt is over.
+	cut bool
 
 	// blockingLog buffers log lines written from within a Blocking step's off-thread
 	// f, which cannot touch the thread's history or transaction itself. They flush
@@ -251,6 +253,10 @@ func (t *threadState) at() uint64 {
 // expect consumes the event at the cursor and asserts its payload type. A nil
 // result means nothing is recorded there yet — do the thing for real. A recorded
 // event of the wrong type is a continuity error: the code changed under a live run.
+//
+// Nothing new starts once the attempt's own context has ended. A wait it cut
+// short is not recorded, so whatever the body did next would follow a hole that
+// the next attempt waits at and then cannot match.
 func (t *threadState) expect[E protos.Events]() (E, error) {
 	var zero E
 
@@ -259,7 +265,7 @@ func (t *threadState) expect[E protos.Events]() (E, error) {
 		if t.readonly {
 			return zero, errExhausted
 		}
-		return zero, nil
+		return zero, t.ended()
 	}
 
 	payload, ok := protos.UnpackEventPayload(ev).(E)
@@ -272,6 +278,24 @@ func (t *threadState) expect[E protos.Events]() (E, error) {
 	t.serial++
 	t.run.mu.Unlock()
 	return payload, nil
+}
+
+// ended is the error of the attempt's own context, once it is over. A body that
+// goes on regardless has not finished the thread: see [threadRunner.attempt].
+func (t *threadState) ended() error {
+	if t.ctx == nil || t.ctx.Err() == nil {
+		return nil
+	}
+	t.run.mu.Lock()
+	t.cut = true
+	t.run.mu.Unlock()
+	return t.ctx.Err()
+}
+
+func (t *threadState) wasCut() bool {
+	t.run.mu.Lock()
+	defer t.run.mu.Unlock()
+	return t.cut
 }
 
 // valuePrefetch is how many events a value read pulls in at once. Receives
