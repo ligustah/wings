@@ -1,9 +1,7 @@
 package wings
 
 import (
-	"cmp"
 	"math"
-	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -32,7 +30,7 @@ type schedCounts struct {
 }
 
 type schedSample struct {
-	At       time.Time              `json:"at"`
+	At       time.Time              `json:"-"`
 	Slots    int                    `json:"slots"` // 0 when the workers choose their own
 	Total    schedCounts            `json:"total"`
 	Workers  map[string]workerCount `json:"-"`
@@ -242,16 +240,15 @@ func (c *Cluster) schedSample(now time.Time) schedSample {
 }
 
 type schedView struct {
-	IntervalMS int64             `json:"intervalMs"`
-	Series     []schedSample     `json:"series"`
-	Workers    []schedWorkerView `json:"workers"`
-	Funcs      []schedFuncView   `json:"funcs"`
-	Waits      durSummary        `json:"waits"`
-	Threads    threadsView       `json:"threads"`
+	// Series is the window's samples by their time in Unix milliseconds.
+	Series  map[int64]schedSample      `json:"series"`
+	Workers map[string]schedWorkerView `json:"workers"`
+	Funcs   map[string]schedFuncView   `json:"funcs"`
+	Waits   durSummary                 `json:"waits"`
+	Threads threadsView                `json:"threads"`
 }
 
 type schedWorkerView struct {
-	ID string `json:"id"`
 	// Busy is the mean slots running, Utilization that over the worker's slots
 	// (absent when the worker chooses its own), Idle the share of samples with
 	// nothing running or queued.
@@ -260,13 +257,12 @@ type schedWorkerView struct {
 	Queued      float64  `json:"queued"`
 	Utilization *float64 `json:"utilization,omitempty"`
 	Idle        float64  `json:"idle"`
-	Samples     int      `json:"samples"`
-	// Resources are the worker's own reports in the window, oldest first.
-	Resources []workerStats `json:"resources,omitempty"`
+	// CPU is the share of its CPUs the worker kept busy at each of its reports
+	// in the window, by their time in Unix milliseconds.
+	CPU map[int64]float64 `json:"cpu,omitempty"`
 }
 
 type schedFuncView struct {
-	Fn string `json:"fn"`
 	// Mean threads in each state across the window.
 	Running  float64    `json:"running"`
 	Blocked  float64    `json:"blocked"`
@@ -295,20 +291,21 @@ func summarize(r *durRing) durSummary {
 func (s *schedStats) view() schedView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := schedView{IntervalMS: schedInterval.Milliseconds(), Waits: summarize(&s.waits)}
+	out := schedView{Series: make(map[int64]schedSample, len(s.samples)), Workers: map[string]schedWorkerView{},
+		Funcs: map[string]schedFuncView{}, Waits: summarize(&s.waits)}
 	// Oldest first; until the ring fills, next is its length.
 	ordered := append(slices.Clone(s.samples[s.next:]), s.samples[:s.next]...)
-	out.Series = ordered
 
 	type wacc struct {
-		run, blk, q, util float64
-		idle, n           int
-		slots             int
+		run, blk, q float64
+		idle, n     int
+		slots       int
 	}
 	workers := map[string]*wacc{}
 	type facc struct{ run, blk, q, un float64 }
 	funcs := map[string]*facc{}
 	for _, sm := range ordered {
+		out.Series[sm.At.UnixMilli()] = sm
 		for id, wc := range sm.Workers {
 			a := workers[id]
 			if a == nil {
@@ -338,36 +335,26 @@ func (s *schedStats) view() schedView {
 	}
 	for id, a := range workers {
 		n := float64(a.n)
-		v := schedWorkerView{ID: id, Busy: a.run / n, Blocked: a.blk / n, Queued: a.q / n,
-			Idle: float64(a.idle) / n, Samples: a.n}
+		v := schedWorkerView{Busy: a.run / n, Blocked: a.blk / n, Queued: a.q / n,
+			Idle: float64(a.idle) / n, CPU: map[int64]float64{}}
 		if a.slots > 0 {
 			u := a.run / n / float64(a.slots)
 			v.Utilization = &u
 		}
-		v.Resources = slices.Clone(s.res[id])
-		out.Workers = append(out.Workers, v)
+		for _, r := range s.res[id] {
+			v.CPU[r.At.UnixMilli()] = math.Round(100*r.CPU/float64(max(1, r.CPUs))) / 100
+		}
+		out.Workers[id] = v
 	}
-	slices.SortFunc(out.Workers, func(a, b schedWorkerView) int { return cmp.Compare(a.ID, b.ID) })
 	n := float64(max(1, len(ordered)))
 	for fn, a := range funcs {
-		out.Funcs = append(out.Funcs, schedFuncView{Fn: fn, Running: a.run / n, Blocked: a.blk / n,
-			Queued: a.q / n, Unplaced: a.un / n, Runs: summarize(s.runs[fn])})
+		out.Funcs[fn] = schedFuncView{Running: a.run / n, Blocked: a.blk / n,
+			Queued: a.q / n, Unplaced: a.un / n, Runs: summarize(s.runs[fn])}
 	}
 	for fn, r := range s.runs {
 		if funcs[fn] == nil {
-			out.Funcs = append(out.Funcs, schedFuncView{Fn: fn, Runs: summarize(r)})
+			out.Funcs[fn] = schedFuncView{Runs: summarize(r)}
 		}
 	}
-	slices.SortFunc(out.Funcs, func(a, b schedFuncView) int { return cmp.Compare(a.Fn, b.Fn) })
 	return out
-}
-
-func (c *Cluster) handleSched(w http.ResponseWriter, _ *http.Request) {
-	if c.sched == nil {
-		writeJSON(w, schedView{IntervalMS: schedInterval.Milliseconds()})
-		return
-	}
-	v := c.sched.view()
-	v.Threads = c.metrics.view(c.ctx, time.Now())
-	writeJSON(w, v)
 }

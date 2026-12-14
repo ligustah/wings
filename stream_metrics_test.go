@@ -25,11 +25,11 @@ func TestStreamMetricsRatesGroupsAndForgets(t *testing.T) {
 	if v.Count != 3 || v.TxCommit != 3 || !v.TxRate.near(trend{1, 1, 1}) {
 		t.Fatalf("count %d commits %d rate %v", v.Count, v.TxCommit, v.TxRate)
 	}
-	if v.Top[0].Name != "wings.history.r.main_0" || !v.Top[0].Rate.AppendBytes.near(trend{1000, 1000, 1000}) || v.Top[0].Totals.HW != 7 {
-		t.Errorf("busiest %+v, want main_0 writing 1000 B/s at hw 7", v.Top[0])
+	if top := v.Top["wings.history.r.main_0"]; !top.Rate.AppendBytes.near(trend{1000, 1000, 1000}) || top.Totals.HW != 7 {
+		t.Errorf("main_0 is %+v, want it writing 1000 B/s at hw 7", top)
 	}
-	if v.Groups[0].Group != "wings.history" || v.Groups[0].Streams != 2 || v.Groups[0].Totals.AppendBytes != 2150 {
-		t.Errorf("first group %+v, want wings.history with both histories' 2150 bytes", v.Groups[0])
+	if g := v.Groups["wings.history"]; g == nil || g.Streams != 2 || g.Totals.AppendBytes != 2150 {
+		t.Errorf("wings.history is %+v, want both histories' 2150 bytes", g)
 	}
 
 	if got := streamGroup("wings.coordinator/0"); got != "wings.coordinator" {

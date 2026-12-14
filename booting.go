@@ -1,7 +1,6 @@
 package wings
 
 import (
-	"net/http"
 	"slices"
 	"time"
 )
@@ -77,12 +76,12 @@ func (c *Cluster) bootSupplied(b []*bootingMachine, machines []Machine) {
 	c.endBoot(gone)
 }
 
-func (c *Cluster) handleBooting(w http.ResponseWriter, _ *http.Request) {
+func (c *Cluster) viewBooting() []bootingMachine {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	out := make([]bootingMachine, 0, len(c.booting))
 	for _, m := range c.booting {
 		out = append(out, *m)
 	}
-	c.mu.Unlock()
-	writeJSON(w, out)
+	return out
 }

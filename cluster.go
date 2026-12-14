@@ -107,6 +107,9 @@ type Cluster struct {
 	// the address it bound, resolved from Config.UI (which may ask for port 0).
 	uiSrv  *http.Server
 	uiAddr string
+	// inspected is what the UI reads recorded runs through.
+	inspected   *inspectionStore
+	inspectOnce sync.Once
 	// sched is the UI's slot-use picture (sched.go); nil without Config.UI. Set
 	// at construction and never replaced, so it is read without mu.
 	sched *schedStats

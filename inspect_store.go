@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/ligustah/commitlog"
 	"github.com/ligustah/durable_streams/dsclient"
@@ -29,26 +32,45 @@ import (
 // event, so a small window finds it.
 const jobHeadWindow = 4
 
+// indexFresh is how long an index answers before the streams are listed again.
+const indexFresh = time.Second
+
 type inspectionStore struct {
 	base   flow.Store
 	client *dsclient.Client
 
-	mu sync.Mutex
-	// builtFor is the job-history stream count the index reflects; a change means
-	// a fork or a retry added a stream and the index is rebuilt. -1 is unbuilt.
-	builtFor int
-	runs     []string
+	mu     sync.Mutex
+	listed time.Time // when the index was built
+	runs   []string
 	// place[run][thread] is where a thread's events live: "" for the
 	// coordinator's own flow.thread.* stream, or a wings.history.* stream name for
-	// a thread that ran as a job.
+	// a thread that ran as a job. Replaced, never changed.
 	place map[string]map[string]string
+	// jobs is what has been read of each job history so far.
+	jobs map[string]*jobHistory
+	// done holds the headers of the coordinator's threads that completed:
+	// nothing more is recorded on one.
+	done map[threadKey]flow.ThreadInfo
+}
+
+type threadKey struct{ run, thread string }
+
+// jobHistory is what the inspector knows of one job's history stream, so that a
+// history is read through once and then only for what was added.
+type jobHistory struct {
+	run, thread string // whose history it is, once its RunStart was read
+
+	mu      sync.Mutex
+	next    int64
+	threads map[string]flow.ThreadInfo
 }
 
 // newInspectionStore returns a read-only store that surfaces both the
 // coordinator's own thread histories and the worker-job histories in client's
-// engine as one run tree.
+// engine as one run tree. It remembers what it read, so keep one per engine.
 func newInspectionStore(client *dsclient.Client) *inspectionStore {
-	return &inspectionStore{base: flow.NewStore(client), client: client, builtFor: -1}
+	return &inspectionStore{base: flow.NewStore(client), client: client,
+		jobs: map[string]*jobHistory{}, done: map[threadKey]flow.ThreadInfo{}}
 }
 
 func (s *inspectionStore) openEvents(name string) (*dsclient.Stream[*protos.Event], error) {
@@ -90,88 +112,133 @@ func (s *inspectionStore) originOf(ctx context.Context, name string) (run, threa
 	return "", "", false, nil
 }
 
-// index returns the run→thread→location map, building it the first time and
-// whenever the number of job-history streams has changed.
+// index returns the run→thread→location map and the runs, sorted.
 func (s *inspectionStore) index(ctx context.Context) (map[string]map[string]string, []string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.place != nil && time.Since(s.listed) < indexFresh {
+		return s.place, s.runs, nil
+	}
 	names, err := s.client.ListStreams(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("wings: list streams: %w", err)
 	}
-	var histories []string
-	for _, n := range names {
-		if o, ok := parseOutput(n); ok && o.Prefix == historyPrefix {
-			histories = append(histories, n)
-		}
-	}
-
-	s.mu.Lock()
-	if s.builtFor == len(histories) && s.place != nil {
-		place, runs := s.place, s.runs
-		s.mu.Unlock()
-		return place, runs, nil
-	}
-	s.mu.Unlock()
 
 	place := map[string]map[string]string{}
-	runSet := map[string]bool{}
 	set := func(run, thread, where string) {
 		if place[run] == nil {
 			place[run] = map[string]string{}
 		}
 		place[run][thread] = where
-		runSet[run] = true
 	}
-
+	attempts := map[string]int{} // by job history
+	for _, name := range names {
+		o, ok := parseOutput(name)
+		if !ok || o.Prefix != historyPrefix {
+			continue
+		}
+		j := s.jobs[name]
+		if j == nil {
+			run, thread, ok, err := s.originOf(ctx, name)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !ok || run == "" {
+				continue
+			}
+			j = &jobHistory{run: run, thread: thread, threads: map[string]flow.ThreadInfo{}}
+			s.jobs[name] = j
+		}
+		// A moved or retried thread has a history per attempt under one job; the
+		// latest attempt is the one to show.
+		if at, seen := place[j.run][j.thread]; !seen || o.Attempt > attempts[at] {
+			set(j.run, j.thread, name)
+		}
+		attempts[name] = o.Attempt
+	}
 	// The coordinator's own threads win over a job history of the same name: they
 	// are the live record a resume replays from.
-	for _, n := range names {
-		if run, thread, ok := flow.ParseThreadStream(n); ok {
+	for _, name := range names {
+		if run, thread, ok := flow.ParseThreadStream(name); ok {
 			set(run, thread, "")
 		}
 	}
 
-	// A moved or retried thread has a history per attempt under one job; the
-	// latest attempt is the one to show.
-	type cand struct {
-		name    string
-		attempt int
-	}
-	best := map[string]map[string]cand{}
-	for _, h := range histories {
-		o, _ := parseOutput(h)
-		run, thread, ok, err := s.originOf(ctx, h)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !ok || run == "" {
-			continue
-		}
-		if best[run] == nil {
-			best[run] = map[string]cand{}
-		}
-		if c, seen := best[run][thread]; !seen || o.Attempt > c.attempt {
-			best[run][thread] = cand{name: h, attempt: o.Attempt}
-		}
-	}
-	for run, threads := range best {
-		for thread, c := range threads {
-			if _, coordinator := place[run][thread]; coordinator {
-				continue
-			}
-			set(run, thread, c.name)
-		}
-	}
+	maps.DeleteFunc(s.jobs, func(name string, _ *jobHistory) bool { _, listed := attempts[name]; return !listed })
+	maps.DeleteFunc(s.done, func(k threadKey, _ flow.ThreadInfo) bool { _, listed := place[k.run][k.thread]; return !listed })
+	s.place, s.runs, s.listed = place, slices.Sorted(maps.Keys(place)), time.Now()
+	return place, s.runs, nil
+}
 
-	runs := make([]string, 0, len(runSet))
-	for r := range runSet {
-		runs = append(runs, r)
+// header returns a thread's header, reading only what was recorded since it was
+// last asked for where it can.
+func (s *inspectionStore) header(ctx context.Context, run, thread string) (flow.ThreadInfo, error) {
+	where, _, err := s.locate(ctx, run, thread)
+	if err != nil {
+		return flow.ThreadInfo{}, err
 	}
-	slices.Sort(runs)
-
+	if where != "" {
+		return s.jobHeader(ctx, where, thread)
+	}
+	key := threadKey{run, thread}
 	s.mu.Lock()
-	s.place, s.runs, s.builtFor = place, runs, len(histories)
+	info, ok := s.done[key]
 	s.mu.Unlock()
-	return place, runs, nil
+	if ok {
+		return info, nil
+	}
+	info, err = flow.InspectThread(ctx, s.base, run, thread)
+	if err == nil && info.Status == "completed" {
+		s.mu.Lock()
+		s.done[key] = info
+		s.mu.Unlock()
+	}
+	return info, err
+}
+
+// headers returns the header of every thread of a run with recorded history.
+func (s *inspectionStore) headers(ctx context.Context, run string) (map[string]flow.ThreadInfo, error) {
+	threads, err := s.ListThreads(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]flow.ThreadInfo, len(threads))
+	for _, th := range threads {
+		if out[th], err = s.header(ctx, run, th); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// jobHeader reads on in a job history and returns the header of one of its threads.
+func (s *inspectionStore) jobHeader(ctx context.Context, name, thread string) (flow.ThreadInfo, error) {
+	s.mu.Lock()
+	j := s.jobs[name]
+	s.mu.Unlock()
+	if j == nil {
+		return flow.NewThreadInfo(thread), nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	err := s.scanJob(ctx, name, j.next, func(e flow.EventAt) bool {
+		id := e.Event.GetThreadId()
+		info, ok := j.threads[id]
+		if !ok {
+			info = flow.NewThreadInfo(id)
+		}
+		info.Add(e)
+		j.threads[id] = info
+		j.next = e.Offset + 1
+		return true
+	})
+	if err != nil {
+		return flow.ThreadInfo{}, err
+	}
+	if info, ok := j.threads[thread]; ok {
+		return info, nil
+	}
+	return flow.NewThreadInfo(thread), nil
 }
 
 // locate reports where a thread's events live, and whether it is known at all.
@@ -207,45 +274,22 @@ func (s *inspectionStore) Read(ctx context.Context, run, thread string, offset i
 }
 
 func (s *inspectionStore) Events(ctx context.Context, run, thread string) ([]*protos.Event, error) {
-	where, known, err := s.locate(ctx, run, thread)
+	where, _, err := s.locate(ctx, run, thread)
 	if err != nil {
 		return nil, err
 	}
-	if known && where != "" {
-		return s.eventsJobThread(ctx, where, thread)
+	if where == "" {
+		return s.base.Events(ctx, run, thread)
 	}
-	return s.base.Events(ctx, run, thread)
-}
-
-// Tail returns the last n events of a thread. A job history interleaves its
-// threads, so a thread's tail is the tail of its events filtered out of the
-// combined stream; a coordinator thread tails cheaply through the base store.
-func (s *inspectionStore) Tail(ctx context.Context, run, thread string, n int) ([]flow.EventAt, error) {
-	where, known, err := s.locate(ctx, run, thread)
+	at, err := s.readJobThread(ctx, where, thread, 0, math.MaxInt)
 	if err != nil {
 		return nil, err
 	}
-	if known && where != "" {
-		all, err := s.eventsAtJobThread(ctx, where, thread)
-		if err != nil {
-			return nil, err
-		}
-		if n > 0 && len(all) > n {
-			all = all[len(all)-n:]
-		}
-		return all, nil
+	out := make([]*protos.Event, len(at))
+	for i, e := range at {
+		out[i] = e.Event
 	}
-	if t, ok := s.base.(flow.Tailer); ok {
-		return t.Tail(ctx, run, thread, n)
-	}
-	all, err := s.base.Read(ctx, run, thread, 0, 1<<30)
-	if err != nil {
-		return nil, err
-	}
-	if n > 0 && len(all) > n {
-		all = all[len(all)-n:]
-	}
-	return all, nil
+	return out, nil
 }
 
 func (s *inspectionStore) Drop(ctx context.Context, run, thread string) error {
@@ -265,7 +309,7 @@ func (s *inspectionStore) ListRuns(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.Clone(runs), nil
+	return runs, nil
 }
 
 // ListThreads implements [flow.Lister].
@@ -287,82 +331,53 @@ func (s *inspectionStore) ListThreads(ctx context.Context, run string) ([]string
 // per thread; paging by the last offset plus one carries on scanning. Mirrors
 // historyStore.Read.
 func (s *inspectionStore) readJobThread(ctx context.Context, name, thread string, offset int64, n int) ([]flow.EventAt, error) {
-	ok, err := flow.StreamExists(ctx, s.client, name)
-	if err != nil {
-		return nil, fmt.Errorf("wings: look for history %s: %w", name, err)
-	}
-	if !ok {
+	var out []flow.EventAt
+	if n <= 0 {
 		return nil, nil
 	}
-	st, err := s.openEvents(name)
-	if err != nil {
-		return nil, err
-	}
-	from := offset
-	if from < 0 {
-		from = 0
-	}
-	var out []flow.EventAt
-	for len(out) < n {
-		recs, err := st.Read(ctx, from, recordBatch)
-		if err != nil {
-			return nil, fmt.Errorf("wings: read history %s: %w", name, err)
+	err := s.scanJob(ctx, name, max(0, offset), func(e flow.EventAt) bool {
+		if e.Event.GetThreadId() == thread {
+			out = append(out, e)
 		}
-		if len(recs) == 0 {
-			return out, nil
-		}
-		for _, r := range recs {
-			from = r.Offset + 1
-			if r.Record.GetThreadId() == thread {
-				out = append(out, flow.EventAt{Event: r.Record, Offset: r.Offset})
-				if len(out) >= n {
-					break
-				}
-			}
-		}
-	}
-	return out, nil
+		return len(out) < n
+	})
+	return out, err
 }
 
-func (s *inspectionStore) eventsAtJobThread(ctx context.Context, name, thread string) ([]flow.EventAt, error) {
+// scanJob yields a job history's events from offset from on until yield returns
+// false or the history ends. A history that is gone, or being reclaimed, reads
+// as ended.
+func (s *inspectionStore) scanJob(ctx context.Context, name string, from int64, yield func(flow.EventAt) bool) error {
 	ok, err := flow.StreamExists(ctx, s.client, name)
 	if err != nil {
-		return nil, fmt.Errorf("wings: look for history %s: %w", name, err)
+		return fmt.Errorf("wings: look for history %s: %w", name, err)
 	}
 	if !ok {
-		return nil, nil
+		return nil
 	}
 	st, err := s.openEvents(name)
-	if err != nil {
-		return nil, err
+	if errors.Is(err, commitlog.ErrCommitLogDeleted) {
+		return nil
 	}
-	var out []flow.EventAt
-	var from int64
+	if err != nil {
+		return err
+	}
 	for {
 		recs, err := st.Read(ctx, from, recordBatch)
+		if errors.Is(err, commitlog.ErrCommitLogDeleted) {
+			return nil
+		}
 		if err != nil {
-			return nil, fmt.Errorf("wings: read history %s: %w", name, err)
+			return fmt.Errorf("wings: read history %s: %w", name, err)
 		}
 		if len(recs) == 0 {
-			return out, nil
+			return nil
 		}
 		for _, r := range recs {
 			from = r.Offset + 1
-			if r.Record.GetThreadId() == thread {
-				out = append(out, flow.EventAt{Event: r.Record, Offset: r.Offset})
+			if !yield(flow.EventAt{Event: r.Record, Offset: r.Offset}) {
+				return nil
 			}
 		}
 	}
-}
-
-func (s *inspectionStore) eventsJobThread(ctx context.Context, name, thread string) ([]*protos.Event, error) {
-	at, err := s.eventsAtJobThread(ctx, name, thread)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*protos.Event, len(at))
-	for i, e := range at {
-		out[i] = e.Event
-	}
-	return out, nil
 }

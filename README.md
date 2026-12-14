@@ -234,10 +234,24 @@ the same UI over the recorded history and runs no workflow:
 ./myapp -inspect ./wings-data -ui 127.0.0.1:8080
 ```
 
-The API is the same data the UI draws: `GET /api/runs`, `/api/runs/{run}`,
-`/api/workers`, `/api/pending`, `/api/status`. Histories are complete in the
-coordinator's engine for the in-process and `-local-shared-broker` targets; for a
-target where each worker keeps its own data, `-inspect` that directory instead.
+The UI follows one server-sent-events stream, which the API offers to anything else
+too. It belongs to the UI of the same version and changes with it:
+
+| request | answer |
+|---|---|
+| `GET /api/live?view=overview\|run\|streams&run=` | the view's whole state, then a [JSON merge patch](https://www.rfc-editor.org/rfc/rfc7396) whenever something changed |
+| `GET /api/state?view=…&run=` | the same state, once |
+| `GET /api/runs/{run}/threads/{thread}` | a page of a thread's newest events; `from=` or `before=` an offset reads others, `limit=` sets the size |
+| `GET /api/metrics?worker=` | one worker's latest metrics |
+
+Histories are complete in the coordinator's engine for the in-process and
+`-local-shared-broker` targets; for a target where each worker keeps its own data,
+`-inspect` that directory instead.
+
+The UI is a React app in `ui/`, built into `ui/dist`, which is committed and embedded:
+using wings needs no Node. To work on it, start a program with `-ui` and run
+`npm --prefix ui run dev`; `WINGS_UI` names the coordinator when it is not on
+`http://127.0.0.1:8080`. `go generate .` builds it.
 
 ## Autoscaling
 

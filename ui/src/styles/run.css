@@ -1,0 +1,398 @@
+.run-page {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.run-title,
+.thread-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.run-title {
+  padding: 12px 16px 4px;
+}
+
+/* Fork tree: parents above their children, joined by lines */
+
+.diagram {
+  flex: 0 1 auto;
+  max-height: 52%;
+  overflow: auto;
+  padding: 8px 16px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tree,
+.tree ul {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree {
+  --gap: 22px;
+  --line: 2px solid var(--border);
+  width: max-content;
+}
+
+.tree ul {
+  position: relative;
+  padding-top: var(--gap);
+}
+
+.tree ul::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  height: var(--gap);
+  border-left: var(--line);
+}
+
+.tree li {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.tree li li {
+  padding: var(--gap) 10px 0;
+}
+
+.tree li li::before,
+.tree li li::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 50%;
+  height: var(--gap);
+  border-top: var(--line);
+}
+
+.tree li li::before {
+  right: 50%;
+}
+
+.tree li li::after {
+  left: 50%;
+  border-left: var(--line);
+}
+
+.tree li li:first-child::before,
+.tree li li:last-child::after {
+  border-top: 0;
+}
+
+.box {
+  min-width: 130px;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--state, var(--border));
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.box:hover {
+  background: var(--raised);
+}
+
+.box.selected {
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.box.cluster {
+  border-style: dashed;
+}
+
+.box-id {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.box-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.bars {
+  display: flex;
+  gap: 2px;
+  margin: 4px 0;
+}
+
+.bars i {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--state);
+}
+
+/* The thread selected */
+
+.thread {
+  flex: 1;
+  min-height: 200px;
+  overflow-y: auto;
+  padding: 10px 16px 24px;
+}
+
+.thread-title {
+  margin-bottom: 8px;
+}
+
+.thread-title .counts {
+  margin-left: auto;
+}
+
+.more {
+  margin-top: 8px;
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.more:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+/* Timeline */
+
+.timeline {
+  --label: 190px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.ruler {
+  position: relative;
+  height: 18px;
+  margin-left: var(--label);
+}
+
+.ruler span {
+  position: absolute;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.ruler span:last-child {
+  border-left: 0;
+  padding-right: 4px;
+  transform: translateX(-100%);
+}
+
+.lane {
+  display: flex;
+  height: 26px;
+  border-top: 1px solid var(--border);
+}
+
+.lane-label {
+  flex: 0 0 var(--label);
+  padding: 0 8px;
+  border-right: 1px solid var(--border);
+  border-left: 3px solid var(--state);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 25px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lane-label:hover,
+.lane-label.selected {
+  background: var(--raised);
+}
+
+.track {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+}
+
+.track > * {
+  position: absolute;
+}
+
+.life {
+  top: 4px;
+  height: 17px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--state) 22%, transparent);
+}
+
+.span {
+  top: 6px;
+  height: 13px;
+  min-width: 2px;
+  border-radius: 3px;
+  background: var(--accent);
+  opacity: 0.8;
+}
+
+.span.running {
+  background: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 10px);
+}
+
+.mark {
+  top: 8px;
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
+  border-radius: 2px;
+  background: var(--kind);
+  transform: rotate(45deg);
+}
+
+.mark.many {
+  min-width: 4px;
+  margin-left: 0;
+  transform: none;
+}
+
+.span:hover,
+.mark:hover {
+  opacity: 1;
+  box-shadow: 0 0 0 1px var(--fg);
+  z-index: 1;
+}
+
+.span.error,
+.mark.error {
+  background: var(--bad);
+}
+
+/* Kinds of event */
+
+.kind,
+.mark {
+  --kind: var(--muted);
+}
+
+.mixed {
+  --kind: color-mix(in srgb, var(--fg) 65%, var(--panel));
+}
+
+.call,
+.return,
+.effect {
+  --kind: var(--accent);
+}
+
+.fork,
+.join {
+  --kind: var(--fork);
+}
+
+.send,
+.recv,
+.select {
+  --kind: var(--good);
+}
+
+.interrupted,
+.sleep {
+  --kind: var(--warn);
+}
+
+.kind {
+  color: var(--kind);
+  font-family: var(--mono);
+}
+
+/* An event looked at */
+
+.inspector {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12.5px;
+}
+
+.inspector .close {
+  float: right;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.inspector pre,
+.value {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  max-height: 14em;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Event list */
+
+.events {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.event {
+  display: grid;
+  grid-template-columns: 90px 80px 110px 1fr;
+  gap: 10px;
+  width: 100%;
+  padding: 3px 12px;
+  align-items: baseline;
+  font-size: 12.5px;
+}
+
+.event + .event {
+  border-top: 1px solid var(--border);
+}
+
+.event.group:hover {
+  background: var(--raised);
+}
+
+.event .seq {
+  color: var(--muted);
+  font-family: var(--mono);
+  text-align: right;
+}
+
+.event a {
+  color: var(--fork);
+  text-decoration: underline dotted;
+}
+
+.value {
+  max-height: 7.5em;
+}

@@ -2,6 +2,8 @@ package wings
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 )
@@ -59,13 +61,11 @@ func TestSchedSampleCountsSlotsAndMisplacedWork(t *testing.T) {
 	if len(v.Series) != 2 || v.Waits.N != 1 || v.Waits.P50MS != 3000 {
 		t.Fatalf("view series %d waits %+v", len(v.Series), v.Waits)
 	}
-	for _, w := range v.Workers {
-		if w.ID == "full" && (w.Utilization == nil || *w.Utilization != 1 || w.Idle != 0) {
-			t.Errorf("full worker %+v, want fully used and never idle", w)
-		}
-		if w.ID == "spare" && (w.Utilization == nil || *w.Utilization != 0 || w.Idle != 1) {
-			t.Errorf("spare worker %+v, want unused and idle (its one thread is blocked)", w)
-		}
+	if w := v.Workers["full"]; w.Utilization == nil || *w.Utilization != 1 || w.Idle != 0 {
+		t.Errorf("full worker %+v, want fully used and never idle", w)
+	}
+	if w := v.Workers["spare"]; w.Utilization == nil || *w.Utilization != 0 || w.Idle != 1 {
+		t.Errorf("spare worker %+v, want unused and idle (its one thread is blocked)", w)
 	}
 }
 
@@ -79,8 +79,8 @@ func TestSchedRingStaysBounded(t *testing.T) {
 	if len(v.Series) != schedSamples {
 		t.Fatalf("%d samples kept, want %d", len(v.Series), schedSamples)
 	}
-	if !v.Series[0].At.Equal(t0.Add(10*time.Second)) || !v.Series[len(v.Series)-1].At.After(v.Series[0].At) {
-		t.Errorf("series not oldest-first after wrapping")
+	if first := slices.Min(slices.Collect(maps.Keys(v.Series))); first != t0.Add(10*time.Second).UnixMilli() {
+		t.Errorf("the oldest sample is from %d, want the oldest ten gone", first)
 	}
 	for range schedDurCap + 5 {
 		s.started(time.Second)

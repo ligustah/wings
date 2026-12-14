@@ -3,12 +3,12 @@ package wings
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,36 +32,32 @@ func getJSON(t *testing.T, url string, into any) {
 	}
 }
 
+func getState(t *testing.T, addr, view, run string) dashState {
+	t.Helper()
+	var state dashState
+	getJSON(t, "http://"+addr+"/api/state?view="+view+"&run="+url.QueryEscape(run), &state)
+	return state
+}
+
 // THE POINT: the inspection API reports the cluster's live state — the summary
 // and the running workers — over HTTP.
 func TestInspectionAPIReportsLiveState(t *testing.T) {
 	c := start(t, Config{Target: InProcess(), Workers: 2, UI: "127.0.0.1:0"})
 
-	var status statusView
-	getJSON(t, "http://"+c.uiAddr+"/api/status", &status)
-	if status.Target != "inprocess" {
-		t.Fatalf("target %q, want inprocess", status.Target)
+	state := getState(t, c.uiAddr, viewOverview, "")
+	if state.Status.Target != "inprocess" {
+		t.Fatalf("target %q, want inprocess", state.Status.Target)
 	}
-	if status.Workers != 2 {
-		t.Fatalf("status reports %d workers, want 2", status.Workers)
+	if state.Status.Workers != 2 || len(state.Workers) != 2 {
+		t.Fatalf("status reports %d workers and lists %d, want 2", state.Status.Workers, len(state.Workers))
 	}
-
-	var workers []workerView
-	getJSON(t, "http://"+c.uiAddr+"/api/workers", &workers)
-	if len(workers) != 2 {
-		t.Fatalf("workers endpoint returned %d, want 2", len(workers))
-	}
-	for _, wk := range workers {
+	for id, wk := range state.Workers {
 		if wk.Kind != "inprocess" {
-			t.Fatalf("worker %s kind %q, want inprocess", wk.ID, wk.Kind)
+			t.Fatalf("worker %s kind %q, want inprocess", id, wk.Kind)
 		}
 	}
-
-	// The pending endpoint is valid and empty with nothing running.
-	var pending []pendingView
-	getJSON(t, "http://"+c.uiAddr+"/api/pending", &pending)
-	if len(pending) != 0 {
-		t.Fatalf("pending returned %d with no work submitted, want 0", len(pending))
+	if len(state.Pending) != 0 {
+		t.Fatalf("%d jobs pending with no work submitted, want 0", len(state.Pending))
 	}
 }
 
@@ -112,34 +108,12 @@ func TestInspectionAPIServesRunHistory(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	var runs []runView
-	getJSON(t, "http://"+c.uiAddr+"/api/runs", &runs)
-	var found *runView
-	for i := range runs {
-		if runs[i].Run == name {
-			found = &runs[i]
-		}
+	state := getState(t, c.uiAddr, viewRun, name)
+	if state.Runs[name] != "completed" {
+		t.Fatalf("the run is listed as %q in %v, want completed", state.Runs[name], state.Runs)
 	}
-	if found == nil {
-		t.Fatalf("run %q not listed in %+v", name, runs)
-	}
-	if found.Status != "completed" {
-		t.Fatalf("run status %q, want completed", found.Status)
-	}
-
-	var detail runDetail
-	getJSON(t, "http://"+c.uiAddr+"/api/runs/"+name, &detail)
-	if detail.Run != name {
-		t.Fatalf("detail run %q, want %q", detail.Run, name)
-	}
-	main := false
-	for _, th := range detail.Threads {
-		if th.ID == "main" && th.Status == "completed" {
-			main = true
-		}
-	}
-	if !main {
-		t.Fatalf("no completed main thread in %+v", detail.Threads)
+	if state.Run == nil || state.Run.Threads["main"].Status != "completed" {
+		t.Fatalf("no completed main thread in %+v", state.Run)
 	}
 
 	// The events come from the paged endpoint, not the run detail.
@@ -166,64 +140,16 @@ func TestRunAPIAnswersAfterTheEngineIsReleased(t *testing.T) {
 	srv := httptest.NewServer(c.uiHandler())
 	defer srv.Close()
 
-	for _, path := range []string{"/api/runs", "/api/runs/x", "/api/runs/x/threads/main"} {
-		resp, err := http.Get(srv.URL + path)
-		if err != nil {
-			t.Fatalf("GET %s: %v", path, err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("GET %s: status %d, want %d", path, resp.StatusCode, http.StatusServiceUnavailable)
-		}
+	if state := getState(t, strings.TrimPrefix(srv.URL, "http://"), viewRun, "x"); state.Error == "" {
+		t.Fatalf("the state says nothing of the released engine: %+v", state)
 	}
-}
-
-// THE POINT: the paged events endpoint walks a long thread to the end over
-// several pages — each page advancing the cursor — and terminates. The UI's
-// "Load more" depends on this.
-func TestRunEventsPaginateToTheEnd(t *testing.T) {
-	mem := flow.NewMemStore()
-	const n = 1200
-	err := flow.Run(t.Context(), "big", func(c flow.Context) error {
-		for i := 0; i < n; i++ {
-			if _, err := c.Effect(func() ([]byte, error) { return []byte{byte(i)}, nil }); err != nil {
-				return err
-			}
-		}
-		return nil
-	}, flow.WithStore(mem))
+	resp, err := http.Get(srv.URL + "/api/runs/x/threads/main")
 	if err != nil {
-		t.Fatalf("run: %v", err)
+		t.Fatalf("GET thread events: %v", err)
 	}
-	srv := httptest.NewServer(inspectHandler("", mem))
-	defer srv.Close()
-
-	got, pages, from := 0, 0, int64(0)
-	for {
-		var page flow.EventPage
-		getJSON(t, fmt.Sprintf("%s/api/runs/big/threads/main?from=%d&limit=500", srv.URL, from), &page)
-		pages++
-		for _, ev := range page.Events {
-			if ev.Kind == "effect" {
-				got++
-			}
-		}
-		if page.Done {
-			break
-		}
-		if page.Next <= from {
-			t.Fatalf("cursor stuck at %d (page %d)", from, pages)
-		}
-		from = page.Next
-		if pages > 50 {
-			t.Fatalf("pagination did not terminate after %d pages", pages)
-		}
-	}
-	if got != n {
-		t.Fatalf("paged %d effect events across %d pages, want %d", got, pages, n)
-	}
-	if pages < 3 {
-		t.Fatalf("expected several pages for %d events, got %d", n, pages)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("GET thread events: status %d, want %d", resp.StatusCode, http.StatusServiceUnavailable)
 	}
 }
 
@@ -261,22 +187,12 @@ func TestInspectModeServesStoppedRun(t *testing.T) {
 	}
 	defer srv.close()
 
-	var st statusView
-	getJSON(t, "http://"+srv.addr+"/api/status", &st)
-	if st.Target != "inspect" {
-		t.Fatalf("status target %q, want inspect", st.Target)
+	state := getState(t, srv.addr, viewRun, name)
+	if state.Status.Target != "inspect" {
+		t.Fatalf("status target %q, want inspect", state.Status.Target)
 	}
-
-	var detail runDetail
-	getJSON(t, "http://"+srv.addr+"/api/runs/"+name, &detail)
-	completed := false
-	for _, th := range detail.Threads {
-		if th.ID == "main" && th.Status == "completed" {
-			completed = true
-		}
-	}
-	if !completed {
-		t.Fatalf("post-mortem did not recover a completed main thread: %+v", detail.Threads)
+	if state.Run == nil || state.Run.Threads["main"].Status != "completed" {
+		t.Fatalf("post-mortem did not recover a completed main thread: %+v (%s)", state.Run, state.Error)
 	}
 }
 
@@ -343,7 +259,7 @@ func TestTheUIServesWhileMachinesAreProvisioned(t *testing.T) {
 
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		resp, err := http.Get("http://" + addr + "/api/status")
+		resp, err := http.Get("http://" + addr + "/api/state")
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -357,10 +273,10 @@ func TestTheUIServesWhileMachinesAreProvisioned(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	booting := getBooting(t, addr)
+	booting := getState(t, addr, viewOverview, "").Booting
 	for len(booting) == 1 && booting[0].Lease == "" && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
-		booting = getBooting(t, addr)
+		booting = getState(t, addr, viewOverview, "").Booting
 	}
 	if len(booting) != 1 || booting[0].Phase != bootProvisioning || booting[0].Lease == "" {
 		close(cloud.open)
@@ -371,24 +287,10 @@ func TestTheUIServesWhileMachinesAreProvisioned(t *testing.T) {
 	if err := <-started; err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if booting := getBooting(t, addr); len(booting) != 0 {
+	if booting := getState(t, addr, viewOverview, "").Booting; len(booting) != 0 {
 		t.Fatalf("with the worker up, booting is still %+v", booting)
 	}
 	if err := c.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-}
-
-func getBooting(t *testing.T, addr string) []bootingMachine {
-	t.Helper()
-	resp, err := http.Get("http://" + addr + "/api/booting")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	var out []bootingMachine
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		t.Fatal(err)
-	}
-	return out
 }

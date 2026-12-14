@@ -24,6 +24,9 @@
 *.gz  binary
 *.bin binary
 
+# The built UI. Committed so that building wings needs no Node.
+/ui/dist/** linguist-generated -diff
+
 # Windows-only scripts must keep CRLF if any are ever added.
 *.bat text eol=crlf
 *.cmd text eol=crlf

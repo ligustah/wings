@@ -2,7 +2,6 @@ package wings
 
 import (
 	"cmp"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -142,28 +141,24 @@ func streamGroup(name string) string {
 }
 
 type streamView struct {
-	Name   string       `json:"name"`
-	Group  string       `json:"group"`
 	Totals streamTotals `json:"totals"`
 	Rate   streamRate   `json:"rate"`
 }
 
 type streamGroupView struct {
-	Group   string       `json:"group"`
 	Streams int          `json:"streams"`
 	Totals  streamTotals `json:"totals"`
 	Rate    streamRate   `json:"rate"`
 }
 
 type streamsView struct {
-	Enabled  bool              `json:"enabled"`
-	Count    int               `json:"count"`
-	Groups   []streamGroupView `json:"groups"`
-	Top      []streamView      `json:"top"`
-	TxBegin  int64             `json:"txBegin"`
-	TxCommit int64             `json:"txCommit"`
-	TxAbort  int64             `json:"txAbort"`
-	TxRate   trend             `json:"txRate"`
+	Count int `json:"count"`
+	// Groups is the streams by kind, Top the busiest ones by name.
+	Groups   map[string]*streamGroupView `json:"groups"`
+	Top      map[string]streamView       `json:"top"`
+	TxCommit int64                       `json:"txCommit"`
+	TxAbort  int64                       `json:"txAbort"`
+	TxRate   trend                       `json:"txRate"`
 	// TxMeanMS is the mean transaction lifetime since the process started.
 	TxMeanMS float64 `json:"txMeanMs"`
 }
@@ -177,20 +172,20 @@ func (m *streamMetrics) view() streamsView {
 	rates, txRate, seen := m.rates, m.txRate, m.seen
 	m.mu.Unlock()
 
-	out := streamsView{Enabled: true, Count: len(cur), TxRate: txRate.over(seen),
-		TxBegin: m.txBegin.Load(), TxCommit: m.txCommit.Load(), TxAbort: m.txAbort.Load()}
+	out := streamsView{Count: len(cur), TxRate: txRate.over(seen),
+		TxCommit: m.txCommit.Load(), TxAbort: m.txAbort.Load()}
 	if done := out.TxCommit + out.TxAbort; done > 0 {
 		out.TxMeanMS = float64(m.txNanos.Load()) / float64(done) / 1e6
 	}
-	groups := map[string]*streamGroupView{}
-	all := make([]streamView, 0, len(cur))
+	out.Groups = map[string]*streamGroupView{}
+	names := make([]string, 0, len(cur))
 	for name, t := range cur {
-		v := streamView{Name: name, Group: streamGroup(name), Totals: t, Rate: rates[name].over(seen)}
-		all = append(all, v)
-		g := groups[v.Group]
+		names = append(names, name)
+		group := streamGroup(name)
+		g := out.Groups[group]
 		if g == nil {
-			g = &streamGroupView{Group: v.Group}
-			groups[v.Group] = g
+			g = &streamGroupView{}
+			out.Groups[group] = g
 		}
 		g.Streams++
 		g.Totals.AppendRecords += t.AppendRecords
@@ -198,28 +193,17 @@ func (m *streamMetrics) view() streamsView {
 		g.Totals.ReadRecords += t.ReadRecords
 		g.Totals.BelowFloor += t.BelowFloor
 		g.Totals.OpenTx += t.OpenTx
-		g.Rate = g.Rate.plus(v.Rate)
+		g.Rate = g.Rate.plus(rates[name].over(seen))
 	}
-	for _, g := range groups {
-		out.Groups = append(out.Groups, *g)
-	}
-	slices.SortFunc(out.Groups, func(a, b streamGroupView) int {
-		return cmp.Or(cmp.Compare(b.Totals.AppendBytes, a.Totals.AppendBytes), cmp.Compare(a.Group, b.Group))
-	})
 	// Busiest first: by the middle window's write rate, steadier than the
 	// newest, then by bytes ever written.
-	slices.SortFunc(all, func(a, b streamView) int {
-		return cmp.Or(cmp.Compare(b.Rate.AppendBytes[1], a.Rate.AppendBytes[1]),
-			cmp.Compare(b.Totals.AppendBytes, a.Totals.AppendBytes), cmp.Compare(a.Name, b.Name))
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(cmp.Compare(rates[b].AppendBytes[1], rates[a].AppendBytes[1]),
+			cmp.Compare(cur[b].AppendBytes, cur[a].AppendBytes), cmp.Compare(a, b))
 	})
-	out.Top = all[:min(len(all), streamsTop)]
-	return out
-}
-
-func (c *Cluster) handleStreams(w http.ResponseWriter, _ *http.Request) {
-	if c.streamMetrics == nil {
-		writeJSON(w, streamsView{})
-		return
+	out.Top = map[string]streamView{}
+	for _, name := range names[:min(len(names), streamsTop)] {
+		out.Top[name] = streamView{Totals: cur[name], Rate: rates[name].over(seen)}
 	}
-	writeJSON(w, c.streamMetrics.view())
+	return out
 }

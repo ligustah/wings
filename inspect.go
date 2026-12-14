@@ -16,10 +16,8 @@ import (
 const statsInterval = 5 * time.Minute
 
 // The inspection API: a read-only view of the cluster served over HTTP when
-// Config.UI is set. It reports the live runtime state — workers, the pending
-// queue, a cluster summary — that lives only in the coordinator's memory, plus
-// the recorded runs; see runs.go for run detail. The handlers only read, under
-// the cluster's lock.
+// Config.UI is set. See dashboard.go for how the UI follows it; the handlers
+// only read, under the cluster's lock.
 
 // startUI serves the inspection API (and the embedded web UI) on addr.
 func (c *Cluster) startUI(addr string) error {
@@ -78,14 +76,8 @@ func (c *Cluster) logRuntimeStats() {
 
 func (c *Cluster) uiHandler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/status", c.handleStatus)
-	mux.HandleFunc("GET /api/workers", c.handleWorkers)
-	mux.HandleFunc("GET /api/booting", c.handleBooting)
-	mux.HandleFunc("GET /api/pending", c.handlePending)
-	mux.HandleFunc("GET /api/sched", c.handleSched)
-	mux.HandleFunc("GET /api/streams", c.handleStreams)
+	dashboard{state: c.dashState, store: c.inspectStore}.register(mux)
 	mux.HandleFunc("GET /api/metrics", c.handleMetrics)
-	runAPI{store: c.inspectStore}.register(mux)
 	// pprof on the same local endpoint: /debug/pprof/goroutine for a live
 	// goroutine profile by call site, /debug/pprof/trace for goroutine churn.
 	mux.HandleFunc("GET /debug/pprof/", pprof.Index)
@@ -93,7 +85,6 @@ func (c *Cluster) uiHandler() http.Handler {
 	mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
 	mux.HandleFunc("GET /debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
-	mux.Handle("GET /", uiStatic())
 	return mux
 }
 
@@ -117,7 +108,7 @@ type statusView struct {
 	SpentUSD float64 `json:"spentUSD,omitempty"`
 }
 
-func (c *Cluster) handleStatus(w http.ResponseWriter, _ *http.Request) {
+func (c *Cluster) viewStatus() statusView {
 	c.mu.Lock()
 	available := 0
 	for _, wk := range c.workers {
@@ -136,21 +127,18 @@ func (c *Cluster) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	c.mu.Unlock()
 	out.SpentUSD = c.spend.total(time.Now())
-	writeJSON(w, out)
+	return out
 }
 
 type workerView struct {
-	ID       string `json:"id"`
 	Kind     string `json:"kind"`
 	Inflight int    `json:"inflight"`
-	Blocked  int    `json:"blocked"`
-	Load     int    `json:"load"`
-	Draining bool   `json:"draining"`
+	Draining bool   `json:"draining,omitempty"`
 	// Emptying says its threads are being moved off it so it can be retired.
 	Emptying bool `json:"emptying,omitempty"`
 	// PricePerHour is what its machine costs, in US dollars; zero when not known.
 	PricePerHour float64    `json:"pricePerHour,omitempty"`
-	Dead         bool       `json:"dead"`
+	Dead         bool       `json:"dead,omitempty"`
 	IdleSince    *time.Time `json:"idleSince,omitempty"`
 	// Stats is the worker's latest report of its own resource use.
 	Stats *workerStats `json:"stats,omitempty"`
@@ -160,16 +148,15 @@ type workerView struct {
 	Advice *concurrencyAdvice `json:"advice,omitempty"`
 }
 
-func (c *Cluster) handleWorkers(w http.ResponseWriter, _ *http.Request) {
+// viewWorkers is the fleet, by worker id.
+func (c *Cluster) viewWorkers() map[string]workerView {
 	c.mu.Lock()
-	out := make([]workerView, 0, len(c.workers))
+	defer c.mu.Unlock()
+	out := make(map[string]workerView, len(c.workers))
 	for _, wk := range c.workers {
 		v := workerView{
-			ID:           wk.id,
 			Kind:         workerKind(wk),
 			Inflight:     wk.inflight,
-			Blocked:      wk.blocked,
-			Load:         wk.load(),
 			Draining:     wk.draining,
 			Emptying:     wk.vacating,
 			PricePerHour: wk.price(),
@@ -188,22 +175,17 @@ func (c *Cluster) handleWorkers(w http.ResponseWriter, _ *http.Request) {
 			t := wk.idleSince
 			v.IdleSince = &t
 		}
-		out = append(out, v)
+		out[wk.id] = v
 	}
-	c.mu.Unlock()
-	writeJSON(w, out)
+	return out
 }
 
 type pendingView struct {
-	ID      string `json:"id"`
 	Func    string `json:"fn,omitempty"`
 	Run     string `json:"run,omitempty"`
 	Thread  string `json:"thread,omitempty"`
 	Attempt int    `json:"attempt"`
 	Worker  string `json:"worker,omitempty"`
-	Blocked bool   `json:"blocked"`
-	Placed  bool   `json:"placed"`
-	Yielded bool   `json:"yielded"`
 	// State is one of queued, requeued, dispatched, running, blocked, evicted
 	// or yielded.
 	State   string    `json:"state"`
@@ -220,19 +202,21 @@ type pendingView struct {
 	StateBytes int64 `json:"stateBytes,omitempty"`
 }
 
-func (c *Cluster) handlePending(w http.ResponseWriter, _ *http.Request) {
+// viewPending is the jobs the coordinator holds, by job id, of one run unless
+// run is empty.
+func (c *Cluster) viewPending(run string) map[string]pendingView {
 	c.mu.Lock()
-	out := make([]pendingView, 0, len(c.pending))
+	defer c.mu.Unlock()
+	out := make(map[string]pendingView, len(c.pending))
 	for _, p := range c.pending {
+		if run != "" && p.job.Run != run {
+			continue
+		}
 		v := pendingView{
-			ID:         p.job.ID,
 			Func:       p.job.Func,
 			Run:        p.job.Run,
 			Thread:     p.job.Thread,
 			Attempt:    p.job.Attempt,
-			Blocked:    p.blocked,
-			Placed:     p.placed,
-			Yielded:    p.yield != nil,
 			State:      p.state(),
 			Since:      p.since,
 			Started:    p.started,
@@ -247,10 +231,9 @@ func (c *Cluster) handlePending(w http.ResponseWriter, _ *http.Request) {
 		if p.report != nil {
 			v.Report = &reportView{Report: *p.report, Rate: p.pace.rate(), ETA: p.pace.eta(*p.report)}
 		}
-		out = append(out, v)
+		out[p.job.ID] = v
 	}
-	c.mu.Unlock()
-	writeJSON(w, out)
+	return out
 }
 
 // reportView is a job's latest report, with Rate its units per second over the

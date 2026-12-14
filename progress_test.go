@@ -151,9 +151,7 @@ func TestAReportingCallShowsHowFarItIsAndWhenItWillFinish(t *testing.T) {
 
 	var seen *reportView
 	if !eventually(t, 20*time.Second, func() bool {
-		var pending []pendingView
-		getJSON(t, "http://"+c.uiAddr+"/api/pending", &pending)
-		for _, p := range pending {
+		for _, p := range getState(t, c.uiAddr, viewOverview, "").Pending {
 			if p.Func == "test.reports" && p.Report != nil && p.Report.Done >= 50 && !p.Report.ETA.IsZero() {
 				seen = p.Report
 				return true

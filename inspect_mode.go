@@ -10,8 +10,6 @@ import (
 
 	"github.com/ligustah/durable_streams/broker/embed"
 	"github.com/ligustah/durable_streams/dsclient"
-
-	"github.com/ligustah/wings/flow"
 )
 
 // Inspect serves the read-only UI and API over the recorded histories in a data
@@ -56,7 +54,8 @@ func serveInspector(dir, addr string, log *slog.Logger) (*inspectServer, error) 
 		_ = b.Close()
 		return nil, fmt.Errorf("wings: serve inspection on %s: %w", addr, err)
 	}
-	httpSrv := &http.Server{Handler: inspectHandler(dir, store)}
+	serving, stop := context.WithCancel(context.Background())
+	httpSrv := &http.Server{Handler: inspectHandler(dir, store), BaseContext: func(net.Listener) context.Context { return serving }}
 	go func() {
 		if err := httpSrv.Serve(lis); err != nil && err != http.ErrServerClosed {
 			log.Error("wings: inspection server stopped", "err", err)
@@ -67,6 +66,7 @@ func serveInspector(dir, addr string, log *slog.Logger) (*inspectServer, error) 
 		addr: lis.Addr().String(),
 		http: httpSrv,
 		close: func() error {
+			stop() // ends the live streams, which Shutdown would wait for
 			err := httpSrv.Shutdown(context.Background())
 			if cerr := b.Close(); err == nil {
 				err = cerr
@@ -76,20 +76,19 @@ func serveInspector(dir, addr string, log *slog.Logger) (*inspectServer, error) 
 	}, nil
 }
 
-// inspectHandler serves the same UI and run endpoints as the live coordinator,
-// minus the live-only views (no workers or pending queue in a post-mortem).
-func inspectHandler(dir string, store flow.Store) http.Handler {
+// inspectHandler serves the UI over a stopped run's histories: no workers and
+// nothing pending.
+func inspectHandler(dir string, store *inspectionStore) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, statusView{Target: "inspect", Dir: dir})
-	})
-	mux.HandleFunc("GET /api/workers", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, []workerView{})
-	})
-	mux.HandleFunc("GET /api/pending", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, []pendingView{})
-	})
-	runAPI{store: func() (flow.Store, error) { return store, nil }}.register(mux)
-	mux.Handle("GET /", uiStatic())
+	dashboard{
+		state: func(ctx context.Context, view, run string) dashState {
+			out := dashState{Status: statusView{Target: "inspect", Dir: dir}}
+			if err := out.readRuns(ctx, store, view, run); err != nil {
+				out.Error = err.Error()
+			}
+			return out
+		},
+		store: func() (*inspectionStore, error) { return store, nil },
+	}.register(mux)
 	return mux
 }
