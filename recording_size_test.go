@@ -95,8 +95,8 @@ func checkpointHome(t *testing.T, c *Cluster) bool {
 	return false
 }
 
-// A checkpoint arriving over a link too slow to carry one transaction within the
-// pull watch's graces is still arriving: the worker is kept, and the pull is not
+// A checkpoint arriving over a link too slow to carry anything that can be stored
+// within the pull watch's graces is still arriving: the worker is kept, and the pull is not
 // restarted from the beginning of the transaction.
 func TestASlowLinkCarryingABigCheckpointKeepsTheWorker(t *testing.T) {
 	if testing.Short() {
@@ -104,7 +104,9 @@ func TestASlowLinkCarryingABigCheckpointKeepsTheWorker(t *testing.T) {
 	}
 	defer func(w, i, f time.Duration) { pullWatchInterval, pullInterruptGrace, pullFaultGrace = w, i, f }(
 		pullWatchInterval, pullInterruptGrace, pullFaultGrace)
-	pullWatchInterval, pullInterruptGrace, pullFaultGrace = 200*time.Millisecond, time.Second, 2*time.Second
+	// The link delivers a snapshot every 0.7s, and a part of the transaction that
+	// can be stored only every 3.5s: the grace lies between the two.
+	pullWatchInterval, pullInterruptGrace, pullFaultGrace = 200*time.Millisecond, 2*time.Second, 4*time.Second
 	workerDialer = func(ctx context.Context, addr string) (net.Conn, error) {
 		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 		return slowConn{conn, 8 << 20}, err
