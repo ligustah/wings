@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -228,6 +229,48 @@ func TestReadEventsPagesAThread(t *testing.T) {
 	}
 	if pages < 2 {
 		t.Fatalf("expected more than one page, got %d", pages)
+	}
+}
+
+// THE POINT: a history reads backwards from its end a window at a time, every
+// event once, so a long thread opens on its latest events.
+func TestReadEventsBeforeWalksBackToTheStart(t *testing.T) {
+	store := NewMemStore()
+	ctx := context.Background()
+	const n = 250
+	err := Run(ctx, "back", func(c Context) error {
+		for i := range n {
+			if _, err := c.Effect(func() ([]byte, error) { return []byte{byte(i)}, nil }); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, WithStore(store))
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	info, err := InspectThread(ctx, store, "back", "main")
+	if err != nil {
+		t.Fatalf("InspectThread: %v", err)
+	}
+	var all []EventView
+	for before := info.End; before > 0; {
+		page, err := ReadEventsBefore(ctx, store, "back", "main", before, 100)
+		if err != nil {
+			t.Fatalf("ReadEventsBefore: %v", err)
+		}
+		if page.Next != before || page.From >= before {
+			t.Fatalf("page before %d covers %d to %d", before, page.From, page.Next)
+		}
+		all = append(slices.Clone(page.Events), all...)
+		before = page.From
+	}
+	forwards, err := ReadEvents(ctx, store, "back", "main", 0, 1000)
+	if err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	if len(all) < n || !reflect.DeepEqual(all, forwards.Events) {
+		t.Fatalf("read %d events backwards, want the %d read forwards", len(all), len(forwards.Events))
 	}
 }
 

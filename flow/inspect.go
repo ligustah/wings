@@ -92,7 +92,11 @@ func Status(ctx context.Context, store Store, run, thread string) (string, error
 	if err != nil {
 		return "", err
 	}
-	return statusFromEvents(tail), nil
+	info := NewThreadInfo(thread)
+	for _, e := range tail {
+		info.Add(e)
+	}
+	return info.Status, nil
 }
 
 // ThreadInfo is a thread's header without its events: what it runs and how it
@@ -107,50 +111,71 @@ type ThreadInfo struct {
 	// event: when it ended, for a thread that has.
 	Start time.Time `json:"start,omitzero"`
 	Last  time.Time `json:"last,omitzero"`
+	// End is the offset after the thread's latest event: where [ReadEvents]
+	// picks up what is recorded next.
+	End int64 `json:"end"`
 }
 
-// EventPage is a window of a thread's decoded events, with a cursor to the next.
-// Done is set once the window reached the end of the history.
+// NewThreadInfo returns the header of a thread with nothing recorded yet.
+func NewThreadInfo(id string) ThreadInfo {
+	info := ThreadInfo{ID: id, Status: "running"}
+	if i := strings.LastIndex(id, "."); i >= 0 {
+		info.Parent = id[:i]
+	}
+	return info
+}
+
+// Add folds the thread's next event into its header.
+func (t *ThreadInfo) Add(e EventAt) {
+	ev := e.Event
+	at := ev.GetTimestamp().AsTime()
+	if t.Start.IsZero() {
+		t.Start = at
+	}
+	t.Last = at
+	t.End = e.Offset + 1
+	t.Attempts = max(t.Attempts, ev.GetAttempt())
+	if start := ev.GetRunStart(); start != nil {
+		t.Status = "running"
+		if t.Fn == "" {
+			t.Fn = start.GetFunction()
+		}
+	}
+	if end := ev.GetRunEnd(); end != nil {
+		if s := statusName(end.GetStatus()); s != "" {
+			t.Status = s
+		}
+	}
+}
+
+// EventPage is a window of a thread's decoded events. The window starts at
+// offset From and ends before Next; Done is set when it reached the end of the
+// history.
 type EventPage struct {
 	Events []EventView `json:"events"`
+	From   int64       `json:"from"`
 	Next   int64       `json:"next"`
 	Done   bool        `json:"done"`
 }
 
-// InspectThread reads a thread's header — what it runs and its status — from the
-// head and tail of its history, without decoding all of it. Its function comes
-// from the first RunStart, its status from the last RunEnd, and its attempt count
-// from the last event (attempts only ever climb). For a run view that lists a
-// run's threads and pages their events with [ReadEvents] rather than holding them.
+// InspectThread reads a thread's header from the head and tail of its history,
+// without decoding all of it.
 func InspectThread(ctx context.Context, store Store, run, thread string) (ThreadInfo, error) {
-	info := ThreadInfo{ID: thread, Status: "running"}
-	if i := strings.LastIndex(thread, "."); i >= 0 {
-		info.Parent = thread[:i]
-	}
-	head, err := headEvents(ctx, store, run, thread, headWindow)
+	info := NewThreadInfo(thread)
+	head, err := store.Read(ctx, run, thread, 0, headWindow)
 	if err != nil {
-		return ThreadInfo{}, err
+		return ThreadInfo{}, fmt.Errorf("flow: read head of thread %s of run %s: %w", thread, run, err)
 	}
-	if len(head) > 0 {
-		info.Start = head[0].GetTimestamp().AsTime()
-	}
-	for _, ev := range head {
-		if start := ev.GetRunStart(); start != nil && start.GetFunction() != "" {
-			info.Fn = start.GetFunction()
-			break
-		}
+	for _, e := range head {
+		info.Add(e)
 	}
 	tail, err := tailEvents(ctx, store, run, thread, statusWindow)
 	if err != nil {
 		return ThreadInfo{}, err
 	}
-	info.Status = statusFromEvents(tail)
-	if len(tail) > 0 {
-		info.Last = tail[len(tail)-1].GetTimestamp().AsTime()
-	}
-	for _, ev := range tail {
-		if a := ev.GetAttempt(); a > info.Attempts {
-			info.Attempts = a
+	for _, e := range tail {
+		if e.Offset >= info.End {
+			info.Add(e)
 		}
 	}
 	return info, nil
@@ -191,66 +216,72 @@ func ReadEvents(ctx context.Context, store Store, run, thread string, from int64
 	if err != nil {
 		return EventPage{}, fmt.Errorf("flow: read thread %s of run %s at %d: %w", thread, run, from, err)
 	}
-	page := EventPage{Next: from, Done: len(batch) < limit}
+	page := EventPage{From: from, Next: from, Done: len(batch) < limit}
 	for _, e := range batch {
-		page.Next = e.Offset + 1
-		if e.Event.GetRunStart() != nil || e.Event.GetRunEnd() != nil {
-			continue // markers are not events; skip them but advance the cursor
-		}
-		page.Events = append(page.Events, eventView(e.Event))
+		page.add(e)
 	}
 	return page, nil
 }
 
-// statusFromEvents returns the status the last RunEnd names, or "running" when
-// none is present, matching how [threadView] decides a thread's status.
-func statusFromEvents(events []*protos.Event) string {
-	status := "running"
-	for _, ev := range events {
-		if end := ev.GetRunEnd(); end != nil {
-			if s := statusName(end.GetStatus()); s != "" {
-				status = s
-			}
-		}
+// ReadEventsBefore returns the page of a thread's decoded events that ends
+// before offset before, for reading a history backwards from its end; pass the
+// page's From to read the one before it, until that is zero. It covers limit
+// offsets, some of which may hold no event of the thread's.
+func ReadEventsBefore(ctx context.Context, store Store, run, thread string, before int64, limit int) (EventPage, error) {
+	if limit <= 0 {
+		limit = 200
 	}
-	return status
+	before = max(0, before)
+	page := EventPage{From: max(0, before-int64(limit)), Next: before}
+	if before == 0 {
+		return page, nil
+	}
+	batch, err := store.Read(ctx, run, thread, page.From, limit)
+	if err != nil {
+		return EventPage{}, fmt.Errorf("flow: read thread %s of run %s before %d: %w", thread, run, before, err)
+	}
+	for _, e := range batch {
+		if e.Offset >= before {
+			break
+		}
+		page.add(e)
+	}
+	page.Next = before
+	return page, nil
 }
 
-// headEvents returns up to the first n events of a thread.
-func headEvents(ctx context.Context, store Store, run, thread string, n int) ([]*protos.Event, error) {
-	batch, err := store.Read(ctx, run, thread, 0, n)
-	if err != nil {
-		return nil, fmt.Errorf("flow: read head of thread %s of run %s: %w", thread, run, err)
+// add appends an event to the page. A run's start and end only move the cursor.
+func (p *EventPage) add(e EventAt) {
+	p.Next = e.Offset + 1
+	if e.Event.GetRunStart() != nil || e.Event.GetRunEnd() != nil {
+		return
 	}
-	out := make([]*protos.Event, len(batch))
-	for i, e := range batch {
-		out[i] = e.Event
-	}
-	return out, nil
+	p.Events = append(p.Events, eventView(e.Event))
 }
 
 // tailEvents returns up to the last n events of a thread, from the [Tailer]
-// capability when the store has it and the whole history sliced otherwise.
-func tailEvents(ctx context.Context, store Store, run, thread string, n int) ([]*protos.Event, error) {
+// capability when the store has it and the whole history otherwise.
+func tailEvents(ctx context.Context, store Store, run, thread string, n int) ([]EventAt, error) {
 	if t, ok := store.(Tailer); ok {
 		batch, err := t.Tail(ctx, run, thread, n)
 		if err != nil {
 			return nil, fmt.Errorf("flow: tail thread %s of run %s: %w", thread, run, err)
 		}
-		out := make([]*protos.Event, len(batch))
-		for i, e := range batch {
-			out[i] = e.Event
+		return batch, nil
+	}
+	var all []EventAt
+	for from := int64(0); ; {
+		batch, err := store.Read(ctx, run, thread, from, 512)
+		if err != nil {
+			return nil, fmt.Errorf("flow: read thread %s of run %s: %w", thread, run, err)
 		}
-		return out, nil
+		if len(batch) == 0 {
+			return all, nil
+		}
+		from = batch[len(batch)-1].Offset + 1
+		all = append(all, batch...)
+		all = all[max(0, len(all)-n):]
 	}
-	events, err := store.Events(ctx, run, thread)
-	if err != nil {
-		return nil, fmt.Errorf("flow: read thread %s of run %s: %w", thread, run, err)
-	}
-	if len(events) > n {
-		events = events[len(events)-n:]
-	}
-	return events, nil
 }
 
 // ListRuns names the runs with recorded history in store, which must implement
@@ -361,7 +392,7 @@ func eventView(ev *protos.Event) EventView {
 		if data, err := unpackResult(p.GetResult()); err != nil {
 			v.Error = err.Error()
 		} else {
-			v.Value = formatValue(data)
+			v.Value = FormatProgress(data)
 		}
 	case *protos.ForkEvent:
 		v.Kind, v.Detail = "fork", p.GetThreadId()
@@ -373,7 +404,7 @@ func eventView(ev *protos.Event) EventView {
 		if data, err := unpackResult(p.GetResult()); err != nil {
 			v.Error = err.Error()
 		} else {
-			v.Value = formatValue(data)
+			v.Value = FormatProgress(data)
 		}
 	case *protos.SleepEvent:
 		v.Kind, v.Detail = "sleep", p.GetDuration().AsDuration().String()
@@ -384,7 +415,7 @@ func eventView(ev *protos.Event) EventView {
 		if data, err := unpackResult(p.GetResult()); err != nil {
 			v.Error = err.Error()
 		} else {
-			v.Value = formatValue(data)
+			v.Value = FormatProgress(data)
 		}
 	case *protos.ChannelSendEvent:
 		v.Kind = "send"
@@ -415,9 +446,6 @@ func eventView(ev *protos.Event) EventView {
 
 const valueCap = 2048
 
-// formatValue renders a recorded value for display: printable UTF-8 as text,
-// anything else as hex, each truncated near valueCap bytes with a "… (+N bytes)"
-// marker.
 // FormatProgress renders a checkpoint [Context.Heartbeat] recorded, for display
 // the way [EventView] renders a recorded value.
 func FormatProgress(b []byte) string {
@@ -427,6 +455,9 @@ func FormatProgress(b []byte) string {
 	return formatValue(b)
 }
 
+// formatValue renders a recorded value for display: printable UTF-8 as text,
+// anything else as hex, each truncated near valueCap bytes with a "… (+N bytes)"
+// marker.
 func formatValue(b []byte) string {
 	if len(b) == 0 {
 		return ""

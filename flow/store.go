@@ -296,25 +296,28 @@ func (s *streamStore) Tail(ctx context.Context, run, thread string, n int) ([]Ev
 	if info.NewestCommitted < 0 {
 		return nil, nil
 	}
-	from := info.NewestCommitted - int64(n) + 1
-	if from < 0 {
-		from = 0
+	// Offsets are sparse: a transaction's markers take some. Look further back
+	// until n events are found.
+	for span := int64(n); ; span *= 4 {
+		from := max(0, info.NewestCommitted-span+1)
+		var out []EventAt
+		for next := from; next <= info.NewestCommitted; {
+			recs, err := st.Read(ctx, next, int(min(span, 512)))
+			if err != nil {
+				return nil, fmt.Errorf("flow: read %s at %d: %w", name, next, err)
+			}
+			if len(recs) == 0 {
+				break
+			}
+			for _, r := range recs {
+				out = append(out, EventAt{Event: r.Record, Offset: r.Offset})
+				next = r.Offset + 1
+			}
+		}
+		if len(out) >= n || from == 0 {
+			return out[max(0, len(out)-n):], nil
+		}
 	}
-	var out []EventAt
-	for from <= info.NewestCommitted {
-		recs, err := st.Read(ctx, from, n)
-		if err != nil {
-			return nil, fmt.Errorf("flow: read %s at %d: %w", name, from, err)
-		}
-		if len(recs) == 0 {
-			break
-		}
-		for _, r := range recs {
-			out = append(out, EventAt{Event: r.Record, Offset: r.Offset})
-			from = r.Offset + 1
-		}
-	}
-	return out, nil
 }
 
 func (s *streamStore) Events(ctx context.Context, run, thread string) ([]*protos.Event, error) {
