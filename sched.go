@@ -297,9 +297,8 @@ func (s *schedStats) view() schedView {
 	ordered := append(slices.Clone(s.samples[s.next:]), s.samples[:s.next]...)
 
 	type wacc struct {
-		run, blk, q float64
-		idle, n     int
-		slots       int
+		run, blk, q    float64
+		slots, idle, n int
 	}
 	workers := map[string]*wacc{}
 	type facc struct{ run, blk, q, un float64 }
@@ -316,7 +315,7 @@ func (s *schedStats) view() schedView {
 			a.run += float64(wc.Running)
 			a.blk += float64(wc.Blocked)
 			a.q += float64(wc.Queued)
-			a.slots = wc.slots
+			a.slots += wc.slots
 			if wc.Running == 0 && wc.Queued == 0 {
 				a.idle++
 			}
@@ -338,7 +337,7 @@ func (s *schedStats) view() schedView {
 		v := schedWorkerView{Busy: a.run / n, Blocked: a.blk / n, Queued: a.q / n,
 			Idle: float64(a.idle) / n, CPU: map[int64]float64{}}
 		if a.slots > 0 {
-			u := a.run / n / float64(a.slots)
+			u := a.run / float64(a.slots)
 			v.Utilization = &u
 		}
 		for _, r := range s.res[id] {

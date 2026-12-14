@@ -90,6 +90,20 @@ func TestSchedRingStaysBounded(t *testing.T) {
 	}
 }
 
+// A worker sizing itself gives slots up; what it ran on the ones it had counts
+// against those.
+func TestUtilizationIsOfTheSlotsThereWere(t *testing.T) {
+	s := newSchedStats()
+	t0 := time.Now()
+	for i, slots := range []int{8, 8, 4} {
+		s.add(schedSample{At: t0.Add(time.Duration(i) * time.Second),
+			Workers: map[string]workerCount{"w": {schedCounts: schedCounts{Running: slots}, slots: slots}}})
+	}
+	if u := s.view().Workers["w"].Utilization; u == nil || *u != 1 {
+		t.Fatalf("utilization %v of a worker always full, want 1", u)
+	}
+}
+
 func TestSchedResourcesAgeOut(t *testing.T) {
 	s := newSchedStats()
 	t0 := time.Now()
