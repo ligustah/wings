@@ -13,7 +13,8 @@ import (
 // Packing empties the workers whose threads the others have room for, and the
 // autoscaler retires each once it is empty: a node costs the same busy or idle,
 // so fewer, fuller nodes cost less. Nothing more is placed on such a worker, and
-// its threads leave one by one, each when moving it is cheap. One that went idle
+// its threads leave one by one, each when moving it is cheap or costs less than
+// waiting for it (worthRedoing). One that went idle
 // on its own is left to the idle timeout.
 
 // packAfter is how long a worker must have been emptiable before it is
@@ -35,19 +36,28 @@ const (
 // retired and then launched again costs a boot. Call with mu held.
 func (c *Cluster) packAfterLocked() time.Duration { return max(packAfter, c.bootTime) }
 
-// packCost is what moving a job costs, and whether it can move at all. A
-// thread parked on a channel in p2p cannot: only its worker can wake it. Nor
-// can one placed within settle, so a thread is not moved on and on.
+// packCost is what moving a job costs, and whether it is cheap enough to move:
+// one that would redo more than packMaxRedo is not.
 func (c *Cluster) packCost(p *pendingJob, now time.Time, settle time.Duration) (bytes int64, ok bool) {
+	redo, ok := c.movable(p, now, settle)
+	return p.stateBytes, ok && redo <= packMaxRedo
+}
+
+// movable reports whether a job can move at all, and the work the move would
+// have it do again: for a running thread, the time since its history last grew
+// or it last checkpointed. A thread parked on a channel in p2p cannot move: only
+// its worker can wake it. Nor can one placed within settle, so a thread is not
+// moved on and on.
+func (c *Cluster) movable(p *pendingJob, now time.Time, settle time.Duration) (redo time.Duration, ok bool) {
 	switch {
 	case p.yield != nil || p.finished() || p.incomplete:
 		return 0, false
 	case !p.since.IsZero() && now.Sub(p.since) < settle:
 		return 0, false
 	case p.started.IsZero():
-		return p.stateBytes, true
+		return 0, true
 	case p.blocked:
-		return p.stateBytes, !c.pinned(p)
+		return 0, !c.pinned(p)
 	}
 	last := p.started
 	for _, t := range []time.Time{p.historyAt, p.checkpointAt} {
@@ -55,7 +65,63 @@ func (c *Cluster) packCost(p *pendingJob, now time.Time, settle time.Duration) (
 			last = t
 		}
 	}
-	return p.stateBytes, now.Sub(last) <= packMaxRedo
+	return now.Sub(last), true
+}
+
+// worthRedoing picks the running threads of a worker being emptied that cost
+// less to move than to wait for. The worker is kept until its last thread
+// finishes, its slots paid for all along; a moved thread instead redoes its
+// work since it last checkpointed on a slot elsewhere. Threads are taken from
+// the one due to finish last for as long as that saves slot time; one that
+// cannot move keeps the worker regardless. While a thread has not reported
+// enough to tell when it will finish, none is picked. Call with mu held.
+func (c *Cluster) worthRedoing(w *workerConn, jobs []*pendingJob, now time.Time, settle time.Duration) []*pendingJob {
+	type thread struct {
+		p          *pendingJob
+		left, redo time.Duration
+	}
+	var (
+		threads []thread
+		kept    time.Duration // until the threads that cannot move are done
+	)
+	for _, p := range jobs {
+		redo, ok := c.movable(p, now, settle)
+		if p.finished() || p.started.IsZero() || ok && p.blocked {
+			continue // moved without redoing anything
+		}
+		var eta time.Time
+		if p.report != nil {
+			eta = p.pace.eta(*p.report)
+		}
+		if eta.IsZero() {
+			return nil
+		}
+		left := max(0, eta.Sub(now))
+		if !ok {
+			kept = max(kept, left)
+			continue
+		}
+		threads = append(threads, thread{p, left, redo * time.Duration(max(1, p.weight))})
+	}
+	slices.SortFunc(threads, func(a, b thread) int { return cmp.Compare(b.left, a.left) })
+	slots := time.Duration(max(1, c.slotsOf(w)))
+	var redone, best time.Duration
+	picked := 0
+	for i, t := range threads {
+		redone += t.redo
+		until := kept
+		if i+1 < len(threads) {
+			until = max(until, threads[i+1].left)
+		}
+		if saved := slots*(threads[0].left-until) - redone; saved > best {
+			best, picked = saved, i+1
+		}
+	}
+	out := make([]*pendingJob, picked)
+	for i := range picked {
+		out[i] = threads[i].p
+	}
+	return out
 }
 
 // pinned reports whether a job can wake only where it is: a thread parked on a
@@ -172,9 +238,10 @@ func (c *Cluster) pack(now time.Time) {
 				"worker", w.id, "jobs", len(on[w]))
 		}
 		e := emptying{w: w}
+		redo := c.worthRedoing(w, on[w], now, settle)
 		for _, p := range on[w] {
 			switch _, ok := c.packCost(p, now, settle); {
-			case !ok:
+			case !ok && !slices.Contains(redo, p):
 			case p.started.IsZero():
 				e.queued = append(e.queued, p)
 			case now.Sub(p.askedBack) >= packAskAgain:

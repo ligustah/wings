@@ -294,7 +294,9 @@ var Simulate = flow.Define(simulate, flow.WithResources(flow.Resources{Cores: 1,
 While the fleet is above its floor, wings also packs it: workers whose threads fit
 in the room the others have get no more work, their threads move off one by one,
 each just after it checkpoints, and each worker is retired once empty, without
-waiting out `-idle-timeout`. These moves show as "packed" on the Overview.
+waiting out `-idle-timeout`. A thread that rarely checkpoints moves anyway when the
+work it would redo costs less than the worker's slots idling until it finishes,
+which wings reckons from its `ctx.Report` progress. These moves show as "packed" on the Overview.
 
 A plain `-workers N` is the same policy with floor and ceiling at N — a fixed fleet is
 *maintained*, so a worker that dies or is preempted is replaced.
