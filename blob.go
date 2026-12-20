@@ -33,10 +33,12 @@ const (
 	// blobAppend is how many chunks go in one append, keeping each well under
 	// maxMessage.
 	blobAppend = 16
-	// blobWait bounds how long a read waits for a blob still on its way.
-	blobWait = 2 * time.Minute
-	blobPoll = 100 * time.Millisecond
+	blobPoll   = 100 * time.Millisecond
 )
+
+// blobWait is how long a read waits for a blob with no byte of it arriving. A
+// var so tests can shorten it.
+var blobWait = 2 * time.Minute
 
 var blobMagic = [8]byte{'w', 'i', 'n', 'g', 's', 'b', 'l', 'b'}
 
@@ -52,40 +54,59 @@ func blobTrailer(b flow.Blob) []byte {
 // readBlob returns the first whole copy of b on client, or complete=false while
 // none is there yet.
 func readBlob(ctx context.Context, client *dsclient.Client, b flow.Blob) (data []byte, complete bool, err error) {
-	name := blobStream(b)
-	ok, err := flow.StreamAvailable(ctx, client, name)
-	if err != nil || !ok {
-		return nil, false, err
+	r := blobRead{b: b}
+	complete, err = r.next(ctx, client)
+	return r.buf, complete, err
+}
+
+// blobRead reads a blob a call at a time, each going on from where the last
+// stopped, so a copy still arriving is not read again from its start.
+type blobRead struct {
+	b    flow.Blob
+	buf  []byte
+	from int64
+}
+
+// next reads what has arrived since the last call and reports whether buf now
+// holds the whole first copy.
+func (r *blobRead) next(ctx context.Context, client *dsclient.Client) (complete bool, err error) {
+	name := blobStream(r.b)
+	if r.from == 0 {
+		ok, err := flow.StreamAvailable(ctx, client, name)
+		if err != nil || !ok {
+			return false, err
+		}
 	}
 	st, err := eventStream[flow.Bytes](client, name)
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
-	trailer := blobTrailer(b)
-	buf := make([]byte, 0, b.Size)
-	var from int64
+	trailer := blobTrailer(r.b)
+	if r.buf == nil {
+		r.buf = make([]byte, 0, r.b.Size)
+	}
 	for {
-		recs, err := st.Read(ctx, from, recordBatch)
+		recs, err := st.Read(ctx, r.from, recordBatch)
 		if err != nil {
 			if errors.Is(err, dsclient.ErrStreamNotPlacedYet) || errors.Is(err, dsclient.ErrPartitionNotBuiltYet) {
-				return nil, false, nil
+				return false, nil
 			}
-			return nil, false, fmt.Errorf("wings: read %s: %w", name, err)
+			return false, fmt.Errorf("wings: read %s: %w", name, err)
 		}
 		if len(recs) == 0 {
-			return nil, false, nil
+			return false, nil
 		}
-		for _, r := range recs {
-			from = r.Offset + 1
-			if int64(len(buf)) == b.Size {
-				if !bytes.Equal(r.Record, trailer) {
-					return nil, false, fmt.Errorf("wings: %s holds more than its %d bytes", name, b.Size)
+		for _, rec := range recs {
+			if int64(len(r.buf)) == r.b.Size {
+				if !bytes.Equal(rec.Record, trailer) {
+					return false, fmt.Errorf("wings: %s holds more than its %d bytes", name, r.b.Size)
 				}
-				return buf, true, nil
+				return true, nil
 			}
-			buf = append(buf, r.Record...)
-			if int64(len(buf)) > b.Size {
-				return nil, false, fmt.Errorf("wings: %s holds more than its %d bytes", name, b.Size)
+			r.from = rec.Offset + 1
+			r.buf = append(r.buf, rec.Record...)
+			if int64(len(r.buf)) > r.b.Size {
+				return false, fmt.Errorf("wings: %s holds more than its %d bytes", name, r.b.Size)
 			}
 		}
 	}
@@ -143,18 +164,23 @@ func writeBlob(ctx context.Context, client *dsclient.Client, producerID string, 
 	return nil
 }
 
-// awaitBlob reads b from client, waiting up to blobWait for a copy still on its
-// way. want, when set, is called once before the first wait.
+// awaitBlob reads b from client, waiting for a copy still on its way for as
+// long as its bytes keep arriving, and up to blobWait for each next one. want,
+// when set, is called once before the first wait.
 func awaitBlob(ctx context.Context, client *dsclient.Client, b flow.Blob, want func() error) ([]byte, error) {
-	deadline := time.Now().Add(blobWait)
+	r := blobRead{b: b}
+	have, since := 0, time.Now()
 	asked := false
 	for {
-		data, ok, err := readBlob(ctx, client, b)
+		ok, err := r.next(ctx, client)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
-			return data, nil
+			return r.buf, nil
+		}
+		if len(r.buf) > have {
+			have, since = len(r.buf), time.Now()
 		}
 		if want != nil && !asked {
 			if err := want(); err != nil {
@@ -162,8 +188,11 @@ func awaitBlob(ctx context.Context, client *dsclient.Client, b flow.Blob, want f
 			}
 			asked = true
 		}
-		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("wings: blob %s has not arrived after %s; it was never stored, or it was pruned", b, blobWait)
+		if time.Since(since) >= blobWait {
+			if have == 0 {
+				return nil, fmt.Errorf("wings: blob %s has not arrived after %s; it was never stored, or it was pruned", b, blobWait)
+			}
+			return nil, fmt.Errorf("wings: blob %s stopped arriving: %d of its %d bytes came, then none for %s", b, have, b.Size, blobWait)
 		}
 		if err := pause(ctx, blobPoll); err != nil {
 			return nil, err

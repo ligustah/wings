@@ -5,6 +5,10 @@ import (
 	"crypto/sha256"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ligustah/durable_streams/broker/embed"
+	"github.com/ligustah/durable_streams/dsclient"
 
 	"github.com/ligustah/wings/flow"
 )
@@ -137,5 +141,81 @@ func crossBlobs(t *testing.T, c *Cluster) {
 	})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+}
+
+// THE POINT: a blob still arriving is waited for however long its copy takes,
+// as long as its bytes keep coming: many fresh workers pulling large blobs over
+// one slow uplink each take longer than blobWait, but none stalls for it. A
+// copy that stops coming in fails once blobWait passes without a byte.
+func TestABlobStillArrivingIsWaitedFor(t *testing.T) {
+	defer func(w time.Duration) { blobWait = w }(blobWait)
+	blobWait = 300 * time.Millisecond
+
+	b, err := embed.StartInProcess(embed.InProcessConfig{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	client := dsclient.Wrap(b.Client())
+	ctx := t.Context()
+
+	data := blobBytes(3, 10*64)
+	blob := flow.Blob{SHA256: sha256.Sum256(data), Size: int64(len(data))}
+	if err := ensureStream(ctx, client, blobStream(blob)); err != nil {
+		t.Fatal(err)
+	}
+	st, err := eventStream[flow.Bytes](client, blobStream(blob))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trickle := func(chunks int) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			for i := range chunks {
+				if _, err := st.Append(ctx, []flow.Bytes{data[i*64 : (i+1)*64]}); err != nil {
+					done <- err
+					return
+				}
+				time.Sleep(blobWait / 3)
+			}
+			if chunks == 10 {
+				_, err := st.Append(ctx, []flow.Bytes{blobTrailer(blob)})
+				done <- err
+				return
+			}
+			done <- nil
+		}()
+		return done
+	}
+
+	start := time.Now()
+	done := trickle(10)
+	got, err := awaitBlob(ctx, client, blob, nil)
+	if err != nil {
+		t.Fatalf("a blob arriving for %s, longer than blobWait, was given up on: %v", time.Since(start), err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("the blob read as different bytes")
+	}
+
+	stalled := blobBytes(4, 10*64)
+	blob = flow.Blob{SHA256: sha256.Sum256(stalled), Size: int64(len(stalled))}
+	data = stalled
+	if err := ensureStream(ctx, client, blobStream(blob)); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = eventStream[flow.Bytes](client, blobStream(blob)); err != nil {
+		t.Fatal(err)
+	}
+	done = trickle(4)
+	if _, err := awaitBlob(ctx, client, blob, nil); err == nil || !strings.Contains(err.Error(), "stopped arriving") {
+		t.Fatalf("a copy that stopped coming in was read as %v, want it to stop arriving", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
