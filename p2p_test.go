@@ -504,11 +504,19 @@ func TestP2PRecoveryReadsResultStreams(t *testing.T) {
 		t.Fatalf("call work: %v", err)
 	}
 
+	// The call returns before its completion is journaled.
 	var left []*recoveredJob
-	for _, e := range readJournal(t, c) {
-		if e.Kind == journalCompleted {
-			left = append(left, &recoveredJob{job: jobEnvelope{ID: e.Job}})
+	eventually(t, 10*time.Second, func() bool {
+		left = left[:0]
+		for _, e := range readJournal(t, c) {
+			if e.Kind == journalCompleted {
+				left = append(left, &recoveredJob{job: jobEnvelope{ID: e.Job}})
+			}
 		}
+		return len(left) > 0
+	})
+	if len(left) == 0 {
+		t.Fatal("the finished call was never journaled as completed")
 	}
 	settled, err := c.mirroredResults(ctx, left)
 	if err != nil {
