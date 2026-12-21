@@ -205,7 +205,7 @@ func (s *Selector) waitReady(ctx Context, t *threadState) (int, error) {
 		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())})
 
 		if !parked {
-			parked, resume = true, t.parkOn(ctx, WaitSelect, "", 0)
+			parked, resume = true, t.park(ctx, WaitSelect)
 		}
 		if chosen, _, _ := reflect.Select(cases); chosen == done {
 			_ = resume(t.base())

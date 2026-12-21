@@ -89,7 +89,7 @@ func (f *Future[Out]) Await(ctx Context) (Out, error) {
 	select {
 	case <-f.done:
 	default:
-		resume := f.parent.park(ctx, WaitJoin)
+		resume := f.parent.parkOn(ctx, Wait{On: WaitJoin, Joins: f.thread.ID})
 		select {
 		case <-f.done:
 		case <-ctx.Done():

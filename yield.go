@@ -187,7 +187,7 @@ func yieldOf(ctx context.Context, err error) *yieldEnvelope {
 		return &yieldEnvelope{Ready: true}
 	}
 	if u, ok := errors.AsType[*unloadError](context.Cause(ctx)); ok && errors.Is(err, context.Canceled) {
-		return &yieldEnvelope{Wait: u.wait.On, Channel: u.wait.Channel, Seq: u.wait.Seq}
+		return &yieldEnvelope{Wait: u.wait.On, Channel: u.wait.Channel, Seq: u.wait.Seq, Joins: u.wait.Joins}
 	}
 	// An eviction the worker could not reload (its context ended, or the channel
 	// went away) falls back to a yield the coordinator holds, like an unload.
@@ -246,10 +246,17 @@ func (c *Cluster) wake(p *pendingJob, why string) {
 	c.move(p, why, reason, false, false)
 }
 
-// yieldSettled reports whether a channel wait was already satisfied when the
-// yield arrived — the value, consume, or close landed while the attempt was
-// unloading, so woke nobody. Such a job must be woken at once.
+// yieldSettled reports whether a wait was already satisfied when the yield
+// arrived — the joined thread's answer, or the value, consume, or close, landed
+// while the attempt was unloading, so woke nobody. Such a job must be woken at
+// once.
 func (c *Cluster) yieldSettled(p *pendingJob, y *yieldEnvelope) bool {
+	if y.Wait == flow.WaitJoin && y.Joins != "" {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, kept := p.answers[callKey(y.Joins, 0)]
+		return kept
+	}
 	if y.Channel == "" {
 		return false
 	}

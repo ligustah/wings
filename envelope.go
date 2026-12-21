@@ -144,6 +144,7 @@ type yieldEnvelope struct {
 	Wait    string    `json:"wait,omitempty"`
 	Channel string    `json:"channel,omitempty"`
 	Seq     uint64    `json:"seq,omitempty"`
+	Joins   string    `json:"joins,omitempty"`
 	// Ready says the job waits on nothing: it was handed back for want of a slot
 	// and runs again at once, elsewhere.
 	Ready bool `json:"ready,omitempty"`

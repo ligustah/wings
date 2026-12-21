@@ -843,7 +843,7 @@ func (cs *chanState) awaitTaken(ctx context.Context, t *threadState, id string, 
 		cs.mu.Unlock()
 
 		if !parked {
-			parked, resume = true, t.parkOn(ctx, WaitSend, id, item.seq)
+			parked, resume = true, t.parkOn(ctx, Wait{On: WaitSend, Channel: id, Seq: item.seq})
 		}
 		select {
 		case <-wait:
@@ -889,7 +889,7 @@ func (cs *chanState) awaitAny(ctx context.Context, t *threadState, id string, re
 		cs.mu.Unlock()
 
 		if !parked {
-			parked, resume = true, t.parkOn(ctx, WaitRecv, id, recvSeq)
+			parked, resume = true, t.parkOn(ctx, Wait{On: WaitRecv, Channel: id, Seq: recvSeq})
 		}
 		select {
 		case <-wait:

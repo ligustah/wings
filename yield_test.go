@@ -1,6 +1,7 @@
 package wings
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -202,5 +203,37 @@ func TestAParentUnloadedOnAJoinIsWokenByItsChild(t *testing.T) {
 	}
 	if n := joining.children.Load(); n != 1 {
 		t.Fatalf("the child ran %d times, want 1: the woken parent is answered from the kept result", n)
+	}
+}
+
+// THE POINT: a parent unloaded on a join whose answer was already kept — its
+// follower too slow to hand the answer over before the unload — is woken at once
+// rather than left waiting for a thread that has already finished.
+func TestAJoinUnloadedWithItsAnswerKeptIsWoken(t *testing.T) {
+	oldUnload, oldReport, oldRelist := unloadAfter, parkReport, historyRelist
+	unloadAfter, parkReport, historyRelist = 150*time.Millisecond, 20*time.Millisecond, time.Second
+	t.Cleanup(func() { unloadAfter, parkReport, historyRelist = oldUnload, oldReport, oldRelist })
+	joining.attempts.Store(0)
+	joining.children.Store(0)
+
+	c := start(t, Config{Target: InProcess(), Workers: 1, Concurrency: 1})
+	name := "test-join-kept-" + strconv.FormatUint(runSeq.Add(1), 36)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var got string
+	err := c.Run(ctx, name, func(ctx flow.Context) error {
+		var err error
+		got, err = ctx.Go(awaitsASlowChild, 0).Await(ctx)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got != "finished" {
+		t.Fatalf("got %q, want the child's result", got)
+	}
+	if n := joining.children.Load(); n != 1 {
+		t.Fatalf("the child ran %d times, want 1", n)
 	}
 }

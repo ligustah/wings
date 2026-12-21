@@ -11,6 +11,8 @@ type Wait struct {
 	// or send number, so a holder can tell whether the wait has been answered.
 	Channel string
 	Seq     uint64
+	// Joins is the thread a wait on a join is for.
+	Joins string
 }
 
 // What a thread can wait on.
@@ -36,10 +38,11 @@ type Parker interface {
 func WithParker(p Parker) RunOption { return func(o *runOptions) { o.parker = p } }
 
 func (t *threadState) park(ctx context.Context, on string) func(ctx context.Context) error {
-	return t.parkOn(ctx, on, "", 0)
+	return t.parkOn(ctx, Wait{On: on})
 }
 
-func (t *threadState) parkOn(ctx context.Context, on, channel string, seq uint64) func(ctx context.Context) error {
+// parkOn parks for w, filling in the run and thread.
+func (t *threadState) parkOn(ctx context.Context, w Wait) func(ctx context.Context) error {
 	if t.readonly {
 		return noResume
 	}
@@ -51,7 +54,8 @@ func (t *threadState) parkOn(ctx context.Context, on, channel string, seq uint64
 	if t.run.parker == nil {
 		return noResume
 	}
-	resume := t.run.parker.Park(ctx, Wait{Run: t.run.name, Thread: t.id, On: on, Channel: channel, Seq: seq})
+	w.Run, w.Thread = t.run.name, t.id
+	resume := t.run.parker.Park(ctx, w)
 	if resume == nil {
 		return noResume
 	}
