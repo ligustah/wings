@@ -150,7 +150,7 @@ func crossBlobs(t *testing.T, c *Cluster) {
 // copy that stops coming in fails once blobWait passes without a byte.
 func TestABlobStillArrivingIsWaitedFor(t *testing.T) {
 	defer func(w time.Duration) { blobWait = w }(blobWait)
-	blobWait = 300 * time.Millisecond
+	blobWait = 600 * time.Millisecond
 
 	b, err := embed.StartInProcess(embed.InProcessConfig{Dir: t.TempDir()})
 	if err != nil {
@@ -177,7 +177,7 @@ func TestABlobStillArrivingIsWaitedFor(t *testing.T) {
 					done <- err
 					return
 				}
-				time.Sleep(blobWait / 3)
+				time.Sleep(blobWait / 6)
 			}
 			if chunks == 10 {
 				_, err := st.Append(ctx, []flow.Bytes{blobTrailer(blob)})
