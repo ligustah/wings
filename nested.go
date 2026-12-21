@@ -92,9 +92,10 @@ const (
 	followLook = 50 * time.Millisecond
 )
 
-// historyRelist is how stale the history streams a follower sees may be. A var
-// so tests can shorten it.
-var historyRelist = time.Second
+// historyRelist is how stale the history streams a follower sees may be: no
+// staler than one follower polling alone, since a fork found later is a thread
+// started later. A var so tests can change it.
+var historyRelist = followLook
 
 // historyIndex is the coordinator's history streams by job attempt, listed for
 // every follower at once: a listing copies and sorts every stream name in the
