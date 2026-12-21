@@ -49,6 +49,8 @@ type Cluster struct {
 	spend spendLedger
 	// pulledBytes is what every worker's pull has received, for the runtime log.
 	pulledBytes atomic.Int64
+	// histories is what the history followers find their streams through.
+	histories historyIndex
 
 	// shared is the cluster's own embedded durable-streams instance (no broker,
 	// no port), where the coordinator keeps its journal whatever the target. The

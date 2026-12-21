@@ -3,12 +3,15 @@ package wings
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ligustah/durable_streams/dsclient"
 	"github.com/ligustah/wings/flow"
 	"github.com/ligustah/wings/flow/protos"
 )
@@ -89,6 +92,45 @@ const (
 	followLook = 50 * time.Millisecond
 )
 
+// historyRelist is how stale the history streams a follower sees may be. A var
+// so tests can shorten it.
+var historyRelist = time.Second
+
+// historyIndex is the coordinator's history streams by job attempt, listed for
+// every follower at once: a listing copies and sorts every stream name in the
+// store, and a busy run has hundreds of followers.
+type historyIndex struct {
+	mu   sync.Mutex
+	at   time.Time
+	runs map[historyRun][]string
+}
+
+type historyRun struct {
+	job     string
+	attempt int
+}
+
+// of is the history streams of one attempt of a job, at most historyRelist old.
+func (x *historyIndex) of(ctx context.Context, client *dsclient.Client, job string, attempt int) ([]string, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.runs == nil || time.Since(x.at) >= historyRelist {
+		names, err := client.ListStreams(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("wings: look for the history of job %s: %w", job, err)
+		}
+		runs := map[historyRun][]string{}
+		for _, name := range names {
+			if o, ok := parseOutput(name); ok && o.Prefix == historyPrefix {
+				run := historyRun{o.Job, o.Attempt}
+				runs[run] = append(runs[run], name)
+			}
+		}
+		x.runs, x.at = runs, time.Now()
+	}
+	return x.runs[historyRun{streamPart(job), attempt}], nil
+}
+
 // --- coordinator ---
 
 // followHistory starts reading one attempt's history for the threads it forks,
@@ -150,7 +192,7 @@ func (c *Cluster) follow(p *pendingJob, attempt int) {
 	readers := map[string]int64{}
 	var size int64
 	for current() {
-		names, err := historyStreams(c.ctx, client, job.ID, attempt)
+		names, err := c.histories.of(c.ctx, client, job.ID, attempt)
 		if err != nil {
 			if c.ctx.Err() != nil {
 				return

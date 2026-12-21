@@ -1,8 +1,12 @@
 package wings
 
 import (
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/ligustah/durable_streams/broker/embed"
+	"github.com/ligustah/durable_streams/dsclient"
 
 	"github.com/ligustah/wings/flow"
 )
@@ -75,5 +79,57 @@ func TestRetainHistoryKeepsAReturnedJobsHistory(t *testing.T) {
 	}
 	if streamsWithPrefix(t, c, historyPrefix) == 0 {
 		t.Fatal("RetainHistory was set but the returned job's history was dropped anyway")
+	}
+}
+
+// THE POINT: history followers share one listing of the store, re-listed only
+// once it is historyRelist old, and each finds only its own job attempt's
+// streams in it.
+func TestHistoryFollowersShareOneListing(t *testing.T) {
+	defer func(d time.Duration) { historyRelist = d }(historyRelist)
+	historyRelist = 300 * time.Millisecond
+
+	b, err := embed.StartInProcess(embed.InProcessConfig{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	client := dsclient.Wrap(b.Client())
+	ctx := t.Context()
+	create := func(job string, attempt int, thread string) {
+		t.Helper()
+		if err := ensureStream(ctx, client, historyName(job, attempt, thread)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create("j1", 1, "a")
+	create("j1", 1, "a.b")
+	create("j1", 2, "a")
+	create("j2", 1, "a")
+
+	var x historyIndex
+	of := func(job string, attempt int) []string {
+		t.Helper()
+		names, err := x.of(ctx, client, job, attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names
+	}
+	want := []string{historyName("j1", 1, "a"), historyName("j1", 1, "a.b")}
+	if got := of("j1", 1); !slices.Equal(got, want) {
+		t.Fatalf("j1 attempt 1 has %v, want %v", got, want)
+	}
+	if got := of("j2", 1); len(got) != 1 {
+		t.Fatalf("j2 attempt 1 has %v, want one stream", got)
+	}
+
+	create("j1", 1, "a.c")
+	if got := of("j1", 1); len(got) != 2 {
+		t.Fatalf("a fresh listing was taken: j1 attempt 1 has %v", got)
+	}
+	time.Sleep(historyRelist)
+	if got := of("j1", 1); len(got) != 3 {
+		t.Fatalf("a stale listing was kept: j1 attempt 1 has %v", got)
 	}
 }
