@@ -115,7 +115,7 @@ type threadState struct {
 	// because it is done was interrupted with the attempt (not recorded).
 	ctx context.Context
 
-	// events is this thread's history with what this attempt records appended.
+	// events is this thread's history, each event nil once replay is past it.
 	// Guarded by run.mu: a fork reads ahead in the parent's history from the
 	// goroutine placing the child. Big channel values are dropped from it at load;
 	// offsets holds each event's stream offset so a dropped value can be read
@@ -242,6 +242,15 @@ func (t *threadState) peek() *protos.Event {
 	return nil
 }
 
+// consume moves replay past the event at the cursor and lets go of it: a long
+// run's history is large, and nothing reads behind the cursor.
+func (t *threadState) consume() {
+	t.run.mu.Lock()
+	defer t.run.mu.Unlock()
+	t.events[t.serial] = nil
+	t.serial++
+}
+
 // at returns the thread's current position. The lock guards against other
 // threads appending to the same run concurrently.
 func (t *threadState) at() uint64 {
@@ -274,9 +283,7 @@ func (t *threadState) expect[E protos.Events]() (E, error) {
 			t.serial, t.id, protos.EventType(ev), payloadName[E]())
 	}
 
-	t.run.mu.Lock()
-	t.serial++
-	t.run.mu.Unlock()
+	t.consume()
 	return payload, nil
 }
 
@@ -310,7 +317,7 @@ const valuePrefetch = 64
 // owed. The thread's own stream is not dropped while it replays, so the value is
 // there to be read. Values ahead of pos are cached, so a run of receives reads
 // the stream in windows rather than one open and read each.
-func (t *threadState) recordedValue(ctx context.Context, pos uint64) ([]byte, error) {
+func (t *threadState) recordedValue(ctx context.Context, pos uint64, rv *protos.ChannelRecvEvent) ([]byte, error) {
 	t.run.mu.Lock()
 	off := t.offsets[pos]
 	idx := int64(-1)
@@ -320,7 +327,7 @@ func (t *threadState) recordedValue(ctx context.Context, pos uint64) ([]byte, er
 	t.run.mu.Unlock()
 
 	if idx >= 0 {
-		return t.channelValue(ctx, pos)
+		return t.channelValue(ctx, rv)
 	}
 
 	if data, ok := t.values[off]; ok {
@@ -374,12 +381,7 @@ type chanValueCursor struct {
 // [Channel.Recv]). The value is named by the receive event's (from, seq); the
 // host is scanned in order from where the last read left off, caching values
 // passed on the way to the one wanted.
-func (t *threadState) channelValue(ctx context.Context, pos uint64) ([]byte, error) {
-	t.run.mu.Lock()
-	ev := t.events[pos]
-	t.run.mu.Unlock()
-	rv := ev.GetChannelRecv()
-
+func (t *threadState) channelValue(ctx context.Context, rv *protos.ChannelRecvEvent) ([]byte, error) {
 	id := rv.GetChannel()
 	if !strings.Contains(id, "/") {
 		// A channel this run created is recorded by its local name; its id to the
@@ -505,9 +507,7 @@ func (t *threadState) interrupted(wait string) (error, bool) {
 		return continuityf("at position %d of thread %q the history has an interrupted %s, but the run is now doing a %s",
 			t.serial, t.id, in.GetWait(), wait), true
 	}
-	t.run.mu.Lock()
-	t.serial++
-	t.run.mu.Unlock()
+	t.consume()
 	switch in.GetCause() {
 	case protos.InterruptCause_INTERRUPT_CAUSE_DEADLINE_EXCEEDED:
 		return context.DeadlineExceeded, true

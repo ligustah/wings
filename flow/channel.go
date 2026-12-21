@@ -299,7 +299,7 @@ func (c *Channel[T]) Recv(ctx Context) (T, bool, error) {
 		cs.claim(ev.GetFromThreadId(), ev.GetFromSeq())
 		// The value was dropped from the replay slice at load; read it back from
 		// its offset now, rather than have held every received value in memory.
-		data, err := t.recordedValue(ctx.base(), pos)
+		data, err := t.recordedValue(ctx.base(), pos, ev)
 		if err != nil {
 			return zero, false, fmt.Errorf("flow: read the recorded value from channel %s: %w", c.name, err)
 		}

@@ -2,12 +2,16 @@ package flow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/ligustah/wings/flow/protos"
 )
@@ -526,5 +530,70 @@ func TestChanStateDropsARepeatAfterPrune(t *testing.T) {
 	}
 	if other := cs.put(ctx, "run/main.2", 0, []byte("c"), true); other == nil {
 		t.Fatal("another sender's first value was dropped")
+	}
+}
+
+// weighedStore hands out copies of a store's events and watches which of them
+// are still held.
+type weighedStore struct {
+	Store
+	read []weak.Pointer[protos.Event]
+}
+
+func (s *weighedStore) Read(ctx context.Context, run, thread string, offset int64, n int) ([]EventAt, error) {
+	evs, err := s.Store.Read(ctx, run, thread, offset, n)
+	for i := range evs {
+		evs[i].Event = proto.Clone(evs[i].Event).(*protos.Event)
+		s.read = append(s.read, weak.Make(evs[i].Event))
+	}
+	return evs, err
+}
+
+func (s *weighedStore) held() int {
+	runtime.GC()
+	n := 0
+	for _, p := range s.read {
+		if p.Value() != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// THE POINT: a resumed run lets go of its history as replay passes it, so one
+// that runs on for days after a restart does not hold every result it replayed.
+func TestReplayLetsGoOfTheHistoryItHasPassed(t *testing.T) {
+	const steps = 200
+	store := &weighedStore{Store: NewMemStore()}
+	stop := errors.New("stop")
+	body := func(end func() error) func(Context) error {
+		return func(ctx Context) error {
+			for i := range steps {
+				got, err := ctx.Effect(func() (int, error) { return i, nil })
+				if err != nil {
+					return err
+				}
+				if got != i {
+					return fmt.Errorf("step %d replayed as %d", i, got)
+				}
+			}
+			return end()
+		}
+	}
+	if err := Run(t.Context(), "r", body(func() error { return stop }), WithStore(store), Once()); !errors.Is(err, stop) {
+		t.Fatalf("first run: %v, want it stopped", err)
+	}
+
+	store.read = nil
+	held := -1
+	if err := Run(t.Context(), "r", body(func() error { held = store.held(); return nil }), WithStore(store), Once()); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.read) < steps {
+		t.Fatalf("the resume read %d events, want at least %d", len(store.read), steps)
+	}
+	// The last event passed may still be on a stack.
+	if held > 5 {
+		t.Fatalf("%d of %d replayed events are still held once replay is past them", held, len(store.read))
 	}
 }
