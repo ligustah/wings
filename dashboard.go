@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -59,10 +60,49 @@ type dashboard struct {
 }
 
 func (d dashboard) register(mux *http.ServeMux) {
+	d.state = oneAtATime(d.state)
 	mux.HandleFunc("GET /api/state", d.handleState)
 	mux.HandleFunc("GET /api/live", d.handleLive)
 	mux.HandleFunc("GET /api/runs/{run}/threads/{thread}", d.handleThreadEvents)
 	mux.Handle("GET /", uiStatic())
+}
+
+// stateMemory is how long a built state is kept for requests that waited for it.
+const stateMemory = time.Minute
+
+// oneAtATime builds one state at a time and answers every request that was
+// waiting for the same view with it. A build runs to its end even when its
+// client gives up: one that times out and retries would otherwise start the same
+// slow read over and over. A request whose client is gone stops waiting.
+func oneAtATime(build func(ctx context.Context, view, run string) dashState) func(ctx context.Context, view, run string) dashState {
+	type key struct{ view, run string }
+	type built struct {
+		state dashState
+		at    time.Time
+	}
+	turn := make(chan struct{}, 1)
+	kept := map[key]built{} // held by whoever has the turn
+	return func(ctx context.Context, view, run string) dashState {
+		asked := time.Now()
+		select {
+		case turn <- struct{}{}:
+			defer func() { <-turn }()
+		case <-ctx.Done():
+			return dashState{Error: ctx.Err().Error()}
+		}
+		if ctx.Err() != nil {
+			return dashState{Error: ctx.Err().Error()}
+		}
+		k := key{view, run}
+		if b, ok := kept[k]; ok && b.at.After(asked) {
+			return b.state
+		}
+		state := build(context.WithoutCancel(ctx), view, run)
+		now := time.Now()
+		maps.DeleteFunc(kept, func(_ key, b built) bool { return now.Sub(b.at) > stateMemory })
+		kept[k] = built{state, now}
+		return state
+	}
 }
 
 func (d dashboard) handleState(w http.ResponseWriter, r *http.Request) {

@@ -9,7 +9,9 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ligustah/wings/flow"
@@ -212,4 +214,58 @@ func TestTheInspectorClosesWithAPageOpen(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("close waits for the open page")
 	}
+}
+
+// THE POINT: a client that polls faster than a slow state is built, giving up on
+// each request, does not stack builds up.
+func TestPollsOfASlowStateShareOneBuild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var builds atomic.Int32
+		release := make(chan struct{})
+		state := oneAtATime(func(ctx context.Context, view, run string) dashState {
+			builds.Add(1)
+			<-release
+			if ctx.Err() != nil {
+				t.Error("the build was cancelled with its client")
+			}
+			return dashState{Runs: map[string]string{"r": view}}
+		})
+
+		const waiting = 20
+		done := make(chan dashState, 1+waiting)
+		poll := func() context.CancelFunc {
+			ctx, giveUp := context.WithCancel(t.Context())
+			go func() { done <- state(ctx, "overview", "") }()
+			synctest.Wait()
+			return giveUp
+		}
+		poll()()
+		poll()()
+		synctest.Wait()
+		select {
+		case s := <-done:
+			if s.Error == "" {
+				t.Fatalf("a request whose client is gone got %+v", s)
+			}
+		default:
+			t.Fatal("a request whose client is gone still waits for its state")
+		}
+
+		for range waiting {
+			defer poll()()
+		}
+		time.Sleep(time.Second)
+		close(release)
+		for range 1 + waiting {
+			if s := <-done; s.Runs["r"] != "overview" {
+				t.Fatalf("a request got %+v", s)
+			}
+		}
+		if n := builds.Load(); n != 1 {
+			t.Fatalf("%d builds, want the one that was under way", n)
+		}
+		if s := state(t.Context(), "run", "r"); s.Runs["r"] != "run" || builds.Load() != 2 {
+			t.Fatalf("another view got %+v after %d builds", s, builds.Load())
+		}
+	})
 }
