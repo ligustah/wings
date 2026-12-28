@@ -233,7 +233,7 @@ func (s *inspectionStore) jobHeader(ctx context.Context, name, thread string) (f
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	err := s.scanJob(ctx, name, j.next, func(e flow.EventAt) bool {
+	err := s.scanJob(ctx, name, j.next, recordBatch, func(e flow.EventAt) bool {
 		id := e.Event.GetThreadId()
 		info, ok := j.threads[id]
 		if !ok {
@@ -347,7 +347,7 @@ func (s *inspectionStore) readJobThread(ctx context.Context, name, thread string
 	if n <= 0 {
 		return nil, nil
 	}
-	err := s.scanJob(ctx, name, max(0, offset), func(e flow.EventAt) bool {
+	err := s.scanJob(ctx, name, max(0, offset), min(n, recordBatch), func(e flow.EventAt) bool {
 		if e.Event.GetThreadId() == thread {
 			out = append(out, e)
 		}
@@ -357,9 +357,9 @@ func (s *inspectionStore) readJobThread(ctx context.Context, name, thread string
 }
 
 // scanJob yields a job history's events from offset from on until yield returns
-// false or the history ends. A history that is gone, or being reclaimed, reads
+// false or the history ends, reading batch events at a time. A history that is gone, or being reclaimed, reads
 // as ended.
-func (s *inspectionStore) scanJob(ctx context.Context, name string, from int64, yield func(flow.EventAt) bool) error {
+func (s *inspectionStore) scanJob(ctx context.Context, name string, from int64, batch int, yield func(flow.EventAt) bool) error {
 	ok, err := flow.StreamExists(ctx, s.client, name)
 	if err != nil {
 		return fmt.Errorf("wings: look for history %s: %w", name, err)
@@ -375,7 +375,7 @@ func (s *inspectionStore) scanJob(ctx context.Context, name string, from int64, 
 		return err
 	}
 	for {
-		recs, err := st.Read(ctx, from, recordBatch)
+		recs, err := st.Read(ctx, from, batch)
 		if errors.Is(err, commitlog.ErrCommitLogDeleted) {
 			return nil
 		}

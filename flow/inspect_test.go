@@ -124,6 +124,13 @@ type countingStore struct {
 	Store
 	whole int
 	tail  int
+	most  int // events one Read handed back
+}
+
+func (c *countingStore) Read(ctx context.Context, run, thread string, offset int64, n int) ([]EventAt, error) {
+	evs, err := c.Store.Read(ctx, run, thread, offset, n)
+	c.most = max(c.most, len(evs))
+	return evs, err
 }
 
 func (c *countingStore) Events(ctx context.Context, run, thread string) ([]*protos.Event, error) {
@@ -203,7 +210,7 @@ func TestReadEventsPagesAThread(t *testing.T) {
 
 	var got, pages int
 	for from := int64(0); ; {
-		page, err := ReadEvents(ctx, store, "paged", "main", from, 100)
+		page, err := ReadEvents(ctx, cs, "paged", "main", from, 100)
 		if err != nil {
 			t.Fatalf("ReadEvents: %v", err)
 		}
@@ -226,6 +233,9 @@ func TestReadEventsPagesAThread(t *testing.T) {
 	}
 	if got != n {
 		t.Fatalf("paged %d effect events, want %d", got, n)
+	}
+	if cs.most > pageBatch {
+		t.Fatalf("a page held %d events at once, want at most %d", cs.most, pageBatch)
 	}
 	if pages < 2 {
 		t.Fatalf("expected more than one page, got %d", pages)

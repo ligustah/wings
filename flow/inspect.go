@@ -226,6 +226,34 @@ func InspectRunHeaders(ctx context.Context, store Store, run string) ([]ThreadIn
 	return out, nil
 }
 
+// pageBatch is how many events are held decoded at a time while a page is put
+// together: a page keeps only a short form of each, and one can be hundreds of
+// megabytes.
+const pageBatch = 16
+
+// readBatches yields up to n of a thread's events from offset from on until yield
+// returns false, and reports how many it yielded.
+func readBatches(ctx context.Context, store Store, run, thread string, from int64, n int, yield func(EventAt) bool) (int, error) {
+	read := 0
+	for read < n {
+		batch, err := store.Read(ctx, run, thread, from, min(pageBatch, n-read))
+		if err != nil {
+			return read, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		for _, e := range batch {
+			if !yield(e) {
+				return read, nil
+			}
+			read++
+			from = e.Offset + 1
+		}
+	}
+	return read, nil
+}
+
 // ReadEvents returns a page of a thread's decoded events starting at offset from,
 // with a cursor (Next) to the page after it. A run's start and end are markers,
 // not events: they are skipped but still advance the cursor. Read pages until
@@ -234,14 +262,15 @@ func ReadEvents(ctx context.Context, store Store, run, thread string, from int64
 	if limit <= 0 {
 		limit = 200
 	}
-	batch, err := store.Read(ctx, run, thread, from, limit)
+	page := EventPage{From: from, Next: from}
+	read, err := readBatches(ctx, store, run, thread, from, limit, func(e EventAt) bool {
+		page.add(e)
+		return true
+	})
 	if err != nil {
 		return EventPage{}, fmt.Errorf("flow: read thread %s of run %s at %d: %w", thread, run, from, err)
 	}
-	page := EventPage{From: from, Next: from, Done: len(batch) < limit}
-	for _, e := range batch {
-		page.add(e)
-	}
+	page.Done = read < limit
 	return page, nil
 }
 
@@ -258,15 +287,15 @@ func ReadEventsBefore(ctx context.Context, store Store, run, thread string, befo
 	if before == 0 {
 		return page, nil
 	}
-	batch, err := store.Read(ctx, run, thread, page.From, limit)
-	if err != nil {
-		return EventPage{}, fmt.Errorf("flow: read thread %s of run %s before %d: %w", thread, run, before, err)
-	}
-	for _, e := range batch {
+	_, err := readBatches(ctx, store, run, thread, page.From, limit, func(e EventAt) bool {
 		if e.Offset >= before {
-			break
+			return false
 		}
 		page.add(e)
+		return true
+	})
+	if err != nil {
+		return EventPage{}, fmt.Errorf("flow: read thread %s of run %s before %d: %w", thread, run, before, err)
 	}
 	page.Next = before
 	return page, nil
