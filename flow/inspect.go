@@ -181,6 +181,28 @@ func InspectThread(ctx context.Context, store Store, run, thread string) (Thread
 	return info, nil
 }
 
+// RefreshThread returns a header [InspectThread] gave earlier brought up to date
+// with what was recorded since, reading none of the events it already covers.
+func RefreshThread(ctx context.Context, store Store, run string, info ThreadInfo) (ThreadInfo, error) {
+	added, err := store.Read(ctx, run, info.ID, info.End, statusWindow)
+	if err != nil {
+		return ThreadInfo{}, fmt.Errorf("flow: read thread %s of run %s at %d: %w", info.ID, run, info.End, err)
+	}
+	if len(added) == statusWindow {
+		tail, err := tailEvents(ctx, store, run, info.ID, statusWindow)
+		if err != nil {
+			return ThreadInfo{}, err
+		}
+		added = append(added, tail...)
+	}
+	for _, e := range added {
+		if e.Offset >= info.End {
+			info.Add(e)
+		}
+	}
+	return info, nil
+}
+
 // InspectRunHeaders lists a run's threads with their headers but not their
 // events, reading only the ends of each thread's history. The store must
 // implement [Lister].

@@ -30,7 +30,7 @@ func (d dashboard) handleThreadEvents(w http.ResponseWriter, r *http.Request) {
 		before, perr := strconv.ParseInt(q.Get("before"), 10, 64)
 		if perr != nil {
 			var info flow.ThreadInfo
-			if info, err = flow.InspectThread(r.Context(), store, run, thread); err != nil {
+			if info, err = store.header(r.Context(), run, thread); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ligustah/wings/flow"
 )
@@ -149,5 +150,87 @@ func TestInspectionStoreSurfacesForkedThreads(t *testing.T) {
 	}
 	if sends == 0 {
 		t.Fatalf("producer thread %q surfaced no send events; got %d events", producer, len(page.Events))
+	}
+}
+
+// readsStore counts the events read of each offset.
+type readsStore struct {
+	flow.Store
+	reads map[int64]int
+}
+
+func (s *readsStore) count(got []flow.EventAt, err error) ([]flow.EventAt, error) {
+	for _, e := range got {
+		s.reads[e.Offset]++
+	}
+	return got, err
+}
+
+func (s *readsStore) Read(ctx context.Context, run, thread string, offset int64, n int) ([]flow.EventAt, error) {
+	return s.count(s.Store.Read(ctx, run, thread, offset, n))
+}
+
+func (s *readsStore) Tail(ctx context.Context, run, thread string, n int) ([]flow.EventAt, error) {
+	return s.count(s.Store.(flow.Tailer).Tail(ctx, run, thread, n))
+}
+
+// THE POINT: following a run does not read again what it already read of a
+// thread still running, whose events can be hundreds of megabytes each.
+func TestARunningThreadsHeaderReadsOnlyWhatWasAdded(t *testing.T) {
+	c := start(t, Config{Target: InProcess(), Workers: 1, CommitInterval: -1})
+	client, err := c.sharedClient()
+	if err != nil {
+		t.Fatalf("shared client: %v", err)
+	}
+	store := newInspectionStore(client)
+	reads := &readsStore{Store: store.base, reads: map[int64]int{}}
+	store.base = reads
+
+	run := flow.NewName()
+	header := func() flow.ThreadInfo {
+		info, err := store.header(t.Context(), run, flow.MainThread)
+		if err != nil {
+			t.Fatalf("header: %v", err)
+		}
+		return info
+	}
+	err = c.Run(t.Context(), run, func(ctx flow.Context) error {
+		for i := range 60 {
+			if _, err := ctx.Effect(func() ([]byte, error) { return []byte{byte(i)}, nil }); err != nil {
+				return err
+			}
+			if i < 30 {
+				continue
+			}
+			if i == 30 {
+				header()
+				clear(reads.reads)
+			}
+			if info := header(); info.Status != "running" {
+				t.Errorf("status %q while it runs", info.Status)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !eventually(t, 10*time.Second, func() bool { return header().Status == "completed" }) {
+		t.Fatalf("the header never showed the run completed: %+v", header())
+	}
+	if len(reads.reads) < 20 {
+		t.Fatalf("only %d events were read of those added", len(reads.reads))
+	}
+	for offset, n := range reads.reads {
+		if n > 1 {
+			t.Errorf("the event at %d was read %d times", offset, n)
+		}
+	}
+	want, err := flow.InspectThread(t.Context(), store, run, flow.MainThread)
+	if err != nil {
+		t.Fatalf("InspectThread: %v", err)
+	}
+	if got := header(); got != want {
+		t.Fatalf("followed to %+v, want %+v", got, want)
 	}
 }

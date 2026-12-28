@@ -48,12 +48,19 @@ type inspectionStore struct {
 	place map[string]map[string]string
 	// jobs is what has been read of each job history so far.
 	jobs map[string]*jobHistory
-	// done holds the headers of the coordinator's threads that completed:
-	// nothing more is recorded on one.
-	done map[threadKey]flow.ThreadInfo
+	// own is what has been read of each of the coordinator's threads so far.
+	own map[threadKey]*ownThread
 }
 
 type threadKey struct{ run, thread string }
+
+// ownThread is the header of one of the coordinator's threads. Its events can be
+// hundreds of megabytes each, so none is read twice, nor by two callers at once.
+type ownThread struct {
+	mu   sync.Mutex
+	read bool
+	info flow.ThreadInfo
+}
 
 // jobHistory is what the inspector knows of one job's history stream, so that a
 // history is read through once and then only for what was added.
@@ -70,7 +77,7 @@ type jobHistory struct {
 // engine as one run tree. It remembers what it read, so keep one per engine.
 func newInspectionStore(client *dsclient.Client) *inspectionStore {
 	return &inspectionStore{base: flow.NewStore(client), client: client,
-		jobs: map[string]*jobHistory{}, done: map[threadKey]flow.ThreadInfo{}}
+		jobs: map[string]*jobHistory{}, own: map[threadKey]*ownThread{}}
 }
 
 func (s *inspectionStore) openEvents(name string) (*dsclient.Stream[*protos.Event], error) {
@@ -165,7 +172,7 @@ func (s *inspectionStore) index(ctx context.Context) (map[string]map[string]stri
 	}
 
 	maps.DeleteFunc(s.jobs, func(name string, _ *jobHistory) bool { _, listed := attempts[name]; return !listed })
-	maps.DeleteFunc(s.done, func(k threadKey, _ flow.ThreadInfo) bool { _, listed := place[k.run][k.thread]; return !listed })
+	maps.DeleteFunc(s.own, func(k threadKey, _ *ownThread) bool { _, listed := place[k.run][k.thread]; return !listed })
 	s.place, s.runs, s.listed = place, slices.Sorted(maps.Keys(place)), time.Now()
 	return place, s.runs, nil
 }
@@ -182,18 +189,23 @@ func (s *inspectionStore) header(ctx context.Context, run, thread string) (flow.
 	}
 	key := threadKey{run, thread}
 	s.mu.Lock()
-	info, ok := s.done[key]
+	own := s.own[key]
+	if own == nil {
+		own = &ownThread{}
+		s.own[key] = own
+	}
 	s.mu.Unlock()
-	if ok {
-		return info, nil
+
+	own.mu.Lock()
+	defer own.mu.Unlock()
+	switch {
+	case !own.read:
+		own.info, err = flow.InspectThread(ctx, s.base, run, thread)
+	case own.info.Status != "completed":
+		own.info, err = flow.RefreshThread(ctx, s.base, run, own.info)
 	}
-	info, err = flow.InspectThread(ctx, s.base, run, thread)
-	if err == nil && info.Status == "completed" {
-		s.mu.Lock()
-		s.done[key] = info
-		s.mu.Unlock()
-	}
-	return info, err
+	own.read = err == nil
+	return own.info, err
 }
 
 // headers returns the header of every thread of a run with recorded history.
