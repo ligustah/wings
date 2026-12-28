@@ -91,12 +91,21 @@ func start(t *testing.T, cfg Config) *Cluster {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	forgetBoot(c)
 	t.Cleanup(func() {
 		if err := c.Stop(context.Background()); err != nil {
 			t.Errorf("Stop: %v", err)
 		}
 	})
 	return c
+}
+
+// forgetBoot has the fleet grow for any queue. It does not for one shorter than a
+// boot, which on a busy box can be longer than a test's whole queue.
+func forgetBoot(c *Cluster) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.bootTime = 0
 }
 
 // firstWorker returns a worker under the cluster's lock.

@@ -479,6 +479,7 @@ func TestAScaleUpDoesNotWaitOnAMachineBeingDeleted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
+	forgetBoot(c)
 	t.Cleanup(func() { _ = c.Stop(context.Background()) })
 	t.Cleanup(func() { close(cloud.deleteGate) })
 
@@ -500,6 +501,7 @@ func TestAScaleUpDoesNotWaitOnAMachineBeingDeleted(t *testing.T) {
 		t.Fatal("the idle second worker was never retired")
 	}
 
+	forgetBoot(c)
 	done := make(chan error, 1)
 	go func() {
 		_, err := mapOn(t.Context(), c, slow, busy(3))

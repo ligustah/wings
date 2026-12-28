@@ -17,11 +17,6 @@ func TestThreadsArePackedOntoFewerWorkers(t *testing.T) {
 
 	c := start(t, Config{Target: InProcess(), Workers: 2, Concurrency: 2,
 		Scaling: Scaling{Min: 1, Max: 2, JobsPerWorker: 1, Interval: 50 * time.Millisecond, IdleTimeout: time.Hour}})
-	// A queue shorter than a boot does not grow the fleet, and a busy box can take
-	// longer to boot the first worker than the short job runs.
-	c.mu.Lock()
-	c.bootTime = 0
-	c.mu.Unlock()
 
 	// Three jobs for two slots grow the fleet to two workers. Once the short
 	// one finishes, a thread on each, either worker with room for the other's.
